@@ -200,6 +200,38 @@ async def check_store_server(api: kr8s.asyncio.Api, server: str) -> None:
     print(f"[test] {server} serves the node's store, in {pod.name}")
 
 
+async def check_copied_to_pynixd(api: kr8s.asyncio.Api, cp: Machine) -> None:
+    """The node copies what it mounted to pynixd, over `ssh-ng` from inside its pod.
+
+    The copy runs in the background after a publish, so the witness is the
+    node's own counter. A path already in pynixd is skipped, and pynixd keeps
+    the signatures it had: a check on pynixd's copy of a path cannot tell a
+    node's copy from pynixd's own substitution.
+    """
+    pods = await listed(Pod, api, namespace=NAMESPACE, label_selector={"app.kubernetes.io/component": "node"})
+    [pod] = [p for p in pods if pod_state(raw(p)) == "Running"]
+    port = next(
+        e.get("value")
+        for c in raw(pod)["spec"]["containers"]
+        if c["name"] == "nix-node"
+        for e in c.get("env", [])
+        if e["name"] == "METRICS_PORT"
+    )
+
+    async def copied() -> tuple[bool, str]:
+        done = await pod.exec(
+            ["sh", "-c", f"curl -s http://127.0.0.1:{port}/metrics | grep '^nixkube_cache_cop'"],
+            container="nix-node",
+            check=False,
+        )
+        lines = done.stdout.decode()
+        ok = [line for line in lines.splitlines() if line.startswith('nixkube_cache_copies_total{result="ok"}')]
+        return bool(ok) and float(ok[0].split()[-1]) > 0, lines or "(no copy metrics yet)"
+
+    await until("a copy the node made to pynixd", copied, 300, cp)
+    print(f"[test] {pod.name} copied to pynixd")
+
+
 async def check_store_outage(
     api: kr8s.asyncio.Api, cp: Machine, template: Manifest, nri_template: Manifest | None
 ) -> None:
@@ -732,6 +764,8 @@ async def test(vms: Machines) -> None:
         print(f"[test] the CSI driver reported {len(mounts)} NixVolumeMount events")
 
         await check_store_server(api, settings["storeServer"])
+        if settings["pynixd"]:
+            await check_copied_to_pynixd(api, cp)
 
         # And the ones that must not finish -- see ci/test-jobs.nix.
         #
