@@ -1,12 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
-import json
+"""The node's copies to pynixd, through huggorm. `docs/node-store.md`."""
+
+from __future__ import annotations
+
 import time
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING, Final
 
 import anyio
 import anyio.abc
+import huggorm
 import structlog
 
 from .constants import (
@@ -16,7 +22,6 @@ from .constants import (
     GC_COPY_TIMEOUT_SECONDS,
     PYNIXD_ENABLED,
 )
-from .errors import CommandTimeoutError
 from .metrics import (
     CACHE_COPIES,
     CACHE_COPY_ATTEMPTS,
@@ -24,10 +29,23 @@ from .metrics import (
     CACHE_LAST_CHECK,
     CACHE_REACHABLE,
 )
-from .subprocessing import SubprocessResult, run_captured
+from .nix.node_store import node_store_uri
 from .supervision import detach
+from .tracing import annotate, step
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+    from huggorm import AsyncStore, SecretKey, StorePath
 
 logger = structlog.get_logger("nixkube.cache")
+
+CACHE_STORE: Final = "ssh-ng://nix@pynixd"
+
+# The secret half of `store_server.CLUSTER_PUBLIC_KEY`.
+CLUSTER_SECRET_KEY: Final = Path("/etc/nix-key/nix_ed25519")
+
+COPY_ATTEMPTS: Final = 6
 
 # Prevent concurrent cache uploads of the same store paths.
 # Uses frozenset of paths as key (all paths in a copy operation are serialized
@@ -36,6 +54,19 @@ logger = structlog.get_logger("nixkube.cache")
 # semaphore of one deadlocks; nothing here re-enters, so that is a better
 # failure and not a behaviour change.
 copy_lock: defaultdict[frozenset[Path], anyio.Lock] = defaultdict(anyio.Lock)
+
+
+@asynccontextmanager
+async def _opened(uri: str) -> AsyncIterator[AsyncStore]:
+    """A store of its own. Nix's `RemoteStore` refuses every call after one
+    failed connect, so each ping and each copy attempt opens a fresh one."""
+    store = huggorm.AsyncStore(uri)
+    try:
+        yield store
+    finally:
+        # Shielded: a deadline cancels the block, and the close with it.
+        with anyio.CancelScope(shield=True):
+            await store.aclose()
 
 
 def _record(reachable: bool) -> None:
@@ -50,14 +81,14 @@ def _record(reachable: bool) -> None:
     CACHE_LAST_CHECK.set(time.time())
 
 
-async def check_cache_connectivity() -> bool:
+async def check_cache_connectivity(cache: str = CACHE_STORE) -> bool:
     """Whether pynixd answers as a store right now, for `CACHE_REACHABLE`.
 
     **Only success is success, and failure is not fatal.** Every way of not
     getting a clean answer -- the ping timed out, the name did not resolve,
-    `nix` exited non-zero, the output was not the JSON it promised -- is the
-    same answer: no. Nothing on a mount path waits on it: the node's store
-    server names pynixd as a substituter in its own nix.conf.
+    the handshake failed or named no version -- is the same answer: no.
+    Nothing on a mount path waits on it: the node's store server names pynixd
+    as a substituter in its own nix.conf.
     """
     if not PYNIXD_ENABLED:
         # Not reported as unreachable: there is nothing to reach. The series
@@ -66,18 +97,11 @@ async def check_cache_connectivity() -> bool:
 
     logger.debug("cache_connectivity_check")
     try:
-        # `run_captured` owns the deadline, and answers it as
-        # `CommandTimeoutError`. A second one around this call would only
-        # cancel the first before it can say that.
-        result = await run_captured(
-            "nix",
-            "store",
-            "ping",
-            "--json",
-            "--store",
-            "ssh-ng://nix@pynixd",
-            timeout=CACHE_PING_TIMEOUT_SECONDS,
-        )
+        with anyio.fail_after(CACHE_PING_TIMEOUT_SECONDS):
+            async with _opened(cache) as store:
+                # A daemon client answers the version of the handshake, so
+                # this takes a connection, as `nix store ping` does.
+                version = await store.get_version()
     except Exception:
         # Deliberately every exception. This answers a yes/no question about
         # something outside the node, and there is no failure of it that a
@@ -86,25 +110,12 @@ async def check_cache_connectivity() -> bool:
         _record(reachable=False)
         return False
 
-    if result.returncode != 0:
-        logger.warning(
-            "cache_connectivity_failed",
-            returncode=result.returncode,
-            stderr=result.stderr,
-        )
+    if version is None:
+        logger.warning("cache_connectivity_no_version", store=cache)
         _record(reachable=False)
         return False
 
-    try:
-        ping_data = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        # `nix store ping --json` that answers with something else is a nix
-        # this code does not understand, not a cache that works.
-        logger.warning("cache_connectivity_unparsable", stdout=result.stdout[:200])
-        _record(reachable=False)
-        return False
-
-    logger.debug("cache_connectivity_ok", **ping_data)
+    logger.debug("cache_connectivity_ok", version=version)
     _record(reachable=True)
     return True
 
@@ -133,26 +144,120 @@ async def cache_probe_loop() -> None:
         await anyio.sleep(probe_delay(failures))
 
 
-async def copy_to_cache(package_paths: set[Path] | None) -> None:
-    """
-    Copy packages and their closures to the cache.
+async def valid_derivers(store: AsyncStore, roots: list[StorePath]) -> list[StorePath]:
+    """Each root's derivation, where the store holds it. A substituted path
+    has none here, which is the normal case."""
+    derivers: list[StorePath] = []
+    for root in roots:
+        deriver = (await store.query_path_info(root)).deriver()
+        if deriver is not None and await store.is_valid_path(deriver):
+            derivers.append(deriver)
+    return derivers
 
-    If package_paths is None, copies all paths in the local store (used by GC).
 
-    TODO: Rewrite this entire copy process to support user-supplied copy scripts.
-    This will allow end-users to copy to arbitrary destinations (S3, GCS, custom caches, etc.)
-    rather than hard-coding ssh-ng://nix@nix-cache.
+async def build_sources(store: AsyncStore, derivers: list[StorePath]) -> list[StorePath]:
+    """The closure of the derivations, without the derivations: the sources
+    their builds read. What `nix path-info --recursive --derivation` adds."""
+    if not derivers:
+        return []
+    return [path for path in await store.compute_fs_closure(derivers) if not path.is_derivation()]
 
-    TODO: Building should be moved to separate builder pods rather than happening
-    within the CSI daemonset. The daemonset should only handle mounting pre-built paths.
-    This will improve separation of concerns and allow dedicated builder infrastructure.
+
+async def _copied_paths(store: AsyncStore, package_paths: set[Path] | None) -> list[StorePath]:
+    """Every path the copy offers: the store's own with `None`, else the
+    packages' closures and their build sources."""
+    if package_paths is None:
+        return await store.query_all_valid_paths()
+    roots = [await store.parse_store_path(str(path)) for path in package_paths]
+    sources = await build_sources(store, await valid_derivers(store, roots))
+    paths = [*await store.compute_fs_closure(roots), *sources]
+    unique = {path.to_string(): path for path in paths if not path.is_derivation()}
+    return [unique[name] for name in sorted(unique)]
+
+
+async def sign_paths(store: AsyncStore, key: SecretKey, paths: list[StorePath]) -> int:
+    """Sign each path with `key`, as `nix store sign` does. A path that has
+    the signature already is not written to. Answers how many were signed."""
+    signed = 0
+    for path in paths:
+        info = await store.query_path_info(path)
+        signature = key.sign_detached(await store.fingerprint(info))
+        if signature not in info.sigs():
+            await store.add_signatures(path, [signature])
+            signed += 1
+    return signed
+
+
+async def _sign(store: AsyncStore, key_file: Path, paths: list[StorePath]) -> None:
+    """Sign, and report a failure rather than raise it: pynixd takes an
+    unsigned path from a trusted user too, so the copy still goes ahead."""
+    try:
+        key = huggorm.SecretKey((await anyio.Path(key_file).read_text()).strip())
+        annotate("nixkube.copy.signed", await sign_paths(store, key, paths))
+    except (OSError, huggorm.errors.NixError):
+        logger.warning("sign_paths_failed", key_file=str(key_file), exc_info=True)
+
+
+async def _copy_with_retries(store: AsyncStore, cache: str, paths: list[StorePath], copy_started: float) -> None:
+    log = logger.bind(count=len(paths))
+    for attempt in range(COPY_ATTEMPTS):
+        if attempt > 0:
+            backoff = min(5 * (2 ** (attempt - 1)), 60)
+            log.warning("copy_retry", attempt=attempt, max_attempts=COPY_ATTEMPTS, backoff=backoff)
+            await anyio.sleep(backoff)
+        annotate("nixkube.copy.attempts", attempt + 1)
+        # The deadline is what makes the retries reachable. With none, a
+        # copy to an unreachable cache never returned, and `gc_loop` calls
+        # this first: one stuck copy stopped collection on that node until
+        # the pod restarted. Issue #38.
+        try:
+            with anyio.fail_after(GC_COPY_TIMEOUT_SECONDS):
+                async with _opened(cache) as destination:
+                    # No signature check: the destination decides what it
+                    # trusts, and pynixd trusts the node's SSH user.
+                    await store.copy_closure(destination, paths, check_sigs=False)
+        except TimeoutError:
+            # It leaves through here rather than round the loop, so without
+            # this the copy that issue #38 is about moves none of these
+            # three series.
+            CACHE_COPY_ATTEMPTS.labels(result="timeout").inc()
+            CACHE_COPIES.labels(result="timeout").inc()
+            CACHE_COPY_DURATION.observe(time.monotonic() - copy_started)
+            raise
+        except huggorm.errors.NixError as e:
+            CACHE_COPY_ATTEMPTS.labels(result="error").inc()
+            log.warning("copy_attempt_failed", attempt=attempt + 1, max_attempts=COPY_ATTEMPTS, error=str(e))
+            continue
+        CACHE_COPY_ATTEMPTS.labels(result="ok").inc()
+        CACHE_COPIES.labels(result="ok").inc()
+        # A copy that pynixd took is an answer from pynixd. A failed copy
+        # says nothing here: it fails for reasons of its own.
+        _record(reachable=True)
+        log.debug("copy_to_cache_done")
+        return
+    CACHE_COPIES.labels(result="exhausted").inc()
+    log.error("copy_to_cache_exhausted")
+
+
+async def copy_to_cache(
+    package_paths: set[Path] | None,
+    *,
+    source: str | None = None,
+    cache: str = CACHE_STORE,
+    key_file: Path = CLUSTER_SECRET_KEY,
+) -> None:
+    """Sign packages and their closures with the cluster key, and copy them
+    to the cache.
+
+    `None` copies every path in the node's store (used by GC). `source` is
+    the node's store unless named.
     """
     if not PYNIXD_ENABLED:
         # There is no cache to copy to. Without this the node signs the
-        # closure and then runs `nix copy` six times against a name that
-        # does not resolve, sleeping 5, 10, 20, 40 and 60 seconds between
-        # the attempts. Measured on a node with pynixd off: 135s of that
-        # per container, and the same again on every GC pass.
+        # closure and then copies six times to a name that does not
+        # resolve, sleeping 5, 10, 20, 40 and 60 seconds between the
+        # attempts. Measured on a node with pynixd off: 135s of that per
+        # container, and the same again on every GC pass.
         logger.debug("copy_to_cache_skipped", reason="pynixd_disabled")
         return
 
@@ -164,117 +269,16 @@ async def copy_to_cache(package_paths: set[Path] | None) -> None:
 
     copy_started = time.monotonic()
     async with copy_lock[lock_key]:
-        if package_paths is None:
-            # All-paths mode: sign and copy everything in the local store.
-            path_args: list[str | Path] = ["--all"]
-            log = logger.bind(all=True)
-        else:
-            logger.debug("copy_to_cache_start", count=len(package_paths))
-            asked = set(package_paths)
-            paths: set[Path] = {Path(p) for p in asked}
-
-            # Run path-info calls concurrently (regular + derivation)
-            info: dict[str, SubprocessResult] = {}
-
-            async def _path_info(key: str, *extra: str) -> None:
-                info[key] = await run_captured("nix", "path-info", "--recursive", *extra, *asked)
-
-            async with anyio.create_task_group() as tg:
-                tg.start_soon(_path_info, "plain")
-                tg.start_soon(_path_info, "drv", "--derivation")
-
-            path_info = info["plain"]
-            path_info_drv = info["drv"]
-
-            # Get regular closure paths for all packages
-            if path_info.returncode == 0:
-                paths.update(Path(p) for p in path_info.stdout.splitlines())
-            else:
-                logger.warning(
-                    "path_info_failed",
-                    returncode=path_info.returncode,
-                    stderr=path_info.stderr,
-                )
-
-            # Try to get derivation paths recursively. This may fail if we only have
-            # store paths without .drv files (e.g., fetched from substituters), which is normal.
-            if path_info_drv.returncode == 0:
-                paths.update(Path(p) for p in path_info_drv.stdout.splitlines())
-            # Filter out .drv files and deduplicate
-            paths = {p for p in paths if p.suffix != ".drv"}
-            path_args = list(paths)
-            log = logger.bind(count=len(paths))
-
-        sign_result = await run_captured(
-            "nix",
-            "store",
-            "sign",
-            "--key-file",
-            "/etc/nix-key/nix_ed25519",
-            *path_args,
-        )
-        if sign_result.returncode != 0:
-            log.warning(
-                "sign_paths_failed",
-                returncode=sign_result.returncode,
-                stderr=sign_result.stderr,
-            )
-
-        for attempt in range(6):
-            if attempt > 0:
-                exp_backoff = min(5 * (2 ** (attempt - 1)), 60)
-                log.warning(
-                    "copy_retry",
-                    attempt=attempt,
-                    max_attempts=6,
-                    backoff=exp_backoff,
-                )
-                await anyio.sleep(exp_backoff)
-
-            # The timeout is what makes the retry loop below reachable. With
-            # no deadline, a copy to an unreachable cache never returned, and
-            # `gc_loop` calls this first: one stuck copy stopped collection on
-            # that node until the pod restarted. Issue #38.
-            try:
-                nix_copy = await run_captured(
-                    "nix",
-                    "copy",
-                    "--no-check-sigs",
-                    "--to",
-                    "ssh-ng://nix@pynixd",
-                    *path_args,
-                    timeout=GC_COPY_TIMEOUT_SECONDS,
-                )
-            except CommandTimeoutError:
-                # It leaves through here rather than round the loop, so
-                # without this the copy that issue #38 is about moves none of
-                # these three series.
-                CACHE_COPY_ATTEMPTS.labels(result="timeout").inc()
-                CACHE_COPIES.labels(result="timeout").inc()
-                CACHE_COPY_DURATION.observe(time.monotonic() - copy_started)
-                raise
-            if nix_copy.returncode == 0:
-                CACHE_COPY_ATTEMPTS.labels(result="ok").inc()
-                CACHE_COPIES.labels(result="ok").inc()
-                # A copy that pynixd took is an answer from pynixd. A failed
-                # copy says nothing here: it fails for reasons of its own.
-                _record(reachable=True)
-                log.debug("copy_to_cache_done")
-                break
-            else:
-                CACHE_COPY_ATTEMPTS.labels(result="error").inc()
-                log.warning(
-                    "copy_attempt_failed",
-                    attempt=attempt + 1,
-                    max_attempts=6,
-                    returncode=nix_copy.returncode,
-                    stdout=nix_copy.stdout,
-                    stderr=nix_copy.stderr,
-                )
-        else:
-            CACHE_COPIES.labels(result="exhausted").inc()
-            log.error("copy_to_cache_exhausted")
-
+        with step("store copy"):
+            async with _opened(source or node_store_uri()) as store:
+                try:
+                    paths = await _copied_paths(store, package_paths)
+                except huggorm.errors.NixError:
+                    logger.warning("copy_to_cache_closure_failed", exc_info=True)
+                    return
+                annotate("nixkube.copy.paths", len(paths))
+                await _sign(store, key_file, paths)
+                await _copy_with_retries(store, cache, paths, copy_started)
         CACHE_COPY_DURATION.observe(time.monotonic() - copy_started)
 
 

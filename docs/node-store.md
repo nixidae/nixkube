@@ -100,7 +100,7 @@ from the least risk to the most.
 | `nix/verify.py` | `nix store verify --no-trust` | `nar_from_path` hashed against `query_path_info` |
 | `nix/gc.py` | `nix build --out-link` of valid paths | `add_perm_root` |
 | `nix/build.py` (store paths) | `nix build --out-link` with `--extra-substituters` | `build_paths`, then `add_perm_root` |
-| `cache.py` | `nix copy --to`, `nix path-info` | `copy_closure` to the cache store |
+| `cache.py` | `nix copy --to`, `nix path-info`, `nix store sign`, `nix store ping` | `copy_closure` to the cache store, `add_signatures`, `get_version`: done |
 | `nix/database.py` | `nix-store --dump-db \| --load-db` | `make_validity_registration`, then `LocalStore::registerValidPaths`: **gap**, nixidae/nixidae#1663 |
 | `nix/build.py` (`flakeRef`, `nixExpr`) | `nix build` | evaluation in a worker, then `build_paths_with_results` |
 
