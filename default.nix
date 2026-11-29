@@ -650,6 +650,47 @@ let
       pkgs.runCommand "appstarter-init-is-exempt-from-injection" { } "echo ok > $out";
 
     /*
+      `nixkube.hostStore.gc.enable` gives the host store's collection to the
+      host DaemonSet's pynixd (#1684): its own config key, read by that
+      DaemonSet alone, with the collector on and the host root set. The
+      separate DaemonSet keeps the shared config, collector off. Without a
+      host store or a daemonless pynixd, the option is refused.
+    */
+    hostStoreGcIsTheHostPodsOwn =
+      let
+        instance =
+          gc:
+          (kubenixInstance {
+            module.nixkube = {
+              hostStore.enable = true;
+              hostStore.gc.enable = gc;
+              node.storeServer = "pynixd-daemonless";
+            };
+          }).config;
+        res = (instance true).kubernetes.resources.nixkube;
+        data = res.ConfigMap.nix-node.data;
+        node = ds: lib.head (lib.filter (c: c.name == "nix-node") ds.spec.template.spec.containers);
+        envOf = ds: lib.listToAttrs (map (e: lib.nameValuePair e.name (e.value or null)) (node ds).env);
+        host = builtins.fromJSON data."pynixd-host.json";
+        shared = builtins.fromJSON data."pynixd.json";
+        offData = (instance false).kubernetes.resources.nixkube.ConfigMap.nix-node.data;
+        refused =
+          (kubenixInstance {
+            module.nixkube = {
+              hostStore.gc.enable = true;
+              node.storeServer = "pynixd-daemonless";
+            };
+          }).config;
+      in
+      assert (envOf res.DaemonSet.nix-node-host).PYNIXD_CONFIG == "/etc/nix/pynixd-host.json";
+      assert (envOf res.DaemonSet.nix-node-separate).PYNIXD_CONFIG == "/etc/nix/pynixd.json";
+      assert host.gc_enabled && host.stores.local.roots_host_root == "/host" && !host.stores.local.daemon;
+      assert !shared.gc_enabled && !(shared.stores.local ? roots_host_root);
+      assert !(offData ? "pynixd-host.json");
+      assert lib.any (a: !a.assertion && lib.hasInfix "hostStore.gc.enable" a.message) refused.assertions;
+      pkgs.runCommand "host-store-gc-is-the-host-pods-own" { } "echo ok > $out";
+
+    /*
       `nixkube.hostStore.enable` splits the node DaemonSet in two, on the
       `nixkube/host` Node label. Issue #25.
 
@@ -1761,6 +1802,7 @@ let
         nodeDriverReadiness
         appstarterInitIsExemptFromInjection
         hostStoreSplitsTheNodeDaemonSet
+        hostStoreGcIsTheHostPodsOwn
         nodeEnableTakesTheNodeObjectsOut
         composefsImageHoldsItsClosure
         nixkubeNamesComposefsTools

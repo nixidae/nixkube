@@ -94,7 +94,8 @@ in
         pynixd's configuration (`PYNIXD_CONFIG`) when `storeServer` is a
         pynixd. nixkube sets the local store from `storeServer`, turns off
         pynixd's SSH listener and its garbage collector (nixkube's sweep, or
-        the host, owns collection), and takes the socket from the DaemonSet.
+        the host, owns collection, except under `hostStore.gc.enable`), and
+        takes the socket from the DaemonSet.
       '';
       type = lib.types.submodule { freeformType = (curPkgs.formats.json { }).type; };
       default = { };
@@ -113,6 +114,13 @@ in
       hostLabel = "nixkube/host";
 
       servedByPynixd = cfg.node.storeServer != "nix-daemon";
+
+      # The host DaemonSet's own pynixd configuration: the host's store, collected here.
+      hostCollects = cfg.hostStore.enable && cfg.hostStore.gc.enable;
+      hostPynixdSettings = lib.recursiveUpdate cfg.node.pynixd.settings {
+        gc_enabled = true;
+        stores.local.roots_host_root = "/host";
+      };
 
       # First in both pods when `hostStore` is on: on the wrong host it moves
       # the node to the other DaemonSet by its label, and waits to be deleted.
@@ -398,7 +406,8 @@ in
                           NIX_DAEMON_SOCKET_PATH.value = serverSocket;
                         }
                         // lib.optionalAttrs servedByPynixd {
-                          PYNIXD_CONFIG.value = "/etc/nix/pynixd.json";
+                          PYNIXD_CONFIG.value =
+                            if store == "host" && hostCollects then "/etc/nix/pynixd-host.json" else "/etc/nix/pynixd.json";
                           PYNIXD_UNIX_PATH.value = serverSocket;
                         }
                         // {
@@ -680,10 +689,18 @@ in
         };
     in
     lib.mkIf (cfg.enable && cfg.node.enable) {
+      assertions = [
+        {
+          assertion =
+            !cfg.hostStore.gc.enable || (cfg.hostStore.enable && cfg.node.storeServer == "pynixd-daemonless");
+          message = "nixkube.hostStore.gc.enable needs hostStore.enable and node.storeServer = \"pynixd-daemonless\": only a daemonless pynixd collects the host's store.";
+        }
+      ];
       nixkube.node.pynixd.settings = lib.mkIf servedByPynixd {
         ssh_port = lib.mkDefault null;
-        # One collector per store: nixkube's sweep on its own store, the
-        # host's on a host store (`store_loops` in cli.py).
+        # One collector per store: nixkube's sweep on its own store, and on a
+        # host store the host's, or this pynixd's with `hostStore.gc.enable`
+        # (`pynixd-host.json`). nixkube never sweeps a host store (`store_loops` in cli.py).
         gc_enabled = false;
         stores.local = {
           type = "local-socket";
@@ -701,9 +718,14 @@ in
         );
       };
       kubernetes.resources.${cfg.namespace} = {
-        ConfigMap.nix-node.data = lib.mkIf servedByPynixd {
-          "pynixd.json" = builtins.toJSON cfg.node.pynixd.settings;
-        };
+        ConfigMap.nix-node.data = lib.mkIf servedByPynixd (
+          {
+            "pynixd.json" = builtins.toJSON cfg.node.pynixd.settings;
+          }
+          // lib.optionalAttrs hostCollects {
+            "pynixd-host.json" = builtins.toJSON hostPynixdSettings;
+          }
+        );
         # **The operator's own kind, and the checked path.** An operator
         # ignores the `prometheus.io/*` annotations on the pod template and
         # selects pods by this object instead. A VictoriaMetrics operator

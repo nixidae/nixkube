@@ -184,9 +184,33 @@ in
         its daemon with a Nix newer than the host daemon's, which could
         migrate the store's database past what the host reads.
 
-        In host mode the host owns garbage collection. nixkube keeps its GC
-        roots, under /nix/var/nix/gcroots, correct and never sweeps or copies
-        the store. Its state (/nix/var/nix-csi) lives in the host's /nix/var.
+        In host mode the host owns garbage collection, unless
+        `hostStore.gc.enable` gives it to the node's pynixd. nixkube keeps its
+        GC roots, under /nix/var/nix/gcroots, correct and never sweeps or
+        copies the store. Its state (/nix/var/nix-csi) lives in the host's
+        /nix/var.
+      '';
+      type = lib.types.bool;
+      default = false;
+    };
+
+    hostStore.gc.enable = lib.mkOption {
+      description = ''
+        Collect the host's store with the pynixd of `nix-node-host`, in place
+        of the host's own collector. Needs `node.storeServer =
+        "pynixd-daemonless"`. Issue #1684.
+
+        pynixd reads every GC root target outside the store (`/run/current-system`,
+        `/home/u/result`) under the pod's bind of the host's / at /host, and
+        refuses to collect while /host/run/current-system names no store path.
+        The policy is `node.pynixd.settings`: `gc_high_watermark`, and on the
+        local store `gc_target_usage`, `gc_max_age`, and `gc_allow_execute`,
+        without which pynixd only plans. nixkube itself still never sweeps a
+        host store.
+
+        Turn off the host's own collection (`nix.gc.automatic`, `min-free`) in
+        the same change: two collectors on one store make neither one's plan
+        mean anything.
       '';
       type = lib.types.bool;
       default = false;
