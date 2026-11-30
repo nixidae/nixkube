@@ -15,7 +15,8 @@ log = structlog.get_logger(__name__)
 
 
 async def _main() -> None:
-    configure_logging()
+    settings = PynixdSettings()
+    configure_logging(settings.log_level)
     log.info("pynixd_nixkube_starting")
     install_nss()
 
@@ -25,8 +26,6 @@ async def _main() -> None:
         store_path=Path("/"),
         monitor=False,
     ).to_store(str(StoreId("local")))
-
-    settings = PynixdSettings()
 
     server = Server(stores={StoreId("local"): local_store}, settings=settings)
 

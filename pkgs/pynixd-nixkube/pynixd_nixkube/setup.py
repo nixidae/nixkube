@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import logging
 import os
 from pathlib import Path
 
@@ -11,7 +12,15 @@ FAKE_NSS = Path(os.environ["FAKE_NSS"])
 CA_CERTS = Path(os.environ["CA_CERTS"])
 
 
-def configure_logging() -> None:
+def configure_logging(level: str) -> None:
+    """Log at *level* and above, a `logging` level name such as pynixd's `log_level`.
+
+    structlog's default wrapper passes every level. sg1's pynixd then rendered each debug event, and formatting the
+    traceback of a `log.debug(..., exc_info=True)` read source files on the event loop: a 3 s stall under I/O load.
+    """
+    structlog.configure(
+        wrapper_class=structlog.make_filtering_bound_logger(logging.getLevelNamesMapping()[level.upper()])
+    )
     if os.environ.get("KUBERNETES_SERVICE_HOST"):
         structlog.configure(
             processors=[

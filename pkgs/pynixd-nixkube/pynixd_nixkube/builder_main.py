@@ -14,11 +14,11 @@ log = structlog.get_logger(__name__)
 
 
 async def _main() -> None:
-    configure_logging()
+    settings = PynixdSettings()
+    configure_logging(settings.log_level)
     log.info("pynixd_nixkube_builder_starting")
     install_nss()
 
-    settings = PynixdSettings()
     # `spec.to_store`, not `LocalSocketStore(spec)`. See central_main.py. The
     # volume carries its own `db/db.sqlite`, so the fast paths have a database
     # to read here too.

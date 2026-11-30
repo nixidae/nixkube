@@ -18,11 +18,11 @@ log = structlog.get_logger(__name__)
 
 
 async def _main() -> None:
-    configure_logging()
+    pynixd_settings = PynixdSettings()
+    configure_logging(pynixd_settings.log_level)
     log.info("pynixd_nixkube_central_starting")
     install_nss()
 
-    pynixd_settings = PynixdSettings()
     settings = NixkubeCentralSettings()
 
     # `to_stores` and so `spec.to_store`, never `LocalSocketStore(spec)`. That
