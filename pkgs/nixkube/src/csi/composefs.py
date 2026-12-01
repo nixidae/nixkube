@@ -43,6 +43,7 @@ from ..errors import MountError
 from ..metrics import COMPOSEFS_AVAILABLE
 from ..mountattr import UserNamespace, bind_idmapped, own_upper
 from ..nix.build import _run_nix_build
+from . import loop
 
 logger = structlog.get_logger("nixkube.csi.composefs")
 
@@ -158,20 +159,15 @@ def _mount(source: str, target: Path, fstype: str, flags: int, data: str | None)
 
 def _mount_image(image: Path, at: Path) -> None:
     """EROFS straight from the file where the kernel can (6.12 and later,
-    and not every filesystem under the file), through a loop device
-    otherwise. util-linux's mount makes the loop device, and frees it when
-    the last user goes."""
+    and not on overlayfs: ./loop.py), through a loop device otherwise. The
+    device frees itself when the mount goes."""
     try:
         _mount(str(image), at, "erofs", MS_RDONLY, None)
         return
     except OSError as error:
         logger.debug("erofs_from_file_refused", image=str(image), error=str(error))
-    subprocess.run(
-        ["mount", "-t", "erofs", "-o", "ro,loop", str(image), str(at)],
-        check=True,
-        capture_output=True,
-        timeout=30,
-    )
+    with loop.attached(image) as device:
+        _mount(device, at, "erofs", MS_RDONLY, None)
 
 
 def compose(
