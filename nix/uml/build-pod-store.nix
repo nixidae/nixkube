@@ -6,15 +6,18 @@
 
   The stores take only derivations that ask for the feature, so the phases'
   other builds stay on central. Central relays the pod's log, and the phase
-  reads `build_one_inputs` there, an info event.
+  reads `build_one_inputs` there and central's own `build_pod_farm`: info
+  events, and pynixd logs at WARNING unless told otherwise.
 */
 {
+  nixkube.pynixd.controller.settings.log_level = "INFO";
   nixkube.buildPods = {
     systemFeatures = [ "nixkube-podfarm" ];
     mandatoryFeatures = [ "nixkube-podfarm" ];
     deadlineSeconds = 600;
     runner = true;
-    # One CPU node: a small request, and the limit gives the build `NIX_BUILD_CORES=1`.
+    # One CPU node. `cores` is the build's `NIX_BUILD_CORES`; the limit does not set it.
+    cores = 1;
     runnerResources = {
       requests.cpu = "100m";
       limits.cpu = "1";
