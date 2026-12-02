@@ -7,8 +7,11 @@ import os
 import shutil
 import time
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
+import anyio
+import anyio.to_thread
 import structlog
 
 from . import presentation
@@ -126,7 +129,7 @@ async def prepare_volume(
     """
     # Capitalized to emphasise they're Nix environment variables
     NIX_STATE_DIR = volume_root / "nix/var/nix"
-    NIX_STATE_DIR.mkdir(parents=True, exist_ok=True)
+    await anyio.Path(NIX_STATE_DIR).mkdir(parents=True, exist_ok=True)
 
     # Verify all packages and their closures before processing
     if VERIFY_STORE_PATHS:
@@ -137,7 +140,8 @@ async def prepare_volume(
 
     # Asked before anything is prepared, because the fallback changes what
     # preparing means.
-    fallback = presentation.farm_fallback(fits=affordable(len(store_paths)), host_store=not allow_hardlinks)
+    fits = await anyio.to_thread.run_sync(affordable, len(store_paths))
+    fallback = presentation.farm_fallback(fits=fits, host_store=not allow_hardlinks)
     if bind_farm and fallback is not Presentation.FARM:
         if fallback is Presentation.REFUSED:
             # A host-store node: a hardlink out of the host's store fails
@@ -161,8 +165,8 @@ async def prepare_volume(
         # Pre-create overlayfs upper/work dirs so they're ready if the
         # container requests a RW /nix mount. A farm needs neither: it is
         # writable in the gaps between its mounts.
-        (volume_root / "upper").mkdir(parents=True, exist_ok=True)
-        (volume_root / "work").mkdir(parents=True, exist_ok=True)
+        await anyio.Path(volume_root / "upper").mkdir(parents=True, exist_ok=True)
+        await anyio.Path(volume_root / "work").mkdir(parents=True, exist_ok=True)
 
     if not bind_farm:
         # This block is essentially nix copy into a chroot store with
@@ -215,7 +219,15 @@ async def mount_volume(
     target_path: Path,
     readonly: bool,
 ) -> None:
-    """Mount the volume root to the target path using syscalls."""
+    """Mount the volume root to the target path using syscalls, in a thread."""
+    await anyio.to_thread.run_sync(_mount_volume, volume_root, target_path, readonly)
+
+
+def _mount_volume(
+    volume_root: Path,
+    target_path: Path,
+    readonly: bool,
+) -> None:
     # Check source and target paths before attempting mount
     if not volume_root.exists():
         raise MountError(
@@ -498,7 +510,7 @@ def is_mount(path: Path, mounts_file: Path | None = None) -> bool:
     Format: filesystem mountpoint fstype options dump pass
     We just need to check if path matches index 1 (mountpoint).
 
-    /proc/self/mounts is a virtual file that never blocks, so synchronous read is safe.
+    Blocking: the kernel renders the whole table on each read. Call it from a thread.
 
     Args:
         path: Path to check if it's a mount point
@@ -511,18 +523,20 @@ def is_mount(path: Path, mounts_file: Path | None = None) -> bool:
         path_resolved = path.resolve()
         path_str = str(path_resolved)
 
-        content = mounts_file.read_text()
-        for line in content.splitlines():
-            parts = line.split()
-            if len(parts) >= 2 and parts[1] == path_str:
-                return True
-        return False
+        # Field 2 is the only one with a space on both sides that can hold a path. A search in C, not a
+        # split of each line: a CSI node holds ~60k mounts (issue #1829).
+        return f" {path_str} " in mounts_file.read_text()
     except (FileNotFoundError, OSError):
         logger.warning("mounts_check_failed", mounts_file=str(mounts_file), exc_info=True)
         return False
 
 
 async def unmount(path: Path, mounts_file: Path | None = None, *, detach: bool = False) -> None:
+    """`unmount_sync` in a thread."""
+    await anyio.to_thread.run_sync(partial(unmount_sync, path, mounts_file, detach=detach))
+
+
+def unmount_sync(path: Path, mounts_file: Path | None = None, *, detach: bool = False) -> None:
     """Unmount a path using syscall. Raises UnmountError if the mount persists.
 
     Args:

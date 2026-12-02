@@ -10,6 +10,7 @@ from typing import Any, ClassVar
 
 import anyio
 import anyio.abc
+import anyio.to_thread
 import structlog
 from grpclib import GRPCError
 from grpclib.const import Status
@@ -65,7 +66,7 @@ from ..volume import (
     mount_volume,
     own_store,
     prepare_volume,
-    unmount,
+    unmount_sync,
 )
 from . import composefs
 from .cleanup import TARGET_FILE, cleanup_stale_entries, collect_active_volume_handles
@@ -196,6 +197,76 @@ def csi_error_handler[S, Req, Resp, T](
     return wrapper
 
 
+def _sweep(gone: set[str]) -> None:
+    """Remove what no volume uses. `gone`: volumes unpublished since the last sweep, which kubelet still lists."""
+    cleanup_stale_entries(collect_active_volume_handles() - gone)
+
+
+class Sweeper:
+    """One sweep at a time, in a thread, for every unpublish that asked since the last one.
+
+    A sweep reads every gcroot, volume and vol_data.json on the node. Run once per unpublish and on the loop,
+    sweeps held sg1's loop for 69 s during a burst of ~60 unpublishes per node, and the liveness probe killed
+    the driver (issue #1829)."""
+
+    def __init__(self) -> None:
+        self._gone: set[str] = set()
+        self._wanted = anyio.Event()
+
+    def request(self, volume_id: str) -> None:
+        self._gone.add(volume_id)
+        self._wanted.set()
+
+    async def run(self) -> None:
+        log = structlog.get_logger("nixkube.csi.sweep")
+        while True:
+            await self._wanted.wait()
+            self._wanted = anyio.Event()
+            gone, self._gone = self._gone, set()
+            try:
+                await anyio.to_thread.run_sync(_sweep, gone)
+            except Exception:
+                log.exception("stale_cleanup_failed")
+                await _report_sweep_failure(log)
+
+
+async def _report_sweep_failure(log: Any) -> None:  # structlog's `get_logger` answers `Any`
+    """A Warning event on this driver's own pod: a sweep has no pod of its own."""
+    try:
+        controller_pod = Pod(
+            {
+                "metadata": {
+                    "name": KUBE_POD_NAME,
+                    "namespace": NAMESPACE,
+                },
+            },
+            namespace=NAMESPACE,
+        )
+        await report_event(
+            controller_pod,
+            reason=EventReason.VOLUME_CLEANUP_FAILED,
+            note="Failed to clean up stale CSI volumes",
+            event_type="Warning",
+        )
+    except Exception:
+        log.warning("cleanup_event_failed", exc_info=True)
+
+
+def _record_target(volume_root: Path, target_path: str) -> None:
+    volume_root.mkdir(parents=True, exist_ok=True)
+    (volume_root / TARGET_FILE).write_text(target_path)
+
+
+def _take_down(target_path: Path, volume_root: Path) -> bool:
+    """Unmount a published target and its farm. Answers whether a mount was there. Blocking."""
+    mounted = is_mount(target_path)
+    if mounted:
+        unmount_sync(target_path, detach=is_farm(volume_root))
+    # A farm's binds stay in this namespace after the pod's copy goes.
+    detach_farm(volume_root)
+    return mounted
+
+
 class NodeServicer(csi_grpc.NodeBase):
     # `NodePublishVolume` takes the volume lock and then, inside it, a lock
     # keyed on the build and one keyed on the pod uid. Those three key spaces
@@ -209,6 +280,8 @@ class NodeServicer(csi_grpc.NodeBase):
         # Required, and not defaulted to None: a servicer with nowhere to put
         # a background copy would drop every copy silently.
         self.tasks = tasks
+        self.sweeper = Sweeper()
+        tasks.start_soon(self.sweeper.run, name="csi-sweep")
 
     @csi_error_handler
     async def NodePublishVolume(
@@ -329,7 +402,7 @@ class NodeServicer(csi_grpc.NodeBase):
             # a mount whose root carries it. The pod kept running with an
             # empty store, which for a container whose command is a store
             # path is the worst of both worlds.
-            if is_mount(Path(request.target_path)):
+            if await anyio.to_thread.run_sync(partial(is_mount, Path(request.target_path))):
                 log.info("already_published")
                 await stream.send_message(csi_pb2.NodePublishVolumeResponse())
                 return
@@ -449,11 +522,10 @@ class NodeServicer(csi_grpc.NodeBase):
                             primary_package,
                             gc_root / "composefs",
                         )
-                    volume_root.mkdir(parents=True, exist_ok=True)
                     # The sweep cannot ask whether the volume root is a mount
                     # source: a composefs mount's source is the image. It asks
                     # whether this target is still mounted instead.
-                    (volume_root / TARGET_FILE).write_text(request.target_path)
+                    await anyio.to_thread.run_sync(_record_target, volume_root, request.target_path)
                     with step("mount"):
                         await composefs.mount(image, Path(request.target_path), request.readonly, volume_root)
                 elif shown is Presentation.FARM:
@@ -490,7 +562,7 @@ class NodeServicer(csi_grpc.NodeBase):
                                 mount_runner_store, volume_root, runner_paths, disk.uid, disk.gid
                             )
                         log.debug("runner_store_bound", paths=bound)
-                    (volume_root / TARGET_FILE).write_text(request.target_path)
+                    await anyio.to_thread.run_sync(_record_target, volume_root, request.target_path)
                     with step("mount"):
                         if disk is not None:
                             await anyio.to_thread.run_sync(
@@ -540,13 +612,13 @@ class NodeServicer(csi_grpc.NodeBase):
                 )
             except CSIError as e:
                 VOLUME_MOUNTS.labels(result="error").inc()
-                cleanup_failed_volume(gc_root, volume_root)
+                await anyio.to_thread.run_sync(cleanup_failed_volume, gc_root, volume_root)
                 # Attach pod to exception for decorator to emit pod-specific event
                 e.pod = pod
                 raise
             except Exception:
                 VOLUME_MOUNTS.labels(result="error").inc()
-                cleanup_failed_volume(gc_root, volume_root)
+                await anyio.to_thread.run_sync(cleanup_failed_volume, gc_root, volume_root)
                 raise
 
             await stream.send_message(csi_pb2.NodePublishVolumeResponse())
@@ -574,6 +646,7 @@ class NodeServicer(csi_grpc.NodeBase):
 
         async with self.volume_locks[request.volume_id]:
             target_path = Path(request.target_path)
+            volume_root = CSI_VOLUMES / request.volume_id
 
             # CRITICAL: This handler MUST NOT return success unless the mount is
             # fully gone. If we return OK while the mount persists, kubelet considers
@@ -582,15 +655,15 @@ class NodeServicer(csi_grpc.NodeBase):
             #
             # CSI driver is responsible for unmounting only, not for removing the
             # kubelet-managed mount directory (that's kubelet's job).
-            if is_mount(target_path):
-                try:
-                    await unmount(target_path, detach=is_farm(CSI_VOLUMES / request.volume_id))
-                except Exception:
-                    # Counted before it propagates. A node that cannot unmount
-                    # leaves pods in Terminating, and this is the series that
-                    # says so before somebody opens a shell on the node.
-                    VOLUME_UNMOUNTS.labels(result="error").inc()
-                    raise
+            try:
+                mounted = await anyio.to_thread.run_sync(_take_down, target_path, volume_root)
+            except Exception:
+                # Counted before it propagates. A node that cannot unmount
+                # leaves pods in Terminating, and this is the series that
+                # says so before somebody opens a shell on the node.
+                VOLUME_UNMOUNTS.labels(result="error").inc()
+                raise
+            if mounted:
                 VOLUME_UNMOUNTS.labels(result="ok").inc()
                 VOLUMES_PUBLISHED.dec()
                 log.debug("unmounted")
@@ -600,40 +673,10 @@ class NodeServicer(csi_grpc.NodeBase):
                 # counting it would inflate the total over the mounts.
                 log.debug("not_mounted")
 
-            # A farm's binds stay in this namespace after the pod's copy goes.
-            detach_farm(CSI_VOLUMES / request.volume_id)
-
-            # Clean up stale gcroots and volume directories based on active volumes.
-            # This catches orphaned resources from volumes that failed to unpublish cleanly.
-            # Note: we do this cleanup even if above steps fail, to ensure CSI driver
-            # resources in /nix/var/nix-csi are always cleaned up. Kubelet will retry
-            # NodeUnpublishVolume if needed, but we should not block cleanup of our own resources.
-            try:
-                current_vol_data = target_path.parent / "vol_data.json"
-                active_handles = collect_active_volume_handles(exclude_vol_data_path=current_vol_data)
-                cleanup_stale_entries(active_handles)
-            except Exception:
-                log.exception("stale_cleanup_failed")
-                # Report error event on CSI driver controller since we don't have pod info here
-                try:
-                    controller_pod = Pod(
-                        {
-                            "metadata": {
-                                "name": KUBE_POD_NAME,
-                                "namespace": NAMESPACE,
-                            },
-                        },
-                        namespace=NAMESPACE,
-                    )
-                    await report_event(
-                        controller_pod,
-                        reason=EventReason.VOLUME_CLEANUP_FAILED,
-                        note=f"Failed to cleanup stale entries for volume {request.volume_id}",
-                        event_type="Warning",
-                    )
-                except Exception:
-                    log.warning("cleanup_event_failed", exc_info=True)
-                # Don't raise - CSI driver should still return success if unmount succeeded
+            # The sweep removes this volume's gcroot and root, and any a failed
+            # unpublish left. Later, and once for a burst: the answer does not
+            # wait for it.
+            self.sweeper.request(request.volume_id)
 
             await stream.send_message(csi_pb2.NodeUnpublishVolumeResponse())
 

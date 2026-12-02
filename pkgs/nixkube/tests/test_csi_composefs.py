@@ -72,7 +72,6 @@ def csi_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Pat
     volumes.mkdir()
     monkeypatch.setattr(cleanup, "CSI_GCROOTS", gcroots)
     monkeypatch.setattr(cleanup, "CSI_VOLUMES", volumes)
-    monkeypatch.setattr(cleanup, "is_mount_source", lambda _path: False)
     return gcroots, volumes
 
 
