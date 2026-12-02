@@ -38,7 +38,6 @@ import hashlib
 import json
 import os
 import shlex
-import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -599,13 +598,13 @@ class Controller:
             if copied.returncode != 0:
                 log.warning("source_copy_failed", returncode=copied.returncode)
                 return None, copied.stderr.decode()[-1000:] or "the source copy failed"
-        with tempfile.TemporaryDirectory() as tmp:
+        async with anyio.TemporaryDirectory() as tmp:
             env = dict(os.environ)
             if ref := source.get("secretRef"):
                 secret = await Secret.get(ref["name"], namespace=self.namespace)
                 doc = secret_doc(secret)
                 data = {k: base64.b64decode(v) for k, v in (doc.get("data") or {}).items()}
-                env |= git_env(doc.get("type", ""), data, Path(tmp), source["url"])
+                env |= await anyio.to_thread.run_sync(git_env, doc.get("type", ""), data, Path(tmp), source["url"])
             result = await anyio.run_process(build_argv(source, node, labels, self.store), env=env, check=False)
         out = result.stdout.decode().split()
         if result.returncode != 0 or not out:

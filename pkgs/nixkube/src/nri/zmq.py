@@ -69,7 +69,7 @@ class ZeroMQServer:
 
         socket_dir = Path(self.socket_base_dir)
         try:
-            socket_dir.mkdir(parents=True, exist_ok=True)
+            await anyio.Path(socket_dir).mkdir(parents=True, exist_ok=True)
             logger.debug("zmq_socket_dir_ready", socket_dir=str(socket_dir))
         except Exception:
             logger.exception("zmq_socket_dir_failed")

@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import anyio
+import anyio.to_thread
 import huggorm
 import structlog
 
@@ -271,13 +272,14 @@ async def supervise_store_server() -> None:
             raise RuntimeError("a host-store node needs NIX_DAEMON_SOCKET_PATH: the default socket is the host's")
         await check_host_version()
     socket = server_socket(STORE_SERVER, os.environ)
-    cluster_key = CLUSTER_PUBLIC_KEY.read_text() if CLUSTER_PUBLIC_KEY.exists() else None
+    key_file = anyio.Path(CLUSTER_PUBLIC_KEY)
+    cluster_key = await key_file.read_text() if await key_file.exists() else None
     if cluster_key is None:
         logger.warning("cluster_key_missing", path=str(CLUSTER_PUBLIC_KEY))
     env = server_environment(os.environ, cluster_key)
 
     while True:
-        prepare_socket(socket)
+        await anyio.to_thread.run_sync(prepare_socket, socket)
         logger.info("store_server_starting", server=STORE_SERVER.value, socket=str(socket))
         async with anyio.create_task_group() as watch:
             watch.start_soon(announce_when_answering, node_store_uri(socket))

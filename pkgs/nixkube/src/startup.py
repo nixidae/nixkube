@@ -12,6 +12,7 @@ this is a no-op so unit tests and local dev work without a Nix store present.
 import os
 from pathlib import Path
 
+import anyio.to_thread
 import structlog
 
 from .constants import SETUP_BINSH, SETUP_CACERTS, SETUP_USRBINENV
@@ -27,21 +28,8 @@ def _write_if_missing(path: Path, content: str) -> None:
         path.write_text(content)
 
 
-async def run_setup() -> None:
-    """Run one-shot container setup.
-
-    Creates required directories, copies well-known paths into the container
-    root, and fixes the /nix/var/result gcroot symlink.
-
-    No-op when SETUP_BINSH is empty (dev/test environment).
-    """
-    if not SETUP_BINSH:
-        logger.debug("setup_skipped", reason="SETUP_BINSH not set")
-        return
-
-    logger.info("setup_starting")
-
-    # Create required directories with correct permissions
+def _make_dirs() -> None:
+    """Required directories, with their permissions."""
     for path, mode in [
         ("/tmp", 0o1777),
         ("/var/tmp", 0o1777),
@@ -51,16 +39,15 @@ async def run_setup() -> None:
         os.makedirs(path, exist_ok=True)
         os.chmod(path, mode)
 
-    # Hardlink well-known paths into the container root filesystem
-    root = Path("/")
-    for src_str in [SETUP_BINSH, SETUP_CACERTS, SETUP_USRBINENV]:
-        if src_str:
-            src = Path(src_str)
-            for entry in os.scandir(src):
-                await hardlink_tree(Path(entry.path), root / entry.name)
 
-    # Write /etc/passwd, /etc/group, /etc/nsswitch.conf.
-    # Mirrors users.nix: root, nix (ssh to cache), nixbld1-32 (nix sandboxed builds).
+def _entries_of(src: str) -> list[Path]:
+    with os.scandir(src) as scan:
+        return [Path(entry.path) for entry in scan]
+
+
+def _write_etc() -> None:
+    """/etc/passwd, /etc/group, /etc/nsswitch.conf.
+    Mirrors users.nix: root, nix (ssh to cache), nixbld1-32 (nix sandboxed builds)."""
     etc = Path("/etc")
     etc.mkdir(exist_ok=True)
     nixbld_passwd = "\n".join(
@@ -82,6 +69,32 @@ async def run_setup() -> None:
         etc / "nsswitch.conf",
         "hosts: files dns\npasswd: files\ngroup: files\nshadow: files\n",
     )
+
+
+async def run_setup() -> None:
+    """Run one-shot container setup.
+
+    Creates required directories, copies well-known paths into the container
+    root, and fixes the /nix/var/result gcroot symlink.
+
+    No-op when SETUP_BINSH is empty (dev/test environment).
+    """
+    if not SETUP_BINSH:
+        logger.debug("setup_skipped", reason="SETUP_BINSH not set")
+        return
+
+    logger.info("setup_starting")
+
+    await anyio.to_thread.run_sync(_make_dirs)
+
+    # Hardlink well-known paths into the container root filesystem
+    root = Path("/")
+    for src_str in [SETUP_BINSH, SETUP_CACERTS, SETUP_USRBINENV]:
+        if src_str:
+            for entry in await anyio.to_thread.run_sync(_entries_of, src_str):
+                await hardlink_tree(entry, root / entry.name)
+
+    await anyio.to_thread.run_sync(_write_etc)
 
     # Fix gcroot symlinks: nix build re-registers /nix/var/result so the
     # gcroot chain points to /nix/var/result (not the stale /nix-volume path

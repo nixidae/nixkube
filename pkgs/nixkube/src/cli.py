@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TypedDict
 
 import anyio
+import anyio.to_thread
 import huggorm
 import structlog
 
@@ -243,7 +244,7 @@ async def async_main() -> None:
             tg.start_soon(retire_loop, name="retire")
         tg.start_soon(cache_probe_loop, name="cache-probe")
         system = get_current_system()
-        node_env = readiness.read_node_env(APPSTARTER_WANTED, system)
+        node_env = await anyio.to_thread.run_sync(lambda: readiness.read_node_env(APPSTARTER_WANTED, system))
         readiness.log_node_env(node_env, system)
         # Not supervised: it returns only when it cannot bind, and a restart
         # loop around that would end the process the driver runs in.

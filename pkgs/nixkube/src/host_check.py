@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Final
 
 import anyio
+import anyio.to_thread
 import kr8s.asyncio
 
 HOST_LABEL: Final = "nixkube/host"
@@ -58,7 +59,7 @@ def label_change(mode: Mode, nixos: bool) -> dict[str, str | None] | None:
 
 
 async def check(mode: Mode, host_root: Path, node_name: str) -> int:
-    nixos = is_nixos(host_root)
+    nixos = await anyio.to_thread.run_sync(is_nixos, host_root)
     change = label_change(mode, nixos)
     if change is None:
         print(

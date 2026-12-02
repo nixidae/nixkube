@@ -724,8 +724,8 @@ async def csi_serve(plugin_name: str | None = None, socket_path: Path | None = N
         socket_path = Path(CSI_SOCKET_PATH)
     if plugin_name is None:
         plugin_name = "nixkube"
-    socket_path.parent.mkdir(parents=True, exist_ok=True)
-    socket_path.unlink(missing_ok=True)
+    await anyio.Path(socket_path.parent).mkdir(parents=True, exist_ok=True)
+    await anyio.Path(socket_path).unlink(missing_ok=True)
 
     identity_servicer = IdentityServicer(plugin_name)
 
@@ -753,7 +753,7 @@ async def csi_serve(plugin_name: str | None = None, socket_path: Path | None = N
             await server.wait_closed()
         except Exception:
             sock.close()
-            socket_path.unlink(missing_ok=True)
+            await anyio.Path(socket_path).unlink(missing_ok=True)
             raise
         finally:
             tasks.cancel_scope.cancel()

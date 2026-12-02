@@ -10,6 +10,7 @@ from typing import Any, Protocol
 
 import anyio
 import anyio.abc
+import anyio.to_thread
 import structlog
 from grpclib.const import Status
 from grpclib.exceptions import GRPCError
@@ -439,7 +440,7 @@ class NriPlugin(NriPluginBase):
                     # Inject OCI hook to wait for build completion and report PID+bundle
                     if self.nri_wait_bin is None:
                         raise RuntimeError("nri-wait binary not found on PATH, wait hook won't be able to execute")
-                    coreutils_container = shutil.which("coreutils")
+                    coreutils_container = await anyio.to_thread.run_sync(lambda: shutil.which("coreutils"))
                     if coreutils_container is None:
                         raise RuntimeError("coreutils not found on PATH")
                     coreutils_host = NODE_ROOT / Path(coreutils_container).relative_to("/")
@@ -774,8 +775,9 @@ class NriPlugin(NriPluginBase):
         mounts = []
         if store_mounts:
             for container_path, store_path in store_mounts.items():
-                resolved = store_path.resolve()
-                if not resolved.exists():
+                found = await anyio.Path(store_path).resolve()
+                resolved = Path(found)
+                if not await found.exists():
                     raise ValueError(
                         f"Invalid store path in annotation: {store_path!r} → {container_path!r} "
                         f"(resolved: {resolved!r} does not exist)"
@@ -890,7 +892,7 @@ async def nri_serve() -> None:
     logger = structlog.get_logger("nixkube.nri.serve")
 
     # Test kernel capabilities at startup
-    if not kernel_supports_ro():
+    if not await anyio.to_thread.run_sync(kernel_supports_ro):
         # RO support is required; fail hard
         logger.critical("kernel_ro_unsupported")
         await report_event(
@@ -901,7 +903,7 @@ async def nri_serve() -> None:
         )
         raise RuntimeError("Kernel does not support required mount API syscalls")
 
-    if not mountattr.available():
+    if not await anyio.to_thread.run_sync(mountattr.available):
         if HOST_STORE:
             # A host-store node has only the farm: a hardlink out of the
             # host's store fails with EXDEV.
@@ -922,7 +924,7 @@ async def nri_serve() -> None:
                 event_type="Warning",
             )
 
-    if not kernel_supports_rw():
+    if not await anyio.to_thread.run_sync(kernel_supports_rw):
         # RW support is optional; warn but continue
         logger.warning(
             "kernel_rw_unsupported",

@@ -237,7 +237,7 @@ async def _delete(work: Path, old_paths: list[str]) -> int:
     if completed.returncode not in (0, 1):
         raise RuntimeError(f"nix store delete exited {completed.returncode}")
 
-    return _count_deleted(out.read_text().splitlines())
+    return _count_deleted((await anyio.Path(out).read_text()).splitlines())
 
 
 async def _run_gc_cycle() -> None:
