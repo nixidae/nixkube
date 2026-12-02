@@ -383,6 +383,7 @@ let
     mandatory_features = pods.mandatoryFeatures;
     max_connections = pods.maxBuilds;
     pod_cores = pods.cores;
+    cpu_share = pods.cpuShare;
     pod_memory_bytes = pods.memoryBytes;
     farm.volume = "nix";
     priority_classes = [
@@ -474,6 +475,16 @@ in
         cpu = "1";
         memory = "1Gi";
       };
+    };
+    cpuShare = lib.mkOption {
+      description = ''
+        The part of a build's measured CPU use its pod requests. A request is also the container's CPU weight:
+        below 1, more build pods fit a node, and a busy node runs its services before its builds. The build may
+        still use idle cores up to `cores`.
+      '';
+      type = lib.types.numbers.between 0.01 1;
+      default = 1;
+      example = 0.25;
     };
     cores = lib.mkOption {
       description = ''

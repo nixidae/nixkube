@@ -466,6 +466,7 @@ let
       assert templatesOn.buildpods-x86_64-linux.build_container == "sandbox";
       assert (sandboxOf "x86_64-linux").resources.requests.memory == "1Gi";
       assert storesOn.buildpods-x86_64-linux.pod_cores == 8;
+      assert storesOn.buildpods-x86_64-linux.cpu_share == 1;
       assert storesOn.buildpods-x86_64-linux.pod_memory_bytes == 16 * 1024 * 1024 * 1024;
       # A wave of build pods spreads over the nodes, and still lands on a full cluster. The selector is a label
       # pynixd puts on each build pod (`BuildPodOwner.labels`).
