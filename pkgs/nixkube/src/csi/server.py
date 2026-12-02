@@ -42,6 +42,7 @@ from ..metrics import (
     VOLUME_UNMOUNTS,
     VOLUMES_PUBLISHED,
 )
+from ..mount_threads import in_mount_thread
 from ..nix import (
     build_pod_packages,
     build_primary_package,
@@ -224,7 +225,7 @@ class Sweeper:
             self._wanted = anyio.Event()
             gone, self._gone = self._gone, set()
             try:
-                await anyio.to_thread.run_sync(_sweep, gone)
+                await in_mount_thread(_sweep, gone)
             except Exception:
                 log.exception("stale_cleanup_failed")
                 await _report_sweep_failure(log)
@@ -402,7 +403,7 @@ class NodeServicer(csi_grpc.NodeBase):
             # a mount whose root carries it. The pod kept running with an
             # empty store, which for a container whose command is a store
             # path is the worst of both worlds.
-            if await anyio.to_thread.run_sync(partial(is_mount, Path(request.target_path))):
+            if await in_mount_thread(partial(is_mount, Path(request.target_path))):
                 log.info("already_published")
                 await stream.send_message(csi_pb2.NodePublishVolumeResponse())
                 return
@@ -525,13 +526,13 @@ class NodeServicer(csi_grpc.NodeBase):
                     # The sweep cannot ask whether the volume root is a mount
                     # source: a composefs mount's source is the image. It asks
                     # whether this target is still mounted instead.
-                    await anyio.to_thread.run_sync(_record_target, volume_root, request.target_path)
+                    await in_mount_thread(_record_target, volume_root, request.target_path)
                     with step("mount"):
                         await composefs.mount(image, Path(request.target_path), request.readonly, volume_root)
                 elif shown is Presentation.FARM:
                     # Before `prepare_volume`, which writes the database under the volume's `nix`.
                     if disk is not None:
-                        await anyio.to_thread.run_sync(bind_store_disk, volume_root, disk.path)
+                        await in_mount_thread(bind_store_disk, volume_root, disk.path)
                     with step("prepare"):
                         prepared = await prepare_volume(
                             volume_root,
@@ -541,11 +542,11 @@ class NodeServicer(csi_grpc.NodeBase):
                             allow_hardlinks=not HOST_STORE and disk is None,
                         )
                     if disk is not None:
-                        await anyio.to_thread.run_sync(own_store, volume_root, disk.uid, disk.gid)
+                        await in_mount_thread(own_store, volume_root, disk.uid, disk.gid)
                     # Past the mount budget the volume is a hardlink tree in the same place.
                     if prepared.bind_farm:
                         with step("bind farm"):
-                            bound = await anyio.to_thread.run_sync(
+                            bound = await in_mount_thread(
                                 partial(mount_farm, volume_root, prepared.paths, writable=disk is not None)
                             )
                         log.debug("farm_bound", paths=bound)
@@ -558,16 +559,14 @@ class NodeServicer(csi_grpc.NodeBase):
                         # The closure of what the root refers to, as Nix's sandbox holds it: not the root itself.
                         with step("runner store"):
                             runner_paths = sorted((await get_closure_paths(node_store(), {root})) - {root})
-                            bound = await anyio.to_thread.run_sync(
+                            bound = await in_mount_thread(
                                 mount_runner_store, volume_root, runner_paths, disk.uid, disk.gid
                             )
                         log.debug("runner_store_bound", paths=bound)
-                    await anyio.to_thread.run_sync(_record_target, volume_root, request.target_path)
+                    await in_mount_thread(_record_target, volume_root, request.target_path)
                     with step("mount"):
                         if disk is not None:
-                            await anyio.to_thread.run_sync(
-                                bind_writable, volume_root / "nix", Path(request.target_path)
-                            )
+                            await in_mount_thread(bind_writable, volume_root / "nix", Path(request.target_path))
                         else:
                             await mount_volume(volume_root / "nix", Path(request.target_path), readonly=True)
                 elif shown is Presentation.REFUSED:
@@ -612,13 +611,13 @@ class NodeServicer(csi_grpc.NodeBase):
                 )
             except CSIError as e:
                 VOLUME_MOUNTS.labels(result="error").inc()
-                await anyio.to_thread.run_sync(cleanup_failed_volume, gc_root, volume_root)
+                await in_mount_thread(cleanup_failed_volume, gc_root, volume_root)
                 # Attach pod to exception for decorator to emit pod-specific event
                 e.pod = pod
                 raise
             except Exception:
                 VOLUME_MOUNTS.labels(result="error").inc()
-                await anyio.to_thread.run_sync(cleanup_failed_volume, gc_root, volume_root)
+                await in_mount_thread(cleanup_failed_volume, gc_root, volume_root)
                 raise
 
             await stream.send_message(csi_pb2.NodePublishVolumeResponse())
@@ -656,7 +655,7 @@ class NodeServicer(csi_grpc.NodeBase):
             # CSI driver is responsible for unmounting only, not for removing the
             # kubelet-managed mount directory (that's kubelet's job).
             try:
-                mounted = await anyio.to_thread.run_sync(_take_down, target_path, volume_root)
+                mounted = await in_mount_thread(_take_down, target_path, volume_root)
             except Exception:
                 # Counted before it propagates. A node that cannot unmount
                 # leaves pods in Terminating, and this is the series that

@@ -20,6 +20,7 @@ from csi import csi_pb2
 from src.csi import cleanup, server
 from src.csi.identity import IdentityServicer
 from src.csi.server import NodeServicer
+from src.mount_threads import MOUNT_THREADS
 
 pytestmark = pytest.mark.anyio
 
@@ -140,6 +141,40 @@ async def test_a_burst_of_unpublishes_sweeps_once_for_all_of_them(tmp_path: Path
     # kubelet still lists the volumes it just unpublished; the sweep counts them as gone.
     listed = {f"csi-{i}" for i in range(100)}
     assert set().union(*(listed - active for active in sweeps)) == set(volumes)
+
+
+async def test_a_burst_of_unpublishes_starts_few_worker_threads(
+    tmp_path: Path, sweeps: Sweeps, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The loop starts each new worker thread itself, and waits until that thread holds the GIL. Measured in
+    vivarium: 40 unpublishes at once, each in a new thread beside 39 others parsing a 25k-line mount table,
+    held the loop in `Thread.start` for 6.7 s. A few threads, kept and reused, start once."""
+    running = 0
+    most = 0
+    lock = threading.Lock()
+
+    def take_down(_target: Path, _volume: Path) -> bool:
+        nonlocal running, most
+        with lock:
+            running += 1
+            most = max(most, running)
+        time.sleep(0.02)
+        with lock:
+            running -= 1
+        return False
+
+    monkeypatch.setattr(server, "_take_down", take_down)
+    async with anyio.create_task_group() as tasks:
+        servicer = NodeServicer("x86_64-linux", "nixkube", tasks)
+        async with anyio.create_task_group() as burst:
+            for i in range(30):
+                stream: FakeStream[csi_pb2.NodeUnpublishVolumeRequest, csi_pb2.NodeUnpublishVolumeResponse] = (
+                    FakeStream(unpublish_request(tmp_path, f"csi-{i}"))
+                )
+                burst.start_soon(servicer.NodeUnpublishVolume, stream)  # type: ignore[arg-type]
+        tasks.cancel_scope.cancel()
+
+    assert most <= MOUNT_THREADS, f"{most} worker threads at once"
 
 
 def test_the_sweep_reads_no_mount_table_for_volumes_kubelet_lists(

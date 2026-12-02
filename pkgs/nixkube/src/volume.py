@@ -27,6 +27,7 @@ from .constants import (
 )
 from .errors import FailedVolumeCleanupError, MountError, UnmountError
 from .hardlinks import deref_hardlink_tree, hardlink_closure
+from .mount_threads import in_mount_thread
 from .mountattr import MountSetattrUnsupported, set_readonly
 from .mountbudget import affordable
 from .nix import (
@@ -140,7 +141,7 @@ async def prepare_volume(
 
     # Asked before anything is prepared, because the fallback changes what
     # preparing means.
-    fits = await anyio.to_thread.run_sync(affordable, len(store_paths))
+    fits = await in_mount_thread(affordable, len(store_paths))
     fallback = presentation.farm_fallback(fits=fits, host_store=not allow_hardlinks)
     if bind_farm and fallback is not Presentation.FARM:
         if fallback is Presentation.REFUSED:
@@ -220,7 +221,7 @@ async def mount_volume(
     readonly: bool,
 ) -> None:
     """Mount the volume root to the target path using syscalls, in a thread."""
-    await anyio.to_thread.run_sync(_mount_volume, volume_root, target_path, readonly)
+    await in_mount_thread(_mount_volume, volume_root, target_path, readonly)
 
 
 def _mount_volume(
@@ -533,7 +534,7 @@ def is_mount(path: Path, mounts_file: Path | None = None) -> bool:
 
 async def unmount(path: Path, mounts_file: Path | None = None, *, detach: bool = False) -> None:
     """`unmount_sync` in a thread."""
-    await anyio.to_thread.run_sync(partial(unmount_sync, path, mounts_file, detach=detach))
+    await in_mount_thread(partial(unmount_sync, path, mounts_file, detach=detach))
 
 
 def unmount_sync(path: Path, mounts_file: Path | None = None, *, detach: bool = False) -> None:
