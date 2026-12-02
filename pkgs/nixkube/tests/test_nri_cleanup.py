@@ -10,6 +10,7 @@ failure reads as a corrupt store rather than as a race.
 """
 
 import shutil
+import threading
 from pathlib import Path
 
 import anyio
@@ -277,10 +278,9 @@ class TestTheRaceItself:
     against each other and check what survives, because a guard tested
     only through its own rule is a guard tested against my reading of it.
 
-    The interleaving is deterministic, not lucky. `hardlink_tree`
-    checkpoints at entry index 0, so the build yields before it links
-    anything; the sweep's `removed_id` branch then rmtrees before its own
-    first await. The build resumes into a destination that is gone.
+    The interleaving is deterministic, not lucky. The build walks in a
+    worker thread, held at its first link until the sweep is done; it then
+    resumes into whatever the sweep left of its destination.
     """
 
     CONTAINER = "ad22c728"
@@ -295,14 +295,24 @@ class TestTheRaceItself:
 
     async def _build_against_sweep(self, volumes: Path, src: Path, building: BuildRegistry) -> None:
         volume_root = volumes / self.CONTAINER
-        async with anyio.create_task_group() as tg:
-            tg.start_soon(hardlink_closure, {src}, volume_root / "nix" / "store")
-            tg.start_soon(
-                cleanup.garbage_collect_stale_volumes,
-                Path("/cri.sock"),
-                self.CONTAINER,
-                building,
-            )
+        first_link, swept = threading.Event(), threading.Event()
+        real_link = Path.hardlink_to
+
+        def held(self: Path, target: Path) -> None:
+            if not first_link.is_set():
+                first_link.set()
+                swept.wait(5)
+            real_link(self, target)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Path, "hardlink_to", held)
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(hardlink_closure, {src}, volume_root / "nix" / "store")
+                assert await anyio.to_thread.run_sync(first_link.wait, 5), "the build never linked"
+                try:
+                    await cleanup.garbage_collect_stale_volumes(Path("/cri.sock"), self.CONTAINER, building)
+                finally:
+                    swept.set()
 
     @pytest.mark.asyncio
     async def test_a_guarded_build_survives_a_sweep_of_its_own_container(
