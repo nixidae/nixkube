@@ -2,8 +2,8 @@
 
 import contextlib
 
-import anyio
 import structlog
+from pynixd import startup
 from pynixd.config import PynixdSettings
 from pynixd.instance import Server
 from pynixd.serde import StoreId
@@ -59,4 +59,4 @@ async def _main() -> None:
 
 def main() -> None:
     with contextlib.suppress(KeyboardInterrupt):
-        anyio.run(_main, backend="asyncio")
+        startup.run(_main)
