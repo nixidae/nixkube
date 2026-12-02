@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """NRI container cleanup and garbage collection."""
 
+import os
 import shutil
+import uuid
 from pathlib import Path
 
 import anyio.abc
+import anyio.to_thread
 import structlog
 
 from ..constants import HOST_ROOT, NRI_BUILD_CANCEL_TIMEOUT, NRI_CONTAINERS
@@ -13,6 +16,42 @@ from ..supervision import detach
 from .builds import BuildRegistry
 
 logger = structlog.get_logger("nixkube.nri.cleanup")
+
+
+TRASH = ".trash"
+"""Under NRI_CONTAINERS: volumes the sweep took out of use, deleted in a thread."""
+
+
+def _prepare_trash() -> None:
+    (NRI_CONTAINERS / TRASH).mkdir(parents=True, exist_ok=True)
+
+
+def _volume_names() -> list[str]:
+    if not NRI_CONTAINERS.exists():
+        return []
+    return [path.name for path in NRI_CONTAINERS.iterdir() if path.name != TRASH and path.is_dir()]
+
+
+def _retire(name: str) -> bool:
+    """Move a volume into the trash. On the loop, with the `building` check before it and no await between:
+    one rename, where a build that registers in between would otherwise write into a tree being deleted
+    (issue #64). Answers False when there was no volume."""
+    try:
+        os.rename(NRI_CONTAINERS / name, NRI_CONTAINERS / TRASH / f"{name}.{uuid.uuid4().hex}")
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
+def _empty_trash() -> None:
+    """Delete what the trash holds: a hardlink farm is thousands of files. Two sweeps may share an entry."""
+    trash = NRI_CONTAINERS / TRASH
+    if trash.is_dir():
+        for entry in trash.iterdir():
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
 
 
 def schedule_garbage_collection(
@@ -70,9 +109,8 @@ async def garbage_collect_stale_volumes(
 
     ``building`` holds the containers whose build task is still filling a
     volume, and neither rule touches one of those. A build walks its closure
-    with a checkpoint every 256 entries, so on a large closure it is minutes
-    long and interleaved with everything else on the loop -- including this
-    sweep. Removing underneath it deleted the destination mid-link, and the
+    in a worker thread, so on a large closure it is minutes long and this
+    sweep can run in the middle of it. Removing underneath it deleted the destination mid-link, and the
     resulting `FileNotFoundError` names the *source* store path, so it read
     as a corrupt store rather than as a race (issue #64). It is read here
     and not at schedule time because a build may start after the sweep is
@@ -90,21 +128,25 @@ async def garbage_collect_stale_volumes(
     if building is None:
         building = BuildRegistry()
 
+    try:
+        await anyio.to_thread.run_sync(_prepare_trash)
+    except OSError:
+        logger.warning("gc_failed", exc_info=True)
+        return
+
     if removed_id:
         # Before the skip below reads it. A build whose container is gone has
         # nothing to finish, and the volume cannot be collected until it
         # stops writing into it.
         await building.stop(removed_id, NRI_BUILD_CANCEL_TIMEOUT)
 
-        volume_dir = NRI_CONTAINERS / removed_id
         try:
             if removed_id in building:
                 logger.info("gc_skipped_building", volume=removed_id)
-            elif volume_dir.is_dir():
-                shutil.rmtree(volume_dir)
+            elif _retire(removed_id):
                 logger.debug("gc_removed_volume", volume=removed_id)
         except Exception:
-            logger.warning("gc_remove_failed", volume=str(volume_dir), exc_info=True)
+            logger.warning("gc_remove_failed", volume=removed_id, exc_info=True)
 
     try:
         # Get list of active containers from CRI
@@ -114,23 +156,22 @@ async def garbage_collect_stale_volumes(
         logger.debug("gc_active_containers", count=len(active_ids))
 
         # Clean up volumes for containers not in active list
-        if NRI_CONTAINERS.exists():
-            stale_count = 0
-            for volume_dir in NRI_CONTAINERS.iterdir():
-                if volume_dir.name in building:
-                    continue
-                if volume_dir.is_dir() and volume_dir.name not in active_ids:
-                    try:
-                        shutil.rmtree(volume_dir)
-                        stale_count += 1
-                        logger.debug("gc_removed_stale_volume", volume=volume_dir.name)
-                    except Exception:
-                        logger.warning(
-                            "gc_remove_failed",
-                            volume=str(volume_dir),
-                            exc_info=True,
-                        )
-            if stale_count > 0:
-                logger.info("gc_cleaned_nri_volumes", count=stale_count)
+        stale_count = 0
+        for name in await anyio.to_thread.run_sync(_volume_names):
+            if name in building or name in active_ids:
+                continue
+            try:
+                if _retire(name):
+                    stale_count += 1
+                    logger.debug("gc_removed_stale_volume", volume=name)
+            except Exception:
+                logger.warning("gc_remove_failed", volume=name, exc_info=True)
+        if stale_count > 0:
+            logger.info("gc_cleaned_nri_volumes", count=stale_count)
     except Exception:
         logger.warning("gc_failed", exc_info=True)
+
+    try:
+        await anyio.to_thread.run_sync(_empty_trash)
+    except Exception:
+        logger.warning("gc_trash_failed", exc_info=True)
