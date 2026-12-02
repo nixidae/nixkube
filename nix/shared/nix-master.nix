@@ -43,5 +43,11 @@ let
       (_: attrs: { version = "${release}pre-master${lib.removePrefix release attrs.version}"; });
 in
 {
-  nixVersions = prev.nixVersions.extend (_: _: { nixComponents_git = components; });
+  nixVersions = prev.nixVersions.extend (
+    _: _: {
+      # `boost` is the one these components link: master's, not nixpkgs'.
+      # A consumer that rebuilds it, as huggorm's sanitizer lanes do, reads it here.
+      nixComponents_git = components.overrideScope (_: _: { inherit (dependencies) boost; });
+    }
+  );
 }
