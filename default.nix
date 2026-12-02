@@ -9,6 +9,7 @@
   pkgs ? import sources.nixpkgs {
     inherit system;
     config.allowUnfree = true;
+    overlays = [ (import ./nix/shared/nix-master.nix sources.nix-master) ];
   },
   # The digest `nixImage.tagRelease` printed, for `kubenixRelease`. Only the
   # release job passes it, with `--argstr`.
