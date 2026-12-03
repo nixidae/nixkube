@@ -348,13 +348,15 @@ def bind_store_disk(volume_root: Path, disk: Path) -> None:
     Private before anything mounts under it. The emptyDir is in kubelet's directory, a shared mount, and a
     bind of it joins that peer group: each input bind would propagate to the emptyDir's own path, where
     kubelet's disk walk counts it and its teardown deletes through it. nixkube makes the directory itself
-    because kubelet sets up a pod's volumes in no fixed order, and its setup takes a directory already there."""
+    because kubelet sets up a pod's volumes in no fixed order, and its setup takes a directory already there.
+
+    Private also when the bind is already there: a publish that died between the two steps left it shared, and
+    the farm's binds then reached the emptyDir's path, writable, and kubelet's teardown deleted the node's
+    store through them (nixidae/nixidae#1834)."""
     mount_point = volume_root / FARM_DISK
     mount_point.mkdir(parents=True, exist_ok=True)
     disk.mkdir(parents=True, exist_ok=True)
-    if is_mount(mount_point):
-        return
-    if _libc.mount(os.fsencode(disk), os.fsencode(mount_point), None, MS_BIND, None) != 0:
+    if not is_mount(mount_point) and _libc.mount(os.fsencode(disk), os.fsencode(mount_point), None, MS_BIND, None) != 0:
         err = ctypes.get_errno()
         raise MountError(f"Failed to bind the store disk {disk}: {os.strerror(err)} (errno {err})", logs="")
     if _libc.mount(None, os.fsencode(mount_point), None, MS_PRIVATE, None) != 0:

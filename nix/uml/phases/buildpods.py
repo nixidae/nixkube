@@ -197,6 +197,46 @@ async def _farm_pod(api: kr8s.asyncio.Api, cp: Machine, settings: Settings, *, f
     return said
 
 
+# Run by nix-node's own Python: a publish that died after the store disk's bind and before its `MS_PRIVATE`
+# left the bind in kubelet's peer group, and the next publish takes the bind as it finds it.
+RETRIED_PUBLISH = """
+import os, sys
+from pathlib import Path
+from src.volume import bind_store_disk, mount_farm
+root = Path(sys.argv[1])
+disk, volume, source = root / "pods/u/volumes/kubernetes.io~empty-dir/store", root / "volume", root / "src/fake"
+for path in (disk, volume / "nix/var", source):
+    path.mkdir(parents=True, exist_ok=True)
+(source / "lib.so").write_text("payload")
+if os.system(f"mount --bind {disk} {volume / 'nix'}") != 0:
+    raise SystemExit("the dead publish's bind failed")
+bind_store_disk(volume, disk)
+mount_farm(volume, [source], writable=True)
+"""
+
+
+async def _check_retried_publish(cp: Machine) -> None:
+    """A retried `storeVolume` publish keeps the farm off the emptyDir's path, so kubelet's teardown of the
+    emptyDir cannot delete through a bind into the node's store. nixidae/nixidae#1834: one did, on a node where
+    an OOM killed nix-node mid-publish, and the node's openssl lost its files."""
+    root = "/var/lib/kubelet/nixkube-retried-publish"
+    disk = f"{root}/pods/u/volumes/kubernetes.io~empty-dir/store"
+    await cp.succeed(f'mkdir -p {root} && printf %s "$SCRIPT" > {root}/publish.py', env={"SCRIPT": RETRIED_PUBLISH})
+    # The node container's Python: the interpreter of the `nixkube` script its wrapper execs.
+    container = "$(crictl ps --name nix-node -q | head -1)"
+    wrapper = (await cp.succeed(f"crictl exec {container} cat /nix/var/result/bin/nixkube")).stdout
+    script = wrapper.strip().splitlines()[-1].split('"')[1]
+    python = (await cp.succeed(f"crictl exec {container} head -1 {script}")).stdout.strip().removeprefix("#!")
+    await cp.succeed(f"crictl exec {container} {python} {root}/publish.py {root}")
+    reached = (await cp.execute(f"cat {disk}/store/fake/lib.so")).returncode == 0
+    await cp.execute(f"rm -rf {disk}")
+    kept = (await cp.execute(f"cat {root}/src/fake/lib.so")).stdout.strip()
+    await cp.execute(f"crictl exec {container} umount -l {root}/volume/nix; rm -rf {root}")
+    if reached or kept != "payload":
+        raise MachineError(f"[cp] a retried publish's farm reached the emptyDir: {reached}; the source kept {kept!r}")
+    print("[nixkube] a retried storeVolume publish keeps its farm off the emptyDir's path", flush=True)
+
+
 async def _check_farm(api: kr8s.asyncio.Api, cp: Machine, settings: Settings) -> None:
     # The volume holds every store path the pod names: hello, and the busybox its command runs.
     roots = f"{settings['workloadStorePath']} {settings['busybox']}"
@@ -218,6 +258,7 @@ async def _check_farm(api: kr8s.asyncio.Api, cp: Machine, settings: Settings) ->
     print(f"[nixkube] a hostUsers: false pod's farm: {' '.join(said.split())[:300]}", flush=True)
 
     await _check_store_disk(api, cp, settings)
+    await _check_retried_publish(cp)
 
     async def detached() -> tuple[bool, str]:
         # The mount point, field 5: a composefs overlay names `<volume>/erofs::/nix/store` in its options.
