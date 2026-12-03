@@ -237,6 +237,75 @@ async def _check_retried_publish(cp: Machine) -> None:
     print("[nixkube] a retried storeVolume publish keeps its farm off the emptyDir's path", flush=True)
 
 
+# Run by nix-node's own Python: a container of the pod plants links in its emptyDir while the plugin prepares the
+# pod store, and one in place of `store` before a later container's mount worker places its stubs there.
+RACED_POD_STORE = """
+import os, subprocess, sys
+from pathlib import Path
+import anyio
+import src.nri.pod_store as ps
+from src.nri.farm import build_farm, detach_namespace
+def main():
+    # The whole closure, as a pod gets: `--load-db` refuses a path whose references are not valid.
+    requisites = subprocess.run(["nix-store", "--query", "--requisites", sys.argv[2]], check=True, capture_output=True, text=True)
+    root, closure = Path(sys.argv[1]), [Path(line) for line in requisites.stdout.split()]
+    disk, later, outside = root / "disk", root / "later", root / "outside"
+    for path in (disk, later, outside):
+        path.mkdir(parents=True)
+    os.chmod(disk, 0o777)
+    real = ps.init_database
+    async def raced(state_dir, paths):
+        for name in ("var", "store"):
+            os.symlink(outside, disk / name)
+        await real(state_dir, paths)
+        print("database-written", flush=True)
+    ps.init_database = raced
+    try:
+        anyio.run(ps.prepare_pod_store, ps.PodStore(disk=disk, uid=1000, gid=1000), closure)
+    except Exception as error:
+        print("prepare refused:", error)
+    os.symlink(outside, later / "store")
+    pid = os.fork()
+    if pid == 0:
+        try:
+            detach_namespace()
+            build_farm(later / "store", closure)
+        except Exception as error:
+            print("worker refused:", error)
+        os._exit(0)
+    os.waitpid(pid, 0)
+# The pod store's writer is spawned, and a spawned process imports this file again.
+if __name__ == "__main__":
+    main()
+"""
+
+
+async def _check_pod_store_race(cp: Machine, settings: Settings) -> None:
+    """The NRI pod store's root writes stay in the pod's emptyDir, whatever links the pod plants there while
+    they run. nixidae/nixidae#1835."""
+    root = "/var/lib/kubelet/nixkube-pod-store-race"
+    await cp.succeed(
+        f'rm -rf {root} && mkdir -p {root} && printf %s "$SCRIPT" > {root}.py', env={"SCRIPT": RACED_POD_STORE}
+    )
+    container = "$(crictl ps --name nix-node -q | head -1)"
+    wrapper = (await cp.succeed(f"crictl exec {container} cat /nix/var/result/bin/nixkube")).stdout
+    script = wrapper.strip().splitlines()[-1].split('"')[1]
+    python = (await cp.succeed(f"crictl exec {container} head -1 {script}")).stdout.strip().removeprefix("#!")
+    # With the environment the wrapper exports: the database is `nix-store --load-db`, found on its PATH.
+    exports = "\n".join(line for line in wrapper.splitlines() if line.startswith("export "))
+    run = f"{exports}\nexec {python} {root}.py {root} {settings['busybox']}\n"
+    await cp.succeed(f'printf %s "$RUN" > {root}.sh', env={"RUN": run})
+    said = (await cp.succeed(f"crictl exec {container} sh {root}.sh")).stdout
+    leaked = (await cp.succeed(f"find {root}/outside -mindepth 1 | head -5")).stdout.strip()
+    await cp.execute(f"rm -rf {root} {root}.py {root}.sh")
+    if leaked:
+        raise MachineError(f"[cp] the pod store's root writes left the emptyDir through a link: {leaked}\n{said}")
+    # Else the check proves nothing: the writer, which the links race, never ran.
+    if "database-written" not in said:
+        raise MachineError(f"[cp] the raced pod store stopped before its writer ran:\n{said}")
+    print(f"[nixkube] the pod store writes nothing through a planted link: {' '.join(said.split())[:300]}", flush=True)
+
+
 async def _check_farm(api: kr8s.asyncio.Api, cp: Machine, settings: Settings) -> None:
     # The volume holds every store path the pod names: hello, and the busybox its command runs.
     roots = f"{settings['workloadStorePath']} {settings['busybox']}"
@@ -259,6 +328,7 @@ async def _check_farm(api: kr8s.asyncio.Api, cp: Machine, settings: Settings) ->
 
     await _check_store_disk(api, cp, settings)
     await _check_retried_publish(cp)
+    await _check_pod_store_race(cp, settings)
 
     async def detached() -> tuple[bool, str]:
         # The mount point, field 5: a composefs overlay names `<volume>/erofs::/nix/store` in its options.

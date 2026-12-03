@@ -105,23 +105,44 @@ def place(store_dir: Path, store_paths: Iterable[Path]) -> None:
 
     Separate from `bind` because a CSI volume is published read-only before
     its farm is bound, and nothing can be created through a read-only mount.
+
+    Every entry is made through a handle on `store_dir` that follows no link.
+    An NRI pod store's `store_dir` is in the pod's emptyDir, and this runs as
+    root: a link the pod put in its place would take the entries anywhere on
+    the node (nixidae/nixidae#1835).
     """
     store_dir.mkdir(parents=True, exist_ok=True)
-    for source in store_paths:
-        target = store_dir / source.name
-        if os.path.lexists(target):
-            continue
-        if source.is_symlink():
-            os.symlink(os.readlink(source), target)
-        elif source.is_dir():
-            target.mkdir()
-        elif source.is_file():
-            target.touch()
-        else:
-            # Not a symlink, not a directory, not a file: it is not there.
-            # Going on would give the container an empty store path and no
-            # error anywhere, which is the failure `hardlink_tree` learned.
-            raise FarmError(errno.ENOENT, f"store path is not there: {source}")
+    try:
+        directory = os.open(store_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        if error.errno not in (errno.ELOOP, errno.ENOTDIR):
+            raise
+        raise FarmError(error.errno, f"{store_dir} is a link, not the store's own directory") from error
+    try:
+        for source in store_paths:
+            _place_one(directory, source)
+    finally:
+        os.close(directory)
+
+
+def _place_one(directory: int, source: Path) -> None:
+    name = source.name
+    try:
+        os.lstat(name, dir_fd=directory)
+        return
+    except FileNotFoundError:
+        pass
+    if source.is_symlink():
+        os.symlink(os.readlink(source), name, dir_fd=directory)
+    elif source.is_dir():
+        os.mkdir(name, dir_fd=directory)
+    elif source.is_file():
+        os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=directory))
+    else:
+        # Not a symlink, not a directory, not a file: it is not there.
+        # Going on would give the container an empty store path and no
+        # error anywhere, which is the failure `hardlink_tree` learned.
+        raise FarmError(errno.ENOENT, f"store path is not there: {source}")
 
 
 def mount_points(mountinfo: Path = Path("/proc/self/mountinfo")) -> set[str]:

@@ -19,7 +19,12 @@ binds is there for the other. kubelet's disk walk of the emptyDir sees no bind: 
 
 from __future__ import annotations
 
+import multiprocessing
 import os
+import queue
+import shutil
+import tempfile
+import traceback
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -27,8 +32,8 @@ from typing import TYPE_CHECKING, Final
 import anyio
 import anyio.to_thread
 
+from ..constants import CSI_ROOT
 from ..nix import init_database
-from .farm import place
 from .sandbox import KUBERNETES_NAME
 
 if TYPE_CHECKING:
@@ -42,6 +47,8 @@ NRI_STORE_LABEL: Final = "nixkube/nri-store"
 """`"true"` on a node whose plugin serves `STORE_VOLUME_ANNOTATION`; such a pod's template selects it."""
 READY: Final = Path("var/nixkube/ready")
 """Written last in the emptyDir: the database and the bind targets are there. A plugin restart keeps it."""
+STAGING: Final = CSI_ROOT / "pod-stores"
+"""Where a pod store's database is written first, where only root reaches."""
 
 
 class PodStoreRefused(ValueError):
@@ -87,36 +94,142 @@ async def prepare_pod_store(store: PodStore, closure: list[Path]) -> bool:
     """Write the store's database and a target for each bind, once per pod. Answers whether it did.
 
     The caller holds the pod's lock: the pod's first container may already have the database open when the
-    second asks, so a second write would pull it from under that container."""
+    second asks, so a second write would pull it from under that container.
+
+    The emptyDir is the pod's, and a container of it may run while this does: anything it links there can point
+    anywhere on the node. So root writes nothing there. The database goes to a directory only root reaches,
+    and a process that is chrooted into the emptyDir and runs as the pod's user copies it in and places the
+    bind targets (`fill`). A link then resolves inside the emptyDir, and the writes are the pod's own
+    (nixidae/nixidae#1835)."""
     if not await anyio.Path(store.disk).is_dir():
         raise PodStoreRefused(f"the pod's emptyDir {store.disk} is not there: mount it in a container")
-    # The plugin writes here as root, and the emptyDir is the pod's: a container that ran before this one could
-    # have planted a link out of it. So a store is made only in an empty emptyDir, and a made one is only
-    # checked. A container that runs beside this one, unprepared, can still race the writes below:
-    # nixidae/nixidae#1835.
-    if await anyio.Path(store.disk / READY).exists():
-        await anyio.to_thread.run_sync(_refuse_links, store.disk)
+    # A link counts: a pod that fakes the marker loses its own database, and nothing is written.
+    if await anyio.to_thread.run_sync(os.path.lexists, store.disk / READY):
         return False
-    if await anyio.to_thread.run_sync(lambda: any(store.disk.iterdir())):
-        raise PodStoreRefused(f"the pod wrote its emptyDir {store.disk} before the plugin made its store there")
-    await anyio.Path(store.disk / "var/nix").mkdir(parents=True)
-    await init_database(store.disk / "var/nix", set(closure))
-    await anyio.to_thread.run_sync(_own_and_place, store, closure)
+    entries = await anyio.to_thread.run_sync(placements, closure)
+    await anyio.Path(STAGING).mkdir(parents=True, exist_ok=True)
+    staging = Path(await anyio.to_thread.run_sync(lambda: tempfile.mkdtemp(dir=STAGING)))
+    try:
+        await anyio.Path(staging / "var/nix").mkdir(parents=True)
+        await init_database(staging / "var/nix", set(closure))
+        await fill_as_owner(store, staging, entries)
+    finally:
+        await anyio.to_thread.run_sync(lambda: shutil.rmtree(staging))
     return True
 
 
-def _refuse_links(disk: Path) -> None:
-    for name in ("store", "var"):
-        if (disk / name).is_symlink():
-            raise PodStoreRefused(f"the pod's {disk / name} is a link: the store's parts must be its own")
+@dataclass(frozen=True, slots=True)
+class Entry:
+    """A bind target to place in the store: what the store path is, read before the writer is confined."""
+
+    name: str
+    kind: str
+    """`"dir"`, `"file"` or `"link"`."""
+    link: str = ""
 
 
-def _own_and_place(store: PodStore, closure: list[Path]) -> None:
-    place(store.disk / "store", closure)
-    own_store_disk(store.disk, store.uid, store.gid)
-    ready = store.disk / READY
-    ready.parent.mkdir(parents=True, exist_ok=True)
-    ready.touch()
+def placements(closure: list[Path]) -> list[Entry]:
+    entries = []
+    for source in closure:
+        if source.is_symlink():
+            entries.append(Entry(source.name, "link", os.readlink(source)))
+        elif source.is_dir():
+            entries.append(Entry(source.name, "dir"))
+        elif source.is_file():
+            entries.append(Entry(source.name, "file"))
+        else:
+            raise PodStoreRefused(f"store path is not there: {source}")
+    return entries
+
+
+def fill(disk: Path, staging: Path, entries: list[Entry], uid: int, gid: int, *, confine: bool = True) -> None:
+    """Copy the staged `var/nix` into *disk*, place each entry under `store`, and write `READY`.
+
+    Confined: chrooted into *disk* and running as *uid*, so this process can reach nothing outside it, whatever
+    links the pod made. Not confined is for a test only: it writes relative to *disk*, links followed."""
+    # Read while root: the staging directory is root's alone, and the pod's user cannot open it.
+    tree = _read_tree(staging)
+    here = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        if confine:
+            os.chroot(disk)
+            os.chdir("/")
+            os.setgroups([])
+            os.setgid(gid)
+            os.setuid(uid)
+        else:
+            os.chdir(disk)
+        for relative, content in tree.items():
+            if content is None:
+                relative.mkdir(parents=True, exist_ok=True)
+                continue
+            descriptor = os.open(relative, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+            with os.fdopen(descriptor, "wb") as writer:
+                writer.write(content)
+        Path("store").mkdir(exist_ok=True)
+        for entry in entries:
+            target = Path("store") / entry.name
+            if os.path.lexists(target):
+                continue
+            if entry.kind == "link":
+                target.symlink_to(entry.link)
+            elif entry.kind == "dir":
+                target.mkdir()
+            else:
+                target.touch()
+        READY.parent.mkdir(parents=True, exist_ok=True)
+        READY.touch()
+    finally:
+        if not confine:
+            os.fchdir(here)
+        os.close(here)
+
+
+def _read_tree(root: Path) -> dict[Path, bytes | None]:
+    """Each directory (`None`) and file under *root*, relative to it, parents first. A database is small."""
+    tree: dict[Path, bytes | None] = {}
+    for directory, _subdirs, files in os.walk(root):
+        relative = Path(directory).relative_to(root)
+        tree[relative] = None
+        for name in files:
+            tree[relative / name] = (Path(directory) / name).read_bytes()
+    return tree
+
+
+def _fill_worker(
+    disk: Path,
+    staging: Path,
+    entries: list[Entry],
+    uid: int,
+    gid: int,
+    result_queue: multiprocessing.Queue[Exception | None],
+) -> None:
+    try:
+        fill(disk, staging, entries, uid, gid)
+        result_queue.put(None)
+    except Exception as error:  # noqa: BLE001 -- forwarded to the parent process through the queue, traceback attached
+        error.__notes__ = [traceback.format_exc()]
+        result_queue.put(error)
+
+
+async def fill_as_owner(store: PodStore, staging: Path, entries: list[Entry]) -> None:
+    """`fill`, confined, in a process of its own: chroot and setuid are for the whole process, and the daemon
+    must keep both. Spawned, not forked, as the mount worker is (`mount.py`)."""
+    context = multiprocessing.get_context("spawn")
+    result_queue: multiprocessing.Queue[Exception | None] = context.Queue()
+    process = context.Process(
+        target=_fill_worker,
+        args=(store.disk, staging, entries, store.uid, store.gid, result_queue),
+        daemon=True,
+    )
+    process.start()
+    await anyio.to_thread.run_sync(process.join, abandon_on_cancel=True)  # type: ignore[call-arg]  # zuban-bug: run_sync counts defaulted parameters
+    try:
+        result = result_queue.get_nowait()
+    except queue.Empty:
+        raise PodStoreRefused(f"the pod store's writer left no result (exit code {process.exitcode})") from None
+    if result is not None:
+        raise result
 
 
 def own_store_disk(nix: Path, uid: int, gid: int) -> None:

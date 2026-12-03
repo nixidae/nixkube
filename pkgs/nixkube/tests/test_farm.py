@@ -38,6 +38,20 @@ def test_place_twice_leaves_what_is_there(store: Path, tmp_path: Path) -> None:
     assert (farm / "aaa-dir" / "written-by-a-pod").exists()
 
 
+def test_place_writes_nothing_through_a_store_that_is_a_link(store: Path, tmp_path: Path) -> None:
+    """The NRI pod store's `store` is in the pod's emptyDir, and the worker places as root: a link the pod put
+    there must not take the stubs out of it. nixidae/nixidae#1835."""
+    outside = tmp_path / "host-etc"
+    outside.mkdir()
+    farm = tmp_path / "farm"
+    farm.symlink_to(outside)
+
+    with pytest.raises(FarmError, match="link"):
+        place(farm, sorted(store.iterdir()))
+
+    assert list(outside.iterdir()) == []
+
+
 def test_place_refuses_a_path_that_is_not_there(store: Path, tmp_path: Path) -> None:
     with pytest.raises(FarmError, match="not there"):
         place(tmp_path / "farm", [store / "ddd-missing"])

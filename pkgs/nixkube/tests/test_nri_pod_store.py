@@ -12,9 +12,12 @@ from src.nri.annotations import extract_pod_store_paths
 from src.nri.pod_store import (
     READY,
     STORE_VOLUME_ANNOTATION,
+    Entry,
     PodStore,
     PodStoreRefused,
+    fill,
     outside,
+    placements,
     pod_store_request,
     prepare_pod_store,
 )
@@ -64,22 +67,36 @@ def test_the_store_holds_the_pods_closure_and_no_containers_own_path() -> None:
     assert outside([Path(root)], container) == [Path("/nix/store/0000000000000000000000000000000a-own")]
 
 
-@pytest.mark.asyncio
-async def test_the_database_and_the_bind_targets_are_written_once_per_pod(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The second container finds the first one's store: its pynixd may already hold the database open."""
+@pytest.fixture
+def unconfined(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[set[Path]]:
+    """`prepare_pod_store` with a stand-in database and the writer in this process, not chrooted: chroot and
+    setuid need root. The guest phase `buildpods` runs the confined writer (`_check_pod_store_race`)."""
     written: list[set[Path]] = []
 
     async def init_database(state_dir: Path, store_paths: set[Path]) -> None:
         (state_dir / "db").mkdir(parents=True)
+        (state_dir / "db/db.sqlite").write_bytes(b"sqlite")
         written.append(store_paths)
 
+    async def fill_as_owner(store: PodStore, staging: Path, entries: list[Entry]) -> None:
+        fill(store.disk, staging, entries, store.uid, store.gid, confine=False)
+
     monkeypatch.setattr("src.nri.pod_store.init_database", init_database)
+    monkeypatch.setattr("src.nri.pod_store.fill_as_owner", fill_as_owner)
+    monkeypatch.setattr("src.nri.pod_store.STAGING", tmp_path / "staging")
+    return written
+
+
+@pytest.mark.asyncio
+async def test_the_database_and_the_bind_targets_are_written_once_per_pod(
+    tmp_path: Path, unconfined: list[set[Path]]
+) -> None:
+    """The second container finds the first one's store: its pynixd may already hold the database open."""
     node = tmp_path / "node-store"
-    closure = [node / "aaa-dir", node / "bbb-file"]
+    closure = [node / "aaa-dir", node / "bbb-file", node / "ccc-link"]
     closure[0].mkdir(parents=True)
     closure[1].write_text("x")
+    closure[2].symlink_to("/nix/store/aaa-dir")
     disk = tmp_path / "store-disk"
     disk.mkdir()
     store = PodStore(disk=disk, uid=os.getuid(), gid=os.getgid())
@@ -87,48 +104,33 @@ async def test_the_database_and_the_bind_targets_are_written_once_per_pod(
     assert await prepare_pod_store(store, closure)
     assert not await prepare_pod_store(store, closure)
 
-    assert written == [set(closure)]
+    assert unconfined == [set(closure)]
+    assert (disk / "var/nix/db/db.sqlite").read_bytes() == b"sqlite"
     assert (disk / "store/aaa-dir").is_dir()
     assert (disk / "store/bbb-file").is_file()
+    assert (disk / "store/ccc-link").readlink() == Path("/nix/store/aaa-dir")
     assert (disk / READY).exists()
+    # The staged database goes once it is copied.
+    assert list((tmp_path / "staging").iterdir()) == []
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("planted", ["var", "store"])
-async def test_a_store_the_pod_wrote_first_is_refused_and_nothing_is_written_through_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, planted: str
+async def test_a_marker_the_pod_faked_counts_and_nothing_is_written(
+    tmp_path: Path, unconfined: list[set[Path]]
 ) -> None:
-    """The plugin writes the store as root, and the emptyDir is the pod's: a container that ran before can plant a
-    link out of it. Nothing may be written, or chowned, through one."""
-
-    async def init_database(state_dir: Path, store_paths: set[Path]) -> None:
-        (state_dir / "db").mkdir(parents=True)
-
-    monkeypatch.setattr("src.nri.pod_store.init_database", init_database)
-    outside_dir = tmp_path / "host-etc"
-    outside_dir.mkdir()
-    disk = tmp_path / "store-disk"
-    disk.mkdir()
-    (disk / planted).symlink_to(outside_dir)
-    store = PodStore(disk=disk, uid=os.getuid(), gid=os.getgid())
-
-    with pytest.raises(PodStoreRefused, match="wrote its emptyDir"):
-        await prepare_pod_store(store, [])
-
-    assert list(outside_dir.iterdir()) == []
-
-
-@pytest.mark.asyncio
-async def test_a_ready_store_with_a_planted_link_is_refused(tmp_path: Path) -> None:
-    """A later container mounts the store the first one prepared; a link in place of `store` is refused."""
+    """A link in place of the marker counts as made: the pod loses its own database, and the plugin writes nothing."""
     disk = tmp_path / "store-disk"
     (disk / READY).parent.mkdir(parents=True)
-    (disk / READY).touch()
-    (disk / "store").symlink_to(tmp_path)
+    (disk / READY).symlink_to(tmp_path / "nowhere")
     store = PodStore(disk=disk, uid=os.getuid(), gid=os.getgid())
 
-    with pytest.raises(PodStoreRefused, match="link"):
-        await prepare_pod_store(store, [])
+    assert not await prepare_pod_store(store, [])
+    assert unconfined == []
+
+
+def test_a_path_missing_from_the_node_store_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(PodStoreRefused, match="not there"):
+        placements([tmp_path / "0000000000000000000000000000000a-gone"])
 
 
 @pytest.mark.asyncio
