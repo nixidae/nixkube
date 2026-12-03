@@ -424,7 +424,8 @@ async def _check_central_farm_build(api: kr8s.asyncio.Api, settings: Settings, n
         gained, closure = await _central_farm_build(api, settings, nodes, "nixkube-central-farm", "csi")
     finally:
         await _label_nodes(api, {NRI_STORE: "true"})
-    if gained < closure:
+    # Half, as the NRI bound: another pod's teardown in the window must not fail the control.
+    if gained < closure // 2:
         raise MachineError(f"[cp] PID 1 gained only {gained} pod mounts for a CSI farm of {closure} paths")
 
 
