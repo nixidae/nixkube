@@ -34,6 +34,7 @@ import anyio.to_thread
 
 from ..constants import CSI_ROOT
 from ..nix import init_database
+from . import workers
 from .sandbox import KUBERNETES_NAME
 
 if TYPE_CHECKING:
@@ -214,8 +215,8 @@ def _fill_worker(
 
 async def fill_as_owner(store: PodStore, staging: Path, entries: list[Entry]) -> None:
     """`fill`, confined, in a process of its own: chroot and setuid are for the whole process, and the daemon
-    must keep both. Spawned, not forked, as the mount worker is (`mount.py`)."""
-    context = multiprocessing.get_context("spawn")
+    must keep both. Forked from the forkserver, as the mount worker is (`workers.py`)."""
+    context = workers.CONTEXT
     result_queue: multiprocessing.Queue[Exception | None] = context.Queue()
     process = context.Process(
         target=_fill_worker,

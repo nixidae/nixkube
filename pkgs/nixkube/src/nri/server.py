@@ -55,6 +55,7 @@ from ..presentation import Presentation
 from ..store_server import wait_for_store_server
 from ..supervision import detach
 from ..volume import prepare_volume
+from . import workers
 from .annotations import (
     extract_container_store_paths,
     extract_pod_store_paths,
@@ -965,6 +966,7 @@ def bind_farm() -> bool:
 async def nri_serve() -> None:
     """Run the NRI plugin server with automatic reconnection and kernel checks."""
     logger = structlog.get_logger("nixkube.nri.serve")
+    await anyio.to_thread.run_sync(workers.start)
 
     # Test kernel capabilities at startup
     if not await anyio.to_thread.run_sync(kernel_supports_ro):

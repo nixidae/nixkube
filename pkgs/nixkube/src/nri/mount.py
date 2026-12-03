@@ -60,12 +60,12 @@ host path is accessible), then fchdir+chroot after setns. The rootfs is the
 bundle's `config.json` `root.path`, not `{bundle}/rootfs`: containerd puts it
 there, CRI-O keeps it in containers-storage. See `rootfs_of`.
 
-## Why multiprocessing.spawn
+## Why a process of its own
 
 setns(2) affects the calling thread's namespace, which would contaminate the
-asyncio event-loop thread. fork is unsafe inside asyncio. spawn starts a fresh
-Python interpreter with no inherited async state and all state passed explicitly
-via picklable arguments.
+asyncio event-loop thread. fork is unsafe inside asyncio. The worker is forked
+from a forkserver (`workers.py`), which never ran the event loop, and all state
+is passed explicitly via picklable arguments.
 
 ## Worker sequence
 
@@ -111,6 +111,7 @@ from ..constants import (
 )
 from ..csi.composefs import BASEDIR, compose
 from ..mountattr import bind_idmapped, own_tree, own_upper, set_readonly, user_namespace_of
+from . import workers
 from .farm import build_farm, detach_namespace
 
 logger = structlog.get_logger("nixkube.nri.mount")
@@ -503,7 +504,7 @@ async def mount_in_container(
     image:         a composefs image to present instead of `nix_tree_path`.
     Raises the worker's original exception (with traceback) on failure.
     """
-    ctx = multiprocessing.get_context("spawn")
+    ctx = workers.CONTEXT
     result_queue: multiprocessing.Queue[Exception | None] = ctx.Queue()
 
     proc = ctx.Process(
