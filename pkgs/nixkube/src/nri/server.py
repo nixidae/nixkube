@@ -50,13 +50,14 @@ from ..metrics import (
     NRI_CONTAINERS_SEEN,
     NRI_STATE_CHANGES,
 )
-from ..nix import fetch_packages, get_current_system, open_node_store
+from ..nix import fetch_packages, get_closure_paths, get_current_system, node_store, open_node_store
 from ..presentation import Presentation
 from ..store_server import wait_for_store_server
 from ..supervision import detach
 from ..volume import prepare_volume
 from .annotations import (
     extract_container_store_paths,
+    extract_pod_store_paths,
     parse_nix_exclude,
     parse_nix_rw,
     parse_store_mounts,
@@ -64,6 +65,14 @@ from .annotations import (
 from .builds import BuildRegistry
 from .cleanup import garbage_collect_stale_volumes, schedule_garbage_collection
 from .mount import OciConfig, kernel_supports_ro, kernel_supports_rw, mount_in_container, rootfs_of
+from .pod_store import (
+    NRI_STORE_LABEL,
+    PodStore,
+    PodStoreRefused,
+    outside,
+    pod_store_request,
+    prepare_pod_store,
+)
 from .sandbox import (
     RUNNER_LABEL,
     farm_source,
@@ -294,6 +303,7 @@ class NriPlugin(NriPluginBase):
         self.zmq_server = zmq_server
         self.cri_socket = cri_socket
         self.tasks = tasks
+        self.pod_store_locks: dict[Path, anyio.Lock] = {}
         # Find nri-wait binary on PATH (available as nix-csi dependency)
         self.nri_wait_bin = shutil.which("wait")
         logger.debug("nri_wait_resolved", binary=self.nri_wait_bin)
@@ -368,7 +378,22 @@ class NriPlugin(NriPluginBase):
             await stream.send_message(resp)
             return
 
-        store_paths = extract_container_store_paths(req, system)
+        # A pod store: one closure for every container of the pod, on its emptyDir (`pod_store.py`).
+        try:
+            pod_store = pod_store_request(req.pod.annotations, req.pod.uid, req.container, KUBELET_PODS_PATH)
+        except PodStoreRefused as error:
+            raise GRPCError(Status.FAILED_PRECONDITION, str(error)) from error
+        wanted = extract_container_store_paths(req, system)
+        if pod_store is not None:
+            if is_vm_runtime(req.pod.runtime_handler, NRI_VM_RUNTIME_HANDLERS) or not bind_farm():
+                raise GRPCError(
+                    Status.FAILED_PRECONDITION,
+                    "a pod store is a bind farm in the container's mount namespace, which this node or runtime"
+                    " cannot make",
+                )
+            store_paths = extract_pod_store_paths(req.pod.annotations, system)
+        else:
+            store_paths = wanted
         if store_paths:
             logger.info(
                 "extracted_store_paths",
@@ -385,9 +410,10 @@ class NriPlugin(NriPluginBase):
                 store_mounts={str(k): str(v) for k, v in store_mounts.items()},
             )
 
-        # Parse RW flag (nixkube/pod-rw or nixkube/{container-name}-rw), filtered by system
-        nix_rw = parse_nix_rw(req.pod.annotations, req.container.name, system)
-        if nix_rw:
+        # Parse RW flag (nixkube/pod-rw or nixkube/{container-name}-rw), filtered by system. A pod store is
+        # writable, and a farm needs no overlay.
+        nix_rw = pod_store is not None or parse_nix_rw(req.pod.annotations, req.container.name, system)
+        if nix_rw and pod_store is None:
             logger.info("nix_rw_requested")
             # Verify kernel supports new mount API for overlayfs (6.5+)
             if not kernel_supports_rw():
@@ -479,6 +505,8 @@ class NriPlugin(NriPluginBase):
                             store_mounts,
                             nix_rw,
                             vm,
+                            pod_store,
+                            wanted,
                             name="nri_build",
                         )
                     except Exception:
@@ -586,6 +614,8 @@ class NriPlugin(NriPluginBase):
         store_mounts: dict[Path, Path] | None = None,
         nix_rw: bool = False,
         vm: bool = False,
+        pod_store: PodStore | None = None,
+        wanted: set[Path] | None = None,
     ) -> None:
         """Run the build inside a scope the volume sweep can cancel.
 
@@ -597,7 +627,9 @@ class NriPlugin(NriPluginBase):
         scope = anyio.CancelScope()
         self.zmq_server.pending_builds.attach(container_id, scope)
         with scope:
-            await self._run_build_task(container_id, container_name, pod, store_paths, store_mounts, nix_rw, vm)
+            await self._run_build_task(
+                container_id, container_name, pod, store_paths, store_mounts, nix_rw, vm, pod_store, wanted
+            )
 
     async def _run_build_task(
         self,
@@ -608,6 +640,8 @@ class NriPlugin(NriPluginBase):
         store_mounts: dict[Path, Path] | None = None,
         nix_rw: bool = False,
         vm: bool = False,
+        pod_store: PodStore | None = None,
+        wanted: set[Path] | None = None,
     ) -> None:
         """Realize store paths, link into the volume, then namespace-mount store mounts.
 
@@ -643,6 +677,10 @@ class NriPlugin(NriPluginBase):
                     async with open_node_store():
                         if vm:
                             await self._build_for_vm(log, container_id, store_paths, store_mounts, nix_rw)
+                        elif pod_store is not None:
+                            await self._build_pod_store(
+                                log, container_id, store_paths, wanted or set(), pod_store, store_mounts
+                            )
                         else:
                             await self._build_and_mount(log, container_id, store_paths, store_mounts, nix_rw)
                 finally:
@@ -752,13 +790,24 @@ class NriPlugin(NriPluginBase):
             farm_paths = prepared.paths if prepared.bind_farm else None
 
         nix_tree_path = volume_path / "nix"
+        pid, rootfs, mounts = await self._container_target(log, container_id, store_mounts)
 
-        # Wait for nri-wait to report PID+bundle (arrives when the createRuntime hook fires).
-        # We need the PID to enter the container's mount namespace and mount /nix + store mounts.
+        log.info(
+            "namespace_mounting",
+            pid=pid,
+            mounts=len(mounts),
+            farm=len(farm_paths) if farm_paths else 0,
+            composefs=image is not None,
+        )
+        await mount_in_container(pid, rootfs, nix_tree_path, mounts, nix_rw, farm_paths, image)
+
+    async def _container_target(
+        self, log: Any, container_id: str, store_mounts: dict[Path, Path] | None
+    ) -> tuple[int, str, list[tuple[Path, Path]]]:
+        """The container's pid and rootfs, once its createRuntime hook reports them, and its store mounts."""
         log.debug("pid_bundle_waiting")
         container_info = await self.zmq_server.wait_for_pid(container_id)
-        pid_info = container_info[0] if container_info else None
-        log.debug("pid_bundle_received", pid=pid_info)
+        log.debug("pid_bundle_received", pid=container_info[0] if container_info else None)
         if container_info is None:
             raise RuntimeError(f"No PID/bundle received for container={container_id!r}, cannot mount /nix")
         pid, bundle = container_info
@@ -773,26 +822,50 @@ class NriPlugin(NriPluginBase):
             )
 
         mounts = []
-        if store_mounts:
-            for container_path, store_path in store_mounts.items():
-                found = await anyio.Path(store_path).resolve()
-                resolved = Path(found)
-                if not await found.exists():
-                    raise ValueError(
-                        f"Invalid store path in annotation: {store_path!r} → {container_path!r} "
-                        f"(resolved: {resolved!r} does not exist)"
-                    )
-                mounts.append((resolved, container_path))
+        for container_path, store_path in (store_mounts or {}).items():
+            found = await anyio.Path(store_path).resolve()
+            resolved = Path(found)
+            if not await found.exists():
+                raise ValueError(
+                    f"Invalid store path in annotation: {store_path!r} → {container_path!r} "
+                    f"(resolved: {resolved!r} does not exist)"
+                )
+            mounts.append((resolved, container_path))
+        return pid, rootfs, mounts
 
-        log.info(
-            "namespace_mounting",
-            pid=pid,
-            bundle=bundle,
-            mounts=len(mounts),
-            farm=len(farm_paths) if farm_paths else 0,
-            composefs=image is not None,
-        )
-        await mount_in_container(pid, rootfs, nix_tree_path, mounts, nix_rw, farm_paths, image)
+    async def _build_pod_store(
+        self,
+        log: Any,
+        container_id: str,
+        store_paths: set[Path],
+        wanted: set[Path],
+        store: PodStore,
+        store_mounts: dict[Path, Path] | None,
+    ) -> None:
+        """The container's `/nix` on its pod's emptyDir: the pod's closure, bound in the mount worker
+        (`pod_store.py`). The gc roots are the container's, which the volume sweep takes with it."""
+        await fetch_packages(store_paths | wanted, NRI_CONTAINERS / container_id)
+        closure = sorted(await get_closure_paths(node_store(), store_paths))
+        if missing := outside(closure, wanted):
+            raise PodStoreRefused(
+                f"the container names {len(missing)} store paths outside its pod's closure, which is all its"
+                f" store holds: {', '.join(str(path) for path in missing[:3])}"
+            )
+        lock = self.pod_store_locks.setdefault(store.disk, anyio.Lock())
+        async with lock:
+            prepared = await prepare_pod_store(store, closure)
+        # Not while another container holds or waits for it: a new lock beside it would let two prepare at once.
+        if not lock.locked() and lock.statistics().tasks_waiting == 0:
+            self.pod_store_locks.pop(store.disk, None)
+        log.info("pod_store_ready", prepared=prepared, paths=len(closure), disk=str(store.disk))
+
+        pid, rootfs, mounts = await self._container_target(log, container_id, store_mounts)
+        if await anyio.to_thread.run_sync(mountattr.user_namespace_of, HOST_PROC_PATH, pid) is not None:
+            raise PodStoreRefused(
+                "a pod store needs hostUsers: true: one store, shared, cannot be idmapped per container"
+            )
+        log.info("namespace_mounting", pid=pid, mounts=len(mounts), farm=len(closure), pod_store=True)
+        await mount_in_container(pid, rootfs, store.disk, mounts, True, closure, None)
 
     async def _build_for_vm(
         self,
@@ -861,11 +934,13 @@ def failure_reason(error: BaseException) -> str:
 
 
 async def label_runner_node() -> None:
-    """Label this node as one where a runner build pod gets the sandbox. A failure leaves the label as it is."""
+    """Label this node as one where a runner build pod gets the sandbox, and where a pod store is made
+    (`pod_store.py`) when the kernel lets the farm go read-only. A failure leaves the labels as they are."""
     logger = structlog.get_logger("nixkube.nri.runner_label")
     try:
         node = await Node.get(KUBE_NODE_NAME)
-        await node.patch({"metadata": {"labels": {RUNNER_LABEL: "true"}}})
+        labels = {RUNNER_LABEL: "true", NRI_STORE_LABEL: str(bind_farm()).lower()}
+        await node.patch({"metadata": {"labels": labels}})
     # Anything: the plugin serves its other containers without the label.
     except Exception:  # noqa: BLE001
         logger.warning("runner_label_failed", node=KUBE_NODE_NAME, exc_info=True)

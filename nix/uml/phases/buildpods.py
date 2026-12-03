@@ -25,6 +25,9 @@ turning it off means:
     the build, its pynixd uses it as its own store, and it copies none of its
     input in (`../build-pod-store.nix`); the build pod names central's pod as
     its owner, from the downward API
+  - where the NRI plugin labels the node `nixkube/nri-store`, that build goes to the NRI store template: the
+    plugin binds its farm out of the node's mount table, so PID 1 gains no mount per store path; with the label
+    `false`, the CSI template, whose binds PID 1 sees (the control). nixidae/nixidae#1832
   - with every node labelled as one that cannot sandbox in a pod, and
     `nixkube/build-runner` as the NRI plugin set it, central's build goes to
     the runner's template: its runner container is the builder, in Nix's
@@ -36,6 +39,7 @@ phase's `bring_up` writes.
 
 import json
 import re
+import secrets
 from typing import Any
 
 import anyio
@@ -255,11 +259,48 @@ async def _owners(api: kr8s.asyncio.Api, owners: dict[str, list[str]]) -> None:
         owners[pod.name] = [ref["uid"] for ref in raw(pod)["metadata"].get("ownerReferences", [])]
 
 
-async def _check_central_farm_build(api: kr8s.asyncio.Api, settings: Settings) -> None:
-    """Central builds in a pod whose `/nix` is a farm of one path central made for the build (`../build-pod-store.nix`).
+STORE_VOLUME_ANNOTATION = "nixkube.nixidae.org/store-volume"
+NRI_STORE = "nixkube/nri-store"
+POD_MOUNT = " /var/lib/kubelet/pods/"
+MOUNT_SAMPLE_SECONDS = 0.2
 
-    The build's input is busybox. The pod copies no byte of it from central, and its lower store holds exactly
-    the closure of the path central made.
+
+async def _pod_mounts(node: Machine) -> int:
+    """The mounts under the kubelet's pods directory that the node's PID 1 sees: what systemd makes a unit of."""
+    return int((await node.succeed(f"grep -c '{POD_MOUNT}' /proc/1/mountinfo || true")).stdout.strip() or 0)
+
+
+async def _sample_pod_mounts(nodes: list[Machine], peak: dict[str, int]) -> None:
+    """The most of `_pod_mounts` on each node until cancelled. Sampled: a mount table change has no event to wait
+    on from outside the guest, and a build pod lives seconds."""
+    while True:
+        for node in nodes:
+            peak[node.name] = max(peak.get(node.name, 0), await _pod_mounts(node))
+        await anyio.sleep(MOUNT_SAMPLE_SECONDS)
+
+
+async def _build_pods(api: kr8s.asyncio.Api, pods: dict[str, dict[str, Any]]) -> None:
+    """Each build pod as the API last showed it; Any: a pod manifest."""
+    async for _event, pod in api.watch("pods", namespace=NAMESPACE, label_selector=BUILD_PODS):
+        pods[pod.name] = raw(pod)
+
+
+def _route(pod: dict[str, Any]) -> str:  # Any: a pod manifest
+    """How the pod gets its `/nix`: `nri` from the plugin on the store emptyDir, `csi` from a CSI volume."""
+    csi = any("csi" in volume for volume in pod["spec"].get("volumes", []))
+    nri = STORE_VOLUME_ANNOTATION in pod["metadata"].get("annotations", {})
+    return "csi+nri" if csi and nri else "csi" if csi else "nri" if nri else "none"
+
+
+async def _central_farm_build(
+    api: kr8s.asyncio.Api, settings: Settings, nodes: list[Machine], name: str, route: str
+) -> tuple[int, int]:
+    """Central builds *name* in a pod whose `/nix` is a farm of one path central made for the build
+    (`../build-pod-store.nix`), by *route* (`_route`). Answers the most mounts under the kubelet's pods directory
+    that PID 1 of a node gained during the build, and the farm's closure size.
+
+    The build's input is busybox. The pod copies no byte of it from central, and its store holds exactly the
+    closure of the path central made.
 
     The build chmods a directory it made, as stdenv's unpack does. The pod's `fsGroup` volume is setgid, and Nix's
     seccomp filter refuses a chmod that keeps S_ISGID: every stdenv build failed there (nixidae/nixidae#1642).
@@ -267,25 +308,42 @@ async def _check_central_farm_build(api: kr8s.asyncio.Api, settings: Settings) -
     central = await Pod.get("pynixd-0", namespace=NAMESPACE, api=api)
     busybox = settings["busybox"]
     await _central(central, "nix-store", "--realise", busybox)
+    # A name of this run's own: a rerun at a pause would find the output in central's store and start no pod.
+    name = f"{name}-{secrets.token_hex(3)}"
     expr = (
-        f'derivation {{ name = "nixkube-central-farm"; system = builtins.currentSystem;'
+        f'derivation {{ name = "{name}"; system = builtins.currentSystem;'
         f' builder = "${{builtins.storePath "{busybox}"}}/bin/sh";'
         f' args = [ "-c" "{busybox}/bin/mkdir d && {busybox}/bin/chmod u+w d && {busybox}/bin/echo {BUILT} > $out" ];'
         f' requiredSystemFeatures = [ "{FARM_FEATURE}" ]; }}'
     )
+    earlier = {
+        pod.name
+        async for pod in api.get("pods", namespace=NAMESPACE, label_selector=BUILD_PODS)
+        if isinstance(pod, Pod)
+    }
+    before = {node.name: await _pod_mounts(node) for node in nodes}
+    peak = dict(before)
     owners: dict[str, list[str]] = {}
+    pods: dict[str, dict[str, Any]] = {}
     async with anyio.create_task_group() as watching:
         watching.start_soon(_owners, api, owners)
+        watching.start_soon(_build_pods, api, pods)
+        watching.start_soon(_sample_pod_mounts, nodes, peak)
         said = await _central(central, "nix-build", "--no-out-link", "--expr", expr)
         watching.cancel_scope.cancel()
-    print(f"[nixkube] central's farm build pod said:\n{said}", flush=True)
+    print(f"[nixkube] central's {route} farm build pod said:\n{said}", flush=True)
     uid = str(raw(central)["metadata"]["uid"])
     if not owners or any(found != [uid] for found in owners.values()):
         raise MachineError(f"[cp] the build pods name the owners {owners}, not pynixd-0's UID {uid}")
     print(f"[nixkube] pynixd-0 owns each build pod: {sorted(owners)}", flush=True)
+    # The watch lists the pods an earlier build left too.
+    routes = {pod: _route(manifest) for pod, manifest in pods.items() if pod not in earlier}
+    if not routes or set(routes.values()) != {route}:
+        raise MachineError(f"[cp] the build pods took the routes {routes}, not {route}")
     paths, moved = _field(said, "build_one_inputs", "paths"), _field(said, "build_one_inputs", "bytes")
     if paths < 1 or moved != 0:
         raise MachineError(f"[cp] the farm build pod copied {moved} bytes of {paths} inputs from central:\n{said}")
+    # One root for every build here: the same inputs make the same path (`farm_text`).
     roots = set(FARM_ROOT.findall(await pod_logs(central, "pynixd")))
     if len(roots) != 1:
         raise MachineError(f"[cp] central's log names {len(roots)} farm roots, not one: {sorted(roots)}")
@@ -293,7 +351,40 @@ async def _check_central_farm_build(api: kr8s.asyncio.Api, settings: Settings) -
     closure = len((await _central(central, "nix-store", "--query", "--requisites", root)).split())
     if "lower_store_loaded" in said:
         raise MachineError(f"[cp] the build pod read a lower store, not the farm as its own store:\n{said}")
-    print(f"[nixkube] central's build pod built in a farm of {root}: {closure} paths, 0 bytes copied", flush=True)
+    gained = max(peak[node] - before[node] for node in before)
+    print(
+        f"[nixkube] central's {route} build pod built in a farm of {root}: {closure} paths, 0 bytes copied;"
+        f" PID 1 of a node gained at most {gained} pod mounts",
+        flush=True,
+    )
+    return gained, closure
+
+
+async def _check_central_farm_build(api: kr8s.asyncio.Api, settings: Settings, nodes: list[Machine]) -> None:
+    """Central's build goes to the NRI store template where the plugin labels the node, else to the CSI one.
+
+    The NRI route binds the farm in the plugin's own mount namespace and attaches it in the container's, so the
+    node's PID 1 never sees a bind: nixidae/nixidae#1832, where systemd stalled on farm binds as mount units and
+    the watchdog reset the node. The CSI route is the control: its farm is in the namespace kubelet sees.
+    """
+    labelled = {
+        node.name: raw(node)["metadata"].get("labels", {}).get(NRI_STORE)
+        async for node in api.get("nodes")
+        if isinstance(node, Node)
+    }
+    if set(labelled.values()) != {"true"}:
+        raise MachineError(f"[cp] the NRI plugin did not label every node {NRI_STORE}=true: {labelled}")
+    gained, closure = await _central_farm_build(api, settings, nodes, "nixkube-central-farm-nri", "nri")
+    # A pod's secret and projected volumes are mounts of their own: a few, never one per store path.
+    if gained >= closure // 2:
+        raise MachineError(f"[cp] PID 1 gained {gained} pod mounts for an NRI farm of {closure} paths")
+    await _label_nodes(api, {NRI_STORE: "false"})
+    try:
+        gained, closure = await _central_farm_build(api, settings, nodes, "nixkube-central-farm", "csi")
+    finally:
+        await _label_nodes(api, {NRI_STORE: "true"})
+    if gained < closure:
+        raise MachineError(f"[cp] PID 1 gained only {gained} pod mounts for a CSI farm of {closure} paths")
 
 
 USERNS = "nixkube/userns"
@@ -611,7 +702,7 @@ async def test(vms: Machines) -> None:
         await _holds(node, settings)
 
     await _check_farm(api, cp, settings)
-    await _check_central_farm_build(api, settings)
+    await _check_central_farm_build(api, settings, nodes)
     await _check_runner_label(api)
     await _check_runner_build(api, settings)
     await _check_runner_gate(api, cp, settings)

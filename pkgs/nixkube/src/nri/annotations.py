@@ -42,6 +42,12 @@ def extract_container_store_paths(req: nri_pb2.CreateContainerRequest, system: s
     return extract_store_paths([*req.container.env, *req.container.args, *annotation_values])
 
 
+def extract_pod_store_paths(annotations: Annotations, system: str) -> set[Path]:
+    """The store paths of the pod's own annotations (`nixkube/pod`), and of no container's: a pod store holds one
+    closure for every container (`pod_store.py`)."""
+    return extract_store_paths(list(_iter_annotations(annotations, "pod", system)))
+
+
 def _parse_store_mounts_for_name(pod_annotations: Annotations, target_name: str, system: str) -> dict[Path, Path]:
     """
     Parse store mount annotations matching a specific name (container name or "pod" for wildcard).

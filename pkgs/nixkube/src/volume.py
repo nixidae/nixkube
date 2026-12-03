@@ -39,6 +39,7 @@ from .nix import (
     verify_store_paths,
 )
 from .nri.farm import FarmError, build_farm
+from .nri.pod_store import own_store_disk
 from .presentation import Presentation
 
 logger = structlog.get_logger("nixkube.volume")
@@ -366,13 +367,7 @@ def own_store(volume_root: Path, uid: int, gid: int) -> None:
     """Give the pod's user the store directory and the state under `nix/var`, which `prepare_volume` made.
 
     Before `mount_farm`: the store's entries become read-only binds, and those stay the node's."""
-    nix = volume_root / FARM_DISK
-    (nix / "store").mkdir(exist_ok=True)
-    os.chown(nix / "store", uid, gid)
-    os.chown(nix / "var", uid, gid)
-    for directory, subdirs, files in os.walk(nix / "var"):
-        for name in subdirs + files:
-            os.lchown(Path(directory) / name, uid, gid)
+    own_store_disk(volume_root / FARM_DISK, uid, gid)
 
 
 def mount_farm(volume_root: Path, store_paths: list[Path], *, writable: bool = False) -> int:

@@ -454,7 +454,23 @@ let
           "buildpods-aarch64-linux"
           "buildpods-x86_64-linux"
         ];
-      assert storesOn.buildpods-aarch64-linux.templates == [ "buildpods-aarch64-linux" ];
+      # The NRI store's template first: a node whose plugin labels it takes it, any other the CSI one.
+      assert
+        storesOn.buildpods-aarch64-linux.templates == [
+          "buildpods-aarch64-linux-nri-store"
+          "buildpods-aarch64-linux"
+        ];
+      assert
+        let
+          nri = templatesOn.buildpods-x86_64-linux-nri-store.pod;
+          csi = templatesOn.buildpods-x86_64-linux.pod;
+        in
+        nri.metadata.annotations."nixkube.nixidae.org/store-volume" == "store"
+        && nri.spec.nodeSelector."nixkube/nri-store" == "true"
+        && !(lib.any (v: v ? csi) nri.spec.volumes)
+        && lib.any (v: v.name == "store" && v ? emptyDir) nri.spec.volumes
+        && lib.all (c: !(lib.any (m: m.name == "nix") c.volumeMounts)) nri.spec.containers
+        && map (c: c.name) nri.spec.containers == map (c: c.name) csi.spec.containers;
       assert templatesOn.buildpods-aarch64-linux.pod.spec.nodeSelector."kubernetes.io/arch" == "arm64";
       assert templatesOn.buildpods-x86_64-linux.pod.spec.nodeSelector."kubernetes.io/arch" == "amd64";
       # The probe labels a node as a build pod's sandbox container would meet it, and the pods select on it.
@@ -524,7 +540,7 @@ let
         && ns.RoleBinding ? nixkube-build-pods
         && ns.NetworkPolicy ? nixkube-build-pods
         && ns.NetworkPolicy ? nixkube-build-pod-runner;
-      # The runner's template comes second. The pod names its runner and shell, and the runner mounts each file
+      # The runner's template comes last. The pod names its runner and shell, and the runner mounts each file
       # the controller writes.
       assert
         let
@@ -539,6 +555,7 @@ let
           controller = containerNamed "pynixd" pod.spec.containers;
         in
         both.stores.buildpods-x86_64-linux.templates == [
+          "buildpods-x86_64-linux-nri-store"
           "buildpods-x86_64-linux"
           "buildpods-x86_64-linux-nri"
         ]

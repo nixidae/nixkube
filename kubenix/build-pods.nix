@@ -21,7 +21,11 @@
   (`storeVolume`): the outputs count against the pod's ephemeral storage, and
   the pod's pynixd uses `/nix` as its store, with every input already valid.
 
-  With `buildPods.runner`, each system gets a second template, for the nodes
+  With `buildPods.nriStore` (the default), each system's first template takes `/nix` from nixkube's NRI plugin
+  on the same emptyDir, where the plugin labels the node `nixkube/nri-store`: the farm's binds then stay out of
+  the node's mount table (nixidae/nixidae#1832). Other nodes take the CSI template.
+
+  With `buildPods.runner`, each system gets a further template, for the nodes
   that cannot run the sandbox in a pod: nixkube's NRI plugin makes a container
   of the pod Nix's sandbox.
 */
@@ -220,6 +224,27 @@ let
     };
   };
 
+  # For a node whose NRI plugin labels it `nixkube/nri-store`: the same pod, with `/nix` from the plugin on the
+  # `store` emptyDir (`pkgs/nixkube/src/nri/pod_store.py`), not from a CSI farm. The plugin binds the farm in a
+  # mount namespace of its own, so the node's PID 1 never sees a bind: nixidae/nixidae#1832.
+  nriStoreTemplate =
+    pkgs:
+    let
+      csi = template pkgs;
+      withoutFarm = c: c // { volumeMounts = lib.filter (m: m.name != "nix") c.volumeMounts; };
+    in
+    csi
+    // {
+      pod.metadata.annotations."nixkube.nixidae.org/store-volume" = "store";
+      pod.spec = csi.pod.spec // {
+        nodeSelector = csi.pod.spec.nodeSelector // {
+          "nixkube/nri-store" = "true";
+        };
+        volumes = lib.filter (v: v.name != "nix") csi.pod.spec.volumes;
+        containers = map withoutFarm csi.pod.spec.containers;
+      };
+    };
+
   # `SANDBOX_GID` (`pynixd_store/builder/local.py`): the group of Nix's build user, which the runner runs as.
   nixbldGid = 100;
   # `RunnerSandboxSpec`'s defaults: the build's top directory in `build`, and the file that lets the runner start.
@@ -368,11 +393,12 @@ let
 
   store = system: {
     type = "kubernetes-build-pods";
-    # Central takes the first template a Ready node matches: the runner's only when no node can sandbox in a pod.
-    templates = [
-      "buildpods-${system}"
-    ]
-    ++ lib.optional pods.runner "buildpods-${system}-nri";
+    # Central takes the first template a Ready node matches: the NRI store's where the plugin makes one, and the
+    # runner's only when no node can sandbox in a pod.
+    templates =
+      lib.optional pods.nriStore "buildpods-${system}-nri-store"
+      ++ [ "buildpods-${system}" ]
+      ++ lib.optional pods.runner "buildpods-${system}-nri";
     central_host = "pynixd.${cfg.namespace}.svc.cluster.local";
     central_port =
       (lib.findFirst (port: port.name == "ssh") (throw "Service pynixd has no ssh port")
@@ -454,6 +480,15 @@ in
       nixkube's NRI plugin makes the pod's `runner` container Nix's sandbox. Central takes it only when no Ready
       node can sandbox in a pod. Spike, nixidae/nixidae#1560
     '';
+    nriStore =
+      lib.mkEnableOption ''
+        a build pod template per system ahead of the CSI one, for the nodes whose NRI plugin labels them
+        `nixkube/nri-store`: the pod's `/nix` comes from the plugin, and the node's mount table holds none of its
+        farm (nixidae/nixidae#1832). A node without the label takes the CSI template
+      ''
+      // {
+        default = true;
+      };
     runnerResources = lib.mkOption {
       description = ''
         The resources of the `runner` container, the builder, in a runner build pod: its requests for a build
@@ -548,6 +583,9 @@ in
             system: pkgs:
             {
               "buildpods-${system}" = template pkgs;
+            }
+            // lib.optionalAttrs pods.nriStore {
+              "buildpods-${system}-nri-store" = nriStoreTemplate pkgs;
             }
             // lib.optionalAttrs pods.runner {
               "buildpods-${system}-nri" = runnerTemplate pkgs;
