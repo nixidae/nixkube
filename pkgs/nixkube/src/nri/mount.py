@@ -94,6 +94,7 @@ import errno
 import multiprocessing
 import os
 import queue
+import stat
 import traceback
 from functools import cache
 from pathlib import Path
@@ -111,7 +112,14 @@ from ..constants import (
     MS_REMOUNT,
 )
 from ..csi.composefs import BASEDIR, compose
-from ..mountattr import bind_idmapped, own_tree, own_upper, set_readonly, user_namespace_of
+from ..mountattr import (
+    bind_idmapped,
+    own_tree,
+    own_upper,
+    set_readonly,
+    set_readonly_detached,
+    user_namespace_of,
+)
 from . import workers
 from .farm import build_farm, detach_namespace
 
@@ -260,21 +268,51 @@ def open_beneath(root: Path, destination: Path) -> int:
     return directory
 
 
+def open_file_beneath(root: Path, destination: Path) -> int:
+    """An `O_PATH` fd of the file *destination* under *root*, made empty where missing; `open_beneath` for its
+    directory. A link in its place refuses it."""
+    directory = open_beneath(root, destination.parent)
+    try:
+        with contextlib.suppress(FileExistsError):
+            os.close(os.open(destination.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=directory))
+        # `O_PATH | O_NOFOLLOW` opens a link itself rather than failing: the mode check refuses it.
+        target = os.open(destination.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=directory)
+    finally:
+        os.close(directory)
+    if not stat.S_ISREG(os.fstat(target).st_mode):
+        os.close(target)
+        raise OSError(errno.EINVAL, f"{destination} is no regular file to bind a file over")
+    return target
+
+
+def _attach_file_beneath(libc: ctypes.CDLL, from_fd: int, destination: Path) -> None:
+    """Attach the detached file mount *from_fd* at *destination*, under the current root (`open_file_beneath`)."""
+    target = open_file_beneath(Path("/"), destination)
+    try:
+        _move_mount_to_fd(libc, from_fd, target, destination)
+    finally:
+        os.close(target)
+
+
+def _move_mount_to_fd(libc: ctypes.CDLL, from_fd: int, to_fd: int, destination: Path) -> None:
+    ret = libc.syscall(
+        ctypes.c_long(_NR_MOVE_MOUNT),
+        ctypes.c_int(from_fd),
+        ctypes.c_char_p(b""),
+        ctypes.c_int(to_fd),
+        ctypes.c_char_p(b""),
+        ctypes.c_uint(MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_T_EMPTY_PATH),
+    )
+    if ret < 0:
+        err = ctypes.get_errno()
+        raise OSError(err, f"move_mount(fd={from_fd} → {destination}): {os.strerror(err)}")
+
+
 def _attach_beneath(libc: ctypes.CDLL, from_fd: int, destination: Path) -> None:
     """Attach *from_fd* at *destination*, under the current root (`open_beneath`)."""
     directory = open_beneath(Path("/"), destination)
     try:
-        ret = libc.syscall(
-            ctypes.c_long(_NR_MOVE_MOUNT),
-            ctypes.c_int(from_fd),
-            ctypes.c_char_p(b""),
-            ctypes.c_int(directory),
-            ctypes.c_char_p(b""),
-            ctypes.c_uint(MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_T_EMPTY_PATH),
-        )
-        if ret < 0:
-            errno = ctypes.get_errno()
-            raise OSError(errno, f"move_mount(fd={from_fd} → {destination}): {os.strerror(errno)}")
+        _move_mount_to_fd(libc, from_fd, directory, destination)
     finally:
         os.close(directory)
 
@@ -376,6 +414,7 @@ def _mount_worker(
     farm_paths: list[Path] | None = None,
     image: Path | None = None,
     also: list[tuple[Path, list[Path], Path]] | None = None,
+    files: list[tuple[Path, Path]] | None = None,
 ) -> None:
     """Worker that runs in a spawned process to mount /nix and store paths.
 
@@ -412,6 +451,12 @@ def _mount_worker(
         for tree, closure, destination in also or ():
             build_farm(tree / "store", closure)
             also_fds.append((_open_tree(libc, tree), destination))
+        # Read-only single files outside /nix, from the node's store: Nix's sandbox's /bin/sh, the build's launcher.
+        file_fds = []
+        for source, destination in files or ():
+            fd = _open_tree(libc, source)
+            set_readonly_detached(fd)
+            file_fds.append((fd, destination))
 
         # Step 1: Build the /nix mount fd while source paths are still visible.
         # Both open_tree and fsmount return fds that survive setns.
@@ -476,6 +521,9 @@ def _mount_worker(
         nix_dest.mkdir(exist_ok=True)
         _move_mount(libc, nix_fd, nix_dest)
         os.close(nix_fd)
+        for file_fd, destination in file_fds:
+            _attach_file_beneath(libc, file_fd, destination)
+            os.close(file_fd)
         for tree_fd, destination in also_fds:
             _attach_beneath(libc, tree_fd, destination)
             os.close(tree_fd)
@@ -543,6 +591,7 @@ async def mount_in_container(
     farm_paths: list[Path] | None = None,
     image: Path | None = None,
     also: list[tuple[Path, list[Path], Path]] | None = None,
+    files: list[tuple[Path, Path]] | None = None,
 ) -> None:
     """Mount /nix and FHS store paths inside a container's mount namespace.
 
@@ -555,6 +604,7 @@ async def mount_in_container(
     image:         a composefs image to present instead of `nix_tree_path`.
     also:          further (tree, closure, destination) farms, read-write: another
                    container's pod store (`pod_store.SEES_PREFIX`).
+    files:         (file on the node, destination) pairs, bound read-only outside /nix.
     Raises the worker's original exception (with traceback) on failure.
     """
     ctx = workers.CONTEXT
@@ -573,6 +623,7 @@ async def mount_in_container(
             farm_paths,
             image,
             also,
+            files,
         ),
         daemon=True,
     )

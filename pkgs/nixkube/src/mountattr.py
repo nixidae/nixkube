@@ -114,6 +114,14 @@ def set_readonly(path: Path | str, recursive: bool) -> None:
     raise OSError(err, message)
 
 
+def set_readonly_detached(fd: int) -> None:
+    """Make the detached mount *fd* (`open_tree`) read-only before anything sees it."""
+    attr = MountAttr(attr_set=MOUNT_ATTR_RDONLY, attr_clr=0, propagation=0, userns_fd=0)
+    if _mount_setattr(fd, b"", AT_EMPTY_PATH | AT_RECURSIVE, attr) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, f"mount_setattr(fd={fd}, read-only): {os.strerror(err)}")
+
+
 @dataclass(frozen=True)
 class UserNamespace:
     """A container's user namespace, as a read-write /nix needs it.

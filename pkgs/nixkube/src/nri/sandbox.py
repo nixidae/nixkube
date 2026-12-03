@@ -14,6 +14,11 @@ builder, so the runtime makes what Nix's sandbox makes, on a node where an unpri
     template names in the farm;
   - the host name `localhost`, which a createContainer hook sets: NRI has no field for it.
 
+On the NRI store route the pod names no farm, and the builder has a pod store of its own
+(`pod_store.CONTAINER_VOLUME_PREFIX`): its `/nix` holds its closure alone, which the mount worker attaches, with
+`/bin/sh` and the launcher (`LAUNCHER_ANNOTATION`) as read-only file binds from the node's store. The runtime
+cannot bind those itself: the node may still be fetching them when it creates the container.
+
 A fixed-output build reaches the network (`NETWORK_ANNOTATION`): it keeps the pod's network namespace,
 `/etc/hosts` and `/etc/resolv.conf`, as Nix binds the host's. A container's own `/etc/hosts` mount, not the
 kubelet's, stays in either case: pynixd's controller writes the sandbox's.
@@ -47,6 +52,10 @@ FARM_ANNOTATION: Final = "nixkube.nixidae.org/build-farm"
 """The pod's farm volume. The builder does not mount it: this plugin alone gives the builder `/nix/store`. The
 runtime creates a container without this plugin's adjustment when the plugin is gone or late (nri `plugin.go:1022`),
 and that builder has no store, so its builder, a store path, does not run."""
+LAUNCHER_ANNOTATION: Final = "nixkube.nixidae.org/build-launcher"
+"""A file in the node's store that the builder gets at `LAUNCHER`, outside its `/nix`: pynixd's static launcher,
+which runs the builder with its output on the controller's FIFO. NRI store route only."""
+LAUNCHER: Final = "/bin/launcher"
 KUBERNETES_NAME: Final = re.compile(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?")
 """A DNS label, as a volume's name is; a pod's uid matches it too."""
 
@@ -95,6 +104,7 @@ class SandboxRequest:
     network: bool
     shell: str | None = None
     farm: str | None = None
+    launcher: str | None = None
 
 
 def sandbox_request(annotations: Mapping[str, str]) -> SandboxRequest | None:
@@ -107,7 +117,31 @@ def sandbox_request(annotations: Mapping[str, str]) -> SandboxRequest | None:
         network=annotations.get(NETWORK_ANNOTATION) == "true",
         shell=annotations.get(SHELL_ANNOTATION) or None,
         farm=annotations.get(FARM_ANNOTATION) or None,
+        launcher=annotations.get(LAUNCHER_ANNOTATION) or None,
     )
+
+
+def store_file(path: str, what: str) -> PurePosixPath:
+    """*path*, a file inside a store path, or `ValueError`."""
+    file = PurePosixPath(path)
+    if not file.is_relative_to(STORE) or len(file.parts) < 4 or ".." in file.parts:
+        raise ValueError(f"the build's {what} {path!r} is not a file in {STORE}")
+    return file
+
+
+def store_path_of(file: PurePosixPath) -> PurePosixPath:
+    """The store path that holds *file*."""
+    return PurePosixPath(*file.parts[:4])
+
+
+def sandbox_files(request: SandboxRequest) -> list[tuple[PurePosixPath, str]]:
+    """The read-only file binds the mount worker makes on the NRI store route: (store file, destination)."""
+    files = []
+    if request.shell is not None:
+        files.append((store_file(request.shell, "shell"), SHELL))
+    if request.launcher is not None:
+        files.append((store_file(request.launcher, "launcher"), LAUNCHER))
+    return files
 
 
 def seccomp_policy(machine: str) -> nri_pb2.LinuxSeccomp:
@@ -194,10 +228,11 @@ def added_variables(env: Iterable[str]) -> list[str]:
 
 
 def sandbox_adjustment(
-    request: SandboxRequest, container: nri_pb2.Container, *, machine: str, busybox: Path, farm: str
+    request: SandboxRequest, container: nri_pb2.Container, *, machine: str, busybox: Path, farm: str | None
 ) -> nri_pb2.ContainerAdjustment:
     """The adjustment that makes *container* Nix's sandbox. *busybox* is a static busybox, as the runtime sees it;
-    *farm* is the pod's farm, on the node (`farm_source`).
+    *farm* is the pod's farm, on the node (`farm_source`), or `None` on the NRI store route, where the mount
+    worker gives the store, the shell and the launcher (`sandbox_files`).
 
     A createContainer hook runs in the container's namespaces before the runtime drops its capabilities
     (measured), and its path resolves in the runtime's mount namespace.
@@ -206,7 +241,11 @@ def sandbox_adjustment(
     removed = [*KUBELET_FILES, *own_farm, *(() if request.network else network_files(container.mounts))]
     namespaces = [*OWN_NAMESPACES, *(() if request.network else ("network",))]
     hooks = nri_pb2.Hooks(create_container=[nri_pb2.Hook(path=str(busybox), args=["hostname", "localhost"])])
-    added = [_store_mount(farm), *(() if request.shell is None else (_shell_mount(farm, request.shell),))]
+    added = (
+        []
+        if farm is None
+        else [_store_mount(farm), *(() if request.shell is None else (_shell_mount(farm, request.shell),))]
+    )
     return nri_pb2.ContainerAdjustment(
         hooks=hooks,
         mounts=[*(nri_pb2.Mount(destination=f"-{path}") for path in removed), *added],

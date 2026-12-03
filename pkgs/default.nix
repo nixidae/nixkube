@@ -221,6 +221,8 @@ in
   # asks its substituters for a path nobody built.
   pynixd = (import sources.pynixd { inherit pkgs sources; }).packages.pynixd-lib;
   pynixd-builder-seccomp = (import sources.pynixd { inherit pkgs sources; }).packages.builder-seccomp;
+  # A build pod's build container runs it from /bin/launcher, outside its /nix.
+  pynixd-launcher = (import sources.pynixd { inherit pkgs sources; }).packages.pynixd-launcher;
   # pynixd's application: the `pynixd` command, and its venv. A build pod runs
   # `pynixd build-one` and the sandbox runner on the venv's Python.
   pynixd-cli = (import sources.pynixd { inherit pkgs sources; }).packages.pynixd;

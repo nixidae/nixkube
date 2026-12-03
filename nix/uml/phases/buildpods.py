@@ -604,6 +604,139 @@ async def _check_seen_store(api: kr8s.asyncio.Api, cp: Machine, settings: Settin
     )
 
 
+SANDBOX_OUTPUT = "nixkube-sandbox-output"
+ETC_FILES = ("passwd", "group", "hosts", "nsswitch.conf")
+
+
+async def _check_sandbox_store(api: kr8s.asyncio.Api, cp: Machine, settings: Settings) -> None:
+    """A build container on the NRI store route is Nix's sandbox: `/bin/launcher` runs its builder with the output
+    on the controller's FIFO, in its own namespaces, under Nix's filter, with a store of its own closure alone
+    (pynixd/docs/design/build-pod-isolation.md)."""
+    job = json.loads(await anyio.Path(settings["probeRo"]).read_text())
+    (template,) = (c for c in job["spec"]["template"]["spec"]["containers"] if c["name"] == "csi")
+    busybox, hello = settings["busybox"], settings["workloadStorePath"]
+    bin_ = f"{busybox}/bin"
+    run = "/build/run"
+    prepare = (
+        f"{bin_}/mkdir -p {run} /build/etc && {bin_}/mkfifo {run}/log"
+        " && echo 'nixbld:x:1000:1000::/build:/noshell' > /build/etc/passwd"
+        " && echo 'nixbld:!:1000:' > /build/etc/group"
+        " && echo '127.0.0.1 localhost' > /build/etc/hosts && echo 'hosts: files' > /build/etc/nsswitch.conf"
+    )
+    # A postStart hook runs beside the container's command, not before it.
+    ctl = (
+        f"until [ -p {run}/log ]; do {bin_}/sleep 0.1; done;"
+        f" {bin_}/cat {run}/log > {run}/got & {bin_}/touch {run}/ready;"
+        f" for i in $({bin_}/seq 240); do [ -e {run}/exit ] && break; {bin_}/sleep 0.5; done; wait;"
+        f" echo exit=$({bin_}/cat {run}/exit); {bin_}/cat {run}/got;"
+        f" [ -e /build/nix/store/{SANDBOX_OUTPUT} ] && echo ctl-sees-output; echo done; exec {bin_}/sleep 600"
+    )
+    builder = (
+        "echo host=$(hostname); echo net=$(ls /sys/class/net | tr '\\n' ' ');"
+        " echo store=$(ls /nix/store | tr '\\n' ' ');"
+        " echo seccomp=$(grep '^Seccomp:' /proc/self/status | tr -d '\\t' | cut -d: -f2);"
+        " [ -e /var/run/secrets/kubernetes.io ] && echo token-present;"
+        " echo kube-env=${KUBERNETES_SERVICE_HOST:-none};"
+        f" echo out > /nix/store/{SANDBOX_OUTPUT}"
+    )
+    user = {"runAsUser": 1000, "runAsGroup": 1000}
+    pod = Pod(
+        {
+            "metadata": {
+                "generateName": "buildpods-sandbox-",
+                "namespace": NAMESPACE,
+                "annotations": {
+                    "nixkube.nixidae.org/store-volume.ctl": "ctlstore",
+                    # hello is the controller's alone: the builder's store listing must not show it.
+                    "nixkube.nixidae.org/store.ctl": f"{busybox} {hello}",
+                    "nixkube.nixidae.org/store-volume.build": "buildstore",
+                    "nixkube.nixidae.org/store.build": busybox,
+                    "nixkube.nixidae.org/sees.ctl": "build:/build/nix",
+                    "nixkube.nixidae.org/build-sandbox": "build",
+                    "nixkube.nixidae.org/build-shell": f"{bin_}/sh",
+                    "nixkube.nixidae.org/build-launcher": settings["launcher"],
+                },
+            },
+            "spec": {
+                "restartPolicy": "Never",
+                "nodeSelector": {"kubernetes.io/hostname": cp.name},
+                "containers": [
+                    {
+                        "name": "ctl",
+                        "image": template["image"],
+                        "command": [f"{bin_}/sh", "-c", ctl],
+                        "securityContext": user,
+                        # The builder's files exist before the kubelet creates it: it waits on this hook.
+                        "lifecycle": {"postStart": {"exec": {"command": [f"{bin_}/sh", "-c", prepare]}}},
+                        "volumeMounts": [
+                            {"name": "work", "mountPath": "/build"},
+                            {"name": "ctlstore", "mountPath": "/store-disk", "readOnly": True},
+                        ],
+                    },
+                    {
+                        "name": "build",
+                        "image": template["image"],
+                        "command": ["/bin/launcher", run, "--", "/bin/sh", "-c", builder],
+                        "env": [{"name": "PATH", "value": bin_}],
+                        "securityContext": user,
+                        "volumeMounts": [
+                            {"name": "work", "mountPath": "/build"},
+                            {"name": "buildstore", "mountPath": "/store-disk", "readOnly": True},
+                            *(
+                                {"name": "work", "mountPath": f"/etc/{name}", "subPath": f"etc/{name}"}
+                                for name in ETC_FILES
+                            ),
+                        ],
+                    },
+                ],
+                "volumes": [{"name": n, "emptyDir": {}} for n in ("ctlstore", "buildstore", "work")],
+            },
+        },
+        api=api,
+    )
+    await pod.create()
+
+    async def said() -> tuple[bool, str]:
+        await pod.refresh()
+        status = raw(pod).get("status", {})
+        states = [s.get("state", {}) for s in status.get("containerStatuses", [])]
+        reasons = {s.get("waiting", {}).get("reason") for s in states}
+        if reasons & NOT_STARTED or any("terminated" in s and s["terminated"].get("exitCode") for s in states):
+            return True, f"never ran: {json.dumps(status)}"
+        if status.get("phase") != "Running":
+            return False, json.dumps(status)
+        text = await pod_logs(pod, "ctl")
+        return "done" in text, text
+
+    text = await until(f"pod {pod.name} runs its sandboxed build", said, POD_TIMEOUT, cp)
+    await pod.delete()
+    closure = (await cp.succeed(f"nix-store --query --requisites {busybox}")).stdout.split()
+    names = {path.removeprefix("/nix/store/") for path in closure}
+
+    def field(key: str) -> str:
+        return next((line.removeprefix(f"{key}=") for line in text.splitlines() if line.startswith(f"{key}=")), "")
+
+    wrong = {
+        name: value
+        for name, value, want in (
+            ("exit", field("exit"), "0"),
+            ("host", field("host"), "localhost"),
+            ("net", field("net").strip(), "lo"),
+            ("seccomp", field("seccomp").strip(), "2"),
+            ("kube-env", field("kube-env"), "none"),
+            ("store", " ".join(sorted(field("store").split())), " ".join(sorted(names))),
+        )
+        if value != want
+    }
+    if wrong or "token-present" in text or "ctl-sees-output" not in text:
+        raise MachineError(f"[cp] the build container on the NRI store route is not Nix's sandbox: {wrong}\n{text}")
+    print(
+        f"[nixkube] /bin/launcher ran a build on the NRI store route as Nix's sandbox: host localhost, net lo,"
+        f" Nix's filter, no token, {len(names)} store paths of its own; its log came over the FIFO",
+        flush=True,
+    )
+
+
 USERNS = "nixkube/userns"
 BUILD_RUNNER = "nixkube/build-runner"
 RUNNER_TIMEOUT = 3 * 60
@@ -921,6 +1054,7 @@ async def test(vms: Machines) -> None:
     await _check_farm(api, cp, settings)
     await _check_central_farm_build(api, settings, nodes)
     await _check_seen_store(api, cp, settings)
+    await _check_sandbox_store(api, cp, settings)
     await _check_runner_label(api)
     await _check_runner_build(api, settings)
     await _check_runner_gate(api, cp, settings)

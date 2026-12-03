@@ -73,6 +73,8 @@ class PodStore:
     """The store's owner: the container's user."""
     sees: SeenStore | None = None
     """Another container's store, attached here too."""
+    binds: tuple[tuple[Path, Path], ...] = ()
+    """(file in the node's store, destination): read-only files outside `/nix`, as a build sandbox's `/bin/sh`."""
 
 
 def pod_store_request(

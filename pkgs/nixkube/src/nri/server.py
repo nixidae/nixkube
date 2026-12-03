@@ -6,7 +6,7 @@ import shutil
 import time
 from collections.abc import Awaitable, Callable, Coroutine
 from functools import partial, wraps
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
 
 import anyio
@@ -69,6 +69,7 @@ from .cleanup import garbage_collect_stale_volumes, schedule_garbage_collection
 from .mount import OciConfig, kernel_supports_ro, kernel_supports_rw, mount_in_container, rootfs_of
 from .pod_store import (
     CONTAINER_CLOSURE_PREFIX,
+    CONTAINER_VOLUME_PREFIX,
     NRI_STORE_LABEL,
     PodStore,
     PodStoreRefused,
@@ -82,8 +83,10 @@ from .sandbox import (
     farm_source,
     runner_store,
     sandbox_adjustment,
+    sandbox_files,
     sandbox_request,
     setup_sources,
+    store_path_of,
     unprepared,
 )
 from .vm import (
@@ -327,8 +330,11 @@ class NriPlugin(NriPluginBase):
         )
         logger.debug("create_container", runtime_handler=req.pod.runtime_handler)
 
-        # Before the store injection: the builder has a farm at /nix, which the sandbox narrows to its store.
+        # Before the store injection: the builder has a farm at /nix, which the sandbox narrows to its store. On
+        # the NRI store route it has a pod store of its own instead, and goes on into the injection (`sandbox.py`).
         sandbox = sandbox_request(req.pod.annotations)
+        sandboxed: nri_pb2.ContainerAdjustment | None = None
+        sandbox_binds: tuple[tuple[Path, Path], ...] = ()
         if sandbox is not None and sandbox.container == req.container.name:
             if not NRI_VM_BUSYBOX:
                 raise RuntimeError("NRI_VM_BUSYBOX is not set, so the build sandbox cannot set its host name")
@@ -339,6 +345,26 @@ class NriPlugin(NriPluginBase):
             # A GRPCError: its message reaches the pod's event; any other exception says only that one failed.
             if (refused := unprepared(sources, files)) is not None:
                 raise GRPCError(Status.FAILED_PRECONDITION, refused)
+            if sandbox.farm is None:
+                if CONTAINER_VOLUME_PREFIX + req.container.name not in req.pod.annotations:
+                    raise GRPCError(
+                        Status.FAILED_PRECONDITION,
+                        f"the build sandbox names no farm, so it needs a pod store of its own:"
+                        f" {CONTAINER_VOLUME_PREFIX}{req.container.name}",
+                    )
+                try:
+                    sandboxed = sandbox_adjustment(
+                        sandbox,
+                        req.container,
+                        machine=platform.machine(),
+                        busybox=host_source(Path(NRI_VM_BUSYBOX), NODE_ROOT),
+                        farm=None,
+                    )
+                    sandbox_binds = tuple((Path(file), Path(to)) for file, to in sandbox_files(sandbox))
+                except ValueError as error:
+                    raise GRPCError(Status.FAILED_PRECONDITION, str(error)) from error
+                logger.info("build_sandbox", network=sandbox.network, route="nri-store")
+        if sandbox is not None and sandbox.container == req.container.name and sandboxed is None:
             try:
                 # A path for the runtime, on the node: the kubelet's root is /var/lib/kubelet there.
                 farm = farm_source(KUBELET_PODS_PATH, req.pod.uid, sandbox.farm)
@@ -364,6 +390,8 @@ class NriPlugin(NriPluginBase):
 
         # Check if /nix is already mounted (e.g., by nix-csi) to avoid collision
         if any(m.destination == "/nix" for m in req.container.mounts):
+            if sandboxed is not None:
+                raise GRPCError(Status.FAILED_PRECONDITION, "the build sandbox mounts a /nix of its own")
             logger.debug("nix_already_mounted")
             NRI_CONTAINERS_SEEN.labels(result="already_mounted").inc()
             resp = nri_pb2.CreateContainerResponse(adjust=nri_pb2.ContainerAdjustment())
@@ -376,6 +404,9 @@ class NriPlugin(NriPluginBase):
         # asked to be left alone must not have its store paths extracted, let
         # alone realised on the node. See `parse_nix_exclude`.
         if parse_nix_exclude(req.pod.annotations, req.container.name, system):
+            # Without the injection the builder would run without its sandbox.
+            if sandboxed is not None:
+                raise GRPCError(Status.FAILED_PRECONDITION, "the build sandbox on the NRI store route is excluded")
             logger.info("injection_excluded")
             NRI_CONTAINERS_SEEN.labels(result="excluded").inc()
             resp = nri_pb2.CreateContainerResponse(adjust=nri_pb2.ContainerAdjustment())
@@ -393,6 +424,10 @@ class NriPlugin(NriPluginBase):
                 raise GRPCError(Status.FAILED_PRECONDITION, "a container that sees another's store needs its own")
             roots = extract_store_closure_paths(req.pod.annotations, seen.container, system, CONTAINER_CLOSURE_PREFIX)
             pod_store = dataclasses.replace(pod_store, sees=dataclasses.replace(seen, roots=frozenset(roots)))
+        if sandbox_binds:
+            if pod_store is None:
+                raise GRPCError(Status.FAILED_PRECONDITION, "the build sandbox's pod store is not there")
+            pod_store = dataclasses.replace(pod_store, binds=sandbox_binds)
         wanted = extract_container_store_paths(req, system)
         if pod_store is not None:
             if is_vm_runtime(req.pod.runtime_handler, NRI_VM_RUNTIME_HANDLERS) or not bind_farm():
@@ -432,7 +467,7 @@ class NriPlugin(NriPluginBase):
                 logger.error("nix_rw_kernel_unsupported")
                 raise RuntimeError("RW overlay mounts not supported on this kernel (requires Linux 6.5+)")
 
-        adjust = nri_pb2.ContainerAdjustment()
+        adjust = sandboxed if sandboxed is not None else nri_pb2.ContainerAdjustment()
 
         # Enable NRI build if we have storepaths to inject
         if store_paths:
@@ -857,7 +892,11 @@ class NriPlugin(NriPluginBase):
         """The container's `/nix` on its pod's emptyDir: the pod's closure, bound in the mount worker
         (`pod_store.py`). The gc roots are the container's, which the volume sweep takes with it."""
         seen = store.sees
-        await fetch_packages(store_paths | wanted | (seen.roots if seen else set()), NRI_CONTAINERS / container_id)
+        # The bound files' store paths are on the node and rooted, but not in the store: `/bin/launcher` is no input.
+        bound = {Path(store_path_of(PurePosixPath(file))) for file, _ in store.binds}
+        await fetch_packages(
+            store_paths | wanted | bound | (seen.roots if seen else set()), NRI_CONTAINERS / container_id
+        )
         closure = sorted(await get_closure_paths(node_store(), store_paths))
         if missing := outside(closure, wanted):
             raise PodStoreRefused(
@@ -876,8 +915,16 @@ class NriPlugin(NriPluginBase):
             raise PodStoreRefused(
                 "a pod store needs hostUsers: true: one store, shared, cannot be idmapped per container"
             )
-        log.info("namespace_mounting", pid=pid, mounts=len(mounts), farm=len(closure), pod_store=True, sees=len(also))
-        await mount_in_container(pid, rootfs, store.disk, mounts, True, closure, None, also)
+        log.info(
+            "namespace_mounting",
+            pid=pid,
+            mounts=len(mounts),
+            farm=len(closure),
+            pod_store=True,
+            sees=len(also),
+            binds=len(store.binds),
+        )
+        await mount_in_container(pid, rootfs, store.disk, mounts, True, closure, None, also, list(store.binds))
 
     async def _prepare_pod_store(self, log: Any, store: PodStore, closure: list[Path]) -> None:
         lock = self.pod_store_locks.setdefault(store.disk, anyio.Lock())

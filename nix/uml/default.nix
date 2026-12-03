@@ -567,6 +567,7 @@ vivarium.mkTest (
           settings.workloadStorePath
           settings.buildPodSeccomp
           settings.busybox
+          settings.launcher
           settings.nriProbe
         ];
       };
@@ -604,6 +605,8 @@ vivarium.mkTest (
       buildPodSeccompProfile = manifest.config.nixkube.buildPods.seccompProfile;
       # The farm pod's shell (phases/buildpods.py): the NRI plugin gives it this closure.
       busybox = "${pkgs.busybox}";
+      # The build container's first process on the NRI store route (phases/buildpods.py).
+      launcher = lib.getExe pkgs.pynixd-launcher;
       # A second NRI plugin that rewrites one container (phases/nriprobe.py).
       nriProbe = "${pkgs.writeScript "nri-probe" (
         "#!${pkgs.nixkube.venv}/bin/python -I\n" + builtins.readFile ./nri-probe.py
