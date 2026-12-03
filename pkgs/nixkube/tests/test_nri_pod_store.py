@@ -94,6 +94,44 @@ async def test_the_database_and_the_bind_targets_are_written_once_per_pod(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("planted", ["var", "store"])
+async def test_a_store_the_pod_wrote_first_is_refused_and_nothing_is_written_through_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, planted: str
+) -> None:
+    """The plugin writes the store as root, and the emptyDir is the pod's: a container that ran before can plant a
+    link out of it. Nothing may be written, or chowned, through one."""
+
+    async def init_database(state_dir: Path, store_paths: set[Path]) -> None:
+        (state_dir / "db").mkdir(parents=True)
+
+    monkeypatch.setattr("src.nri.pod_store.init_database", init_database)
+    outside_dir = tmp_path / "host-etc"
+    outside_dir.mkdir()
+    disk = tmp_path / "store-disk"
+    disk.mkdir()
+    (disk / planted).symlink_to(outside_dir)
+    store = PodStore(disk=disk, uid=os.getuid(), gid=os.getgid())
+
+    with pytest.raises(PodStoreRefused, match="wrote its emptyDir"):
+        await prepare_pod_store(store, [])
+
+    assert list(outside_dir.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_a_ready_store_with_a_planted_link_is_refused(tmp_path: Path) -> None:
+    """A later container mounts the store the first one prepared; a link in place of `store` is refused."""
+    disk = tmp_path / "store-disk"
+    (disk / READY).parent.mkdir(parents=True)
+    (disk / READY).touch()
+    (disk / "store").symlink_to(tmp_path)
+    store = PodStore(disk=disk, uid=os.getuid(), gid=os.getgid())
+
+    with pytest.raises(PodStoreRefused, match="link"):
+        await prepare_pod_store(store, [])
+
+
+@pytest.mark.asyncio
 async def test_a_pod_store_needs_its_emptydir_there(tmp_path: Path) -> None:
     store = PodStore(disk=tmp_path / "absent", uid=os.getuid(), gid=os.getgid())
 

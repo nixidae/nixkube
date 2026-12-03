@@ -90,11 +90,25 @@ async def prepare_pod_store(store: PodStore, closure: list[Path]) -> bool:
     second asks, so a second write would pull it from under that container."""
     if not await anyio.Path(store.disk).is_dir():
         raise PodStoreRefused(f"the pod's emptyDir {store.disk} is not there: mount it in a container")
+    # The plugin writes here as root, and the emptyDir is the pod's: a container that ran before this one could
+    # have planted a link out of it. So a store is made only in an empty emptyDir, and a made one is only
+    # checked. A container that runs beside this one, unprepared, can still race the writes below:
+    # nixidae/nixidae#1835.
     if await anyio.Path(store.disk / READY).exists():
+        await anyio.to_thread.run_sync(_refuse_links, store.disk)
         return False
+    if await anyio.to_thread.run_sync(lambda: any(store.disk.iterdir())):
+        raise PodStoreRefused(f"the pod wrote its emptyDir {store.disk} before the plugin made its store there")
+    await anyio.Path(store.disk / "var/nix").mkdir(parents=True)
     await init_database(store.disk / "var/nix", set(closure))
     await anyio.to_thread.run_sync(_own_and_place, store, closure)
     return True
+
+
+def _refuse_links(disk: Path) -> None:
+    for name in ("store", "var"):
+        if (disk / name).is_symlink():
+            raise PodStoreRefused(f"the pod's {disk / name} is a link: the store's parts must be its own")
 
 
 def _own_and_place(store: PodStore, closure: list[Path]) -> None:
@@ -110,8 +124,8 @@ def own_store_disk(nix: Path, uid: int, gid: int) -> None:
 
     Not the store's entries: those become read-only binds of the node's store."""
     (nix / "store").mkdir(exist_ok=True)
-    os.chown(nix / "store", uid, gid)
-    os.chown(nix / "var", uid, gid)
+    os.chown(nix / "store", uid, gid, follow_symlinks=False)
+    os.chown(nix / "var", uid, gid, follow_symlinks=False)
     for directory, subdirs, files in os.walk(nix / "var"):
         for name in subdirs + files:
             os.lchown(Path(directory) / name, uid, gid)
