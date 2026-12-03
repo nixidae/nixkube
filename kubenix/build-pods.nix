@@ -356,6 +356,114 @@ let
       ];
     };
   };
+
+  # The runner on nixkube's NRI store route (pynixd/docs/design/build-pod-isolation.md). Each container has a
+  # store of its own: the controller's of what it runs and the build's inputs, the runner's of the inputs and the
+  # shell alone, as Nix's sandbox. The controller sees the runner's store at `runnerRoot/nix` and moves the
+  # outputs out of it. The runner runs the builder through `/bin/launcher`, whose log and exit status the
+  # controller reads in `runnerLaunch`: no API access, and no token in the pod.
+  runnerRoot = "/build/runner-root";
+  runnerLaunch = "/build/${runnerTop}/launch";
+  nriRunnerTemplate =
+    pkgs:
+    let
+      spec = podSpec pkgs false;
+      storeDisk = name: mountPath: {
+        inherit name mountPath;
+        readOnly = true;
+      };
+    in
+    {
+      pod.metadata.labels."nixkube.nixidae.org/build-runner" = "true";
+      pod.metadata.annotations = {
+        "nixkube.nixidae.org/build-sandbox" = "runner";
+        "nixkube.nixidae.org/build-shell" = "${pkgs.busybox-sandbox-shell}/bin/busybox";
+        "nixkube.nixidae.org/build-launcher" = lib.getExe pkgs.pynixd-launcher;
+        # The pod's store is the controller's; the runner names its own.
+        "nixkube.nixidae.org/store-volume" = "store";
+        "nixkube.nixidae.org/store-volume.runner" = "runner-store";
+        "nixkube.nixidae.org/sees.pynixd" = "runner:${runnerRoot}/nix";
+      };
+      pod.spec = lib.recursiveUpdate spec {
+        nodeSelector = {
+          "nixkube/build-runner" = "true";
+          "nixkube/nri-store" = "true";
+        };
+        securityContext = {
+          runAsGroup = nixbldGid;
+          fsGroup = nixbldGid;
+        };
+        automountServiceAccountToken = false;
+        enableServiceLinks = false;
+        volumes = lib.filter (v: v.name != "nix") spec.volumes ++ [
+          {
+            name = "runner-store";
+            emptyDir = { };
+          }
+        ];
+        containers = [
+          (
+            controller pkgs {
+              config = podConfig "nixkube-build-pod-nri-runner-pynixd.json" {
+                runner_sandbox = {
+                  root = runnerRoot;
+                  launch = runnerLaunch;
+                };
+                probe = false;
+              };
+              # nixkube binds the shell; the runner container binds nothing else.
+              nixConfig = "sandbox-paths =\n";
+            }
+            // {
+              lifecycle.postStart.exec.command = [
+                "${pkgs.pynixd-cli.venv}/lib/venv/bin/python"
+                "-I"
+                "-m"
+                "pynixd.provisioning.runner_ready"
+                runnerReady
+              ];
+              # The kubelet makes an emptyDir only for a container that mounts it (measured). The controller
+              # mounts both store disks, so the builder sees neither.
+              volumeMounts = [
+                {
+                  name = "build";
+                  mountPath = "/build";
+                }
+                (storeDisk "store" "/store-disk")
+                (storeDisk "runner-store" "/runner-store-disk")
+              ];
+            }
+          )
+          (
+            container
+            // {
+              name = "runner";
+              securityContext = unprivileged;
+              resources = pods.runnerResources;
+              volumeMounts = [
+                {
+                  name = "build";
+                  mountPath = "/build";
+                  subPath = "${runnerTop}/build";
+                }
+                # `LAUNCH_DIR` (`pynixd_store/builder/runner.py`), which central's command for the runner names.
+                {
+                  name = "build";
+                  mountPath = "/.launch";
+                  subPath = "${runnerTop}/launch";
+                }
+              ]
+              ++ map (file: {
+                name = "build";
+                mountPath = "/etc/${file}";
+                subPath = "${runnerTop}/etc/${file}";
+                readOnly = true;
+              }) etcFiles;
+            }
+          )
+        ];
+      };
+    };
   # `etc_files` (`pynixd_store/builder/runner.py`), which the controller writes before the runner starts.
   etcFiles = [
     "passwd"
@@ -398,6 +506,8 @@ let
     templates =
       lib.optional pods.nriStore "buildpods-${system}-nri-store"
       ++ [ "buildpods-${system}" ]
+      # The NRI store's runner first: a node with both labels takes it, so the CSI runner serves the rest.
+      ++ lib.optional (pods.runner && pods.nriStore) "buildpods-${system}-nri-runner"
       ++ lib.optional pods.runner "buildpods-${system}-nri";
     central_host = "pynixd.${cfg.namespace}.svc.cluster.local";
     central_port =
@@ -589,6 +699,9 @@ in
             }
             // lib.optionalAttrs pods.runner {
               "buildpods-${system}-nri" = runnerTemplate pkgs;
+            }
+            // lib.optionalAttrs (pods.runner && pods.nriStore) {
+              "buildpods-${system}-nri-runner" = nriRunnerTemplate pkgs;
             }
           ) csiPkgs;
         };

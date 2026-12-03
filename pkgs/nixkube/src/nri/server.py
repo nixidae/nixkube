@@ -428,7 +428,9 @@ class NriPlugin(NriPluginBase):
             if pod_store is None:
                 raise GRPCError(Status.FAILED_PRECONDITION, "the build sandbox's pod store is not there")
             pod_store = dataclasses.replace(pod_store, binds=sandbox_binds)
-        wanted = extract_container_store_paths(req, system)
+        # A builder's spec names its outputs, which no store holds before the build: its store is its closure
+        # annotation alone, as Nix's sandbox holds the inputs alone.
+        wanted = set() if sandbox_binds else extract_container_store_paths(req, system)
         if pod_store is not None:
             if is_vm_runtime(req.pod.runtime_handler, NRI_VM_RUNTIME_HANDLERS) or not bind_farm():
                 raise GRPCError(
