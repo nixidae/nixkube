@@ -1398,6 +1398,9 @@ let
         # A burst of unpublishes over many farm volumes leaves the event loop
         # free. nixidae/nixidae#1829.
         csi-burst = fromNixosTest (import ./tests/nixos/csi-burst.nix { inherit pkgs lib; });
+        # Farm bind churn in the root mount namespace against a private one: what
+        # it costs systemd. nixidae/nixidae#1832.
+        mount-churn = fromNixosTest (import ./tests/nixos/mount-churn.nix { inherit pkgs lib; });
 
         # A writable farm on the pod's emptyDir: no bind at the emptyDir's own
         # path, outputs on the pod's disk. nixidae/nixidae#1560.
