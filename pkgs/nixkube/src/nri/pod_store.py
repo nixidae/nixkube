@@ -44,6 +44,14 @@ if TYPE_CHECKING:
 
 STORE_VOLUME_ANNOTATION: Final = "nixkube.nixidae.org/store-volume"
 """The name of the pod's emptyDir that holds its `/nix`."""
+CONTAINER_VOLUME_PREFIX: Final = "nixkube.nixidae.org/store-volume."
+"""`<prefix><container>`: that container's own emptyDir, in place of `STORE_VOLUME_ANNOTATION`."""
+CONTAINER_CLOSURE_PREFIX: Final = "nixkube.nixidae.org/store."
+"""`<prefix><container>`: that container's closure, in place of `nixkube/pod`. Not a `nixkube/` key: those are
+parsed as the container's paths and store mounts (`annotations.py`)."""
+SEES_PREFIX: Final = "nixkube.nixidae.org/sees."
+"""`<prefix><container>: <other>:<destination>`: the container also gets *other*'s store, read-write, at
+*destination*. A build pod's controller sees its build container's `/nix` this way."""
 NRI_STORE_LABEL: Final = "nixkube/nri-store"
 """`"true"` on a node whose plugin serves `STORE_VOLUME_ANNOTATION`; such a pod's template selects it."""
 READY: Final = Path("var/nixkube/ready")
@@ -63,6 +71,8 @@ class PodStore:
     uid: int
     gid: int
     """The store's owner: the container's user."""
+    sees: SeenStore | None = None
+    """Another container's store, attached here too."""
 
 
 def pod_store_request(
@@ -72,11 +82,17 @@ def pod_store_request(
 
     The emptyDir is found by kubelet's layout under the pod's own uid, not by a mount the pod's spec names: the
     annotation is the pod author's input, and the plugin writes there as root."""
-    name = annotations.get(STORE_VOLUME_ANNOTATION)
-    if name is None:
+    key = CONTAINER_VOLUME_PREFIX + container.name
+    if key not in annotations:
+        key = STORE_VOLUME_ANNOTATION
+    if key not in annotations:
         return None
+    return _store_on(key, annotations[key], pod_uid, container, pods)
+
+
+def _store_on(key: str, name: str, pod_uid: str, container: nri_pb2.Container, pods: Path) -> PodStore:
     if not KUBERNETES_NAME.fullmatch(name):
-        raise PodStoreRefused(f"{STORE_VOLUME_ANNOTATION} {name!r} is no volume name")
+        raise PodStoreRefused(f"{key} {name!r} is no volume name")
     if not KUBERNETES_NAME.fullmatch(pod_uid):
         raise PodStoreRefused(f"the pod's uid {pod_uid!r} is no Kubernetes uid")
     # proto3 reads an unset uid as 0, and the store would be root's.
@@ -84,6 +100,40 @@ def pod_store_request(
         raise PodStoreRefused("the runtime gives no user for the container, so the store has no owner")
     disk = pods / pod_uid / "volumes" / "kubernetes.io~empty-dir" / name
     return PodStore(disk=disk, uid=container.user.uid, gid=container.user.gid)
+
+
+@dataclass(frozen=True, slots=True)
+class SeenStore:
+    """Another container's store, attached in this one too (`SEES_PREFIX`)."""
+
+    store: PodStore
+    """On the other container's emptyDir, owned by this container's user: both must run as one user."""
+    container: str
+    """Whose store it is: its closure is that container's (`CONTAINER_CLOSURE_PREFIX`)."""
+    destination: Path
+    roots: frozenset[Path] = frozenset()
+    """The roots of the other container's closure; the caller fills them (`extract_store_closure_paths`)."""
+
+
+def seen_store(
+    annotations: Mapping[str, str], pod_uid: str, container: nri_pb2.Container, pods: Path
+) -> SeenStore | None:
+    """The other container's store *container* also gets, or `None`."""
+    key = SEES_PREFIX + container.name
+    value = annotations.get(key)
+    if value is None:
+        return None
+    other, _, destination = value.partition(":")
+    if not KUBERNETES_NAME.fullmatch(other) or other == container.name:
+        raise PodStoreRefused(f"{key} names no other container: {value!r}")
+    path = Path(destination)
+    if not path.is_absolute() or ".." in path.parts or path == Path("/") or Path("/nix") in (path, *path.parents):
+        raise PodStoreRefused(f"{key} needs an absolute destination outside /nix: {value!r}")
+    volume_key = CONTAINER_VOLUME_PREFIX + other
+    if volume_key not in annotations:
+        raise PodStoreRefused(f"{key} names {other!r}, which has no store of its own ({volume_key})")
+    store = _store_on(volume_key, annotations[volume_key], pod_uid, container, pods)
+    return SeenStore(store=store, container=other, destination=path)
 
 
 def outside(closure: Collection[Path], wanted: Collection[Path]) -> list[Path]:
@@ -106,6 +156,15 @@ async def prepare_pod_store(store: PodStore, closure: list[Path]) -> bool:
         raise PodStoreRefused(f"the pod's emptyDir {store.disk} is not there: mount it in a container")
     # A link counts: a pod that fakes the marker loses its own database, and nothing is written.
     if await anyio.to_thread.run_sync(os.path.lexists, store.disk / READY):
+        # A second container of another user could not write its outputs, and a seen store is its owner's.
+        try:
+            owner = (await anyio.Path(store.disk / "store").lstat()).st_uid
+        except FileNotFoundError:
+            return False
+        if owner != store.uid:
+            raise PodStoreRefused(
+                f"the store on {store.disk.name} is uid {owner}'s, and this container runs as {store.uid}"
+            )
         return False
     entries = await anyio.to_thread.run_sync(placements, closure)
     await anyio.Path(STAGING).mkdir(parents=True, exist_ok=True)

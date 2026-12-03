@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+import dataclasses
 import json
 import platform
 import shutil
@@ -58,7 +59,7 @@ from ..volume import prepare_volume
 from . import workers
 from .annotations import (
     extract_container_store_paths,
-    extract_pod_store_paths,
+    extract_store_closure_paths,
     parse_nix_exclude,
     parse_nix_rw,
     parse_store_mounts,
@@ -67,12 +68,14 @@ from .builds import BuildRegistry
 from .cleanup import garbage_collect_stale_volumes, schedule_garbage_collection
 from .mount import OciConfig, kernel_supports_ro, kernel_supports_rw, mount_in_container, rootfs_of
 from .pod_store import (
+    CONTAINER_CLOSURE_PREFIX,
     NRI_STORE_LABEL,
     PodStore,
     PodStoreRefused,
     outside,
     pod_store_request,
     prepare_pod_store,
+    seen_store,
 )
 from .sandbox import (
     RUNNER_LABEL,
@@ -379,11 +382,17 @@ class NriPlugin(NriPluginBase):
             await stream.send_message(resp)
             return
 
-        # A pod store: one closure for every container of the pod, on its emptyDir (`pod_store.py`).
+        # A pod store: the pod's closure, or the container's own, on an emptyDir (`pod_store.py`).
         try:
             pod_store = pod_store_request(req.pod.annotations, req.pod.uid, req.container, KUBELET_PODS_PATH)
+            seen = seen_store(req.pod.annotations, req.pod.uid, req.container, KUBELET_PODS_PATH)
         except PodStoreRefused as error:
             raise GRPCError(Status.FAILED_PRECONDITION, str(error)) from error
+        if seen is not None:
+            if pod_store is None:
+                raise GRPCError(Status.FAILED_PRECONDITION, "a container that sees another's store needs its own")
+            roots = extract_store_closure_paths(req.pod.annotations, seen.container, system, CONTAINER_CLOSURE_PREFIX)
+            pod_store = dataclasses.replace(pod_store, sees=dataclasses.replace(seen, roots=frozenset(roots)))
         wanted = extract_container_store_paths(req, system)
         if pod_store is not None:
             if is_vm_runtime(req.pod.runtime_handler, NRI_VM_RUNTIME_HANDLERS) or not bind_farm():
@@ -392,7 +401,9 @@ class NriPlugin(NriPluginBase):
                     "a pod store is a bind farm in the container's mount namespace, which this node or runtime"
                     " cannot make",
                 )
-            store_paths = extract_pod_store_paths(req.pod.annotations, system)
+            store_paths = extract_store_closure_paths(
+                req.pod.annotations, req.container.name, system, CONTAINER_CLOSURE_PREFIX
+            )
         else:
             store_paths = wanted
         if store_paths:
@@ -845,13 +856,30 @@ class NriPlugin(NriPluginBase):
     ) -> None:
         """The container's `/nix` on its pod's emptyDir: the pod's closure, bound in the mount worker
         (`pod_store.py`). The gc roots are the container's, which the volume sweep takes with it."""
-        await fetch_packages(store_paths | wanted, NRI_CONTAINERS / container_id)
+        seen = store.sees
+        await fetch_packages(store_paths | wanted | (seen.roots if seen else set()), NRI_CONTAINERS / container_id)
         closure = sorted(await get_closure_paths(node_store(), store_paths))
         if missing := outside(closure, wanted):
             raise PodStoreRefused(
-                f"the container names {len(missing)} store paths outside its pod's closure, which is all its"
+                f"the container names {len(missing)} store paths outside its store's closure, which is all its"
                 f" store holds: {', '.join(str(path) for path in missing[:3])}"
             )
+        await self._prepare_pod_store(log, store, closure)
+        also: list[tuple[Path, list[Path], Path]] = []
+        if seen is not None:
+            seen_closure = sorted(await get_closure_paths(node_store(), set(seen.roots)))
+            await self._prepare_pod_store(log, seen.store, seen_closure)
+            also.append((seen.store.disk, seen_closure, seen.destination))
+
+        pid, rootfs, mounts = await self._container_target(log, container_id, store_mounts)
+        if await anyio.to_thread.run_sync(mountattr.user_namespace_of, HOST_PROC_PATH, pid) is not None:
+            raise PodStoreRefused(
+                "a pod store needs hostUsers: true: one store, shared, cannot be idmapped per container"
+            )
+        log.info("namespace_mounting", pid=pid, mounts=len(mounts), farm=len(closure), pod_store=True, sees=len(also))
+        await mount_in_container(pid, rootfs, store.disk, mounts, True, closure, None, also)
+
+    async def _prepare_pod_store(self, log: Any, store: PodStore, closure: list[Path]) -> None:
         lock = self.pod_store_locks.setdefault(store.disk, anyio.Lock())
         async with lock:
             prepared = await prepare_pod_store(store, closure)
@@ -859,14 +887,6 @@ class NriPlugin(NriPluginBase):
         if not lock.locked() and lock.statistics().tasks_waiting == 0:
             self.pod_store_locks.pop(store.disk, None)
         log.info("pod_store_ready", prepared=prepared, paths=len(closure), disk=str(store.disk))
-
-        pid, rootfs, mounts = await self._container_target(log, container_id, store_mounts)
-        if await anyio.to_thread.run_sync(mountattr.user_namespace_of, HOST_PROC_PATH, pid) is not None:
-            raise PodStoreRefused(
-                "a pod store needs hostUsers: true: one store, shared, cannot be idmapped per container"
-            )
-        log.info("namespace_mounting", pid=pid, mounts=len(mounts), farm=len(closure), pod_store=True)
-        await mount_in_container(pid, rootfs, store.disk, mounts, True, closure, None)
 
     async def _build_for_vm(
         self,

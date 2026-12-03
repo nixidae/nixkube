@@ -88,6 +88,7 @@ is passed explicitly via picklable arguments.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import errno
 import multiprocessing
@@ -129,6 +130,7 @@ AT_RECURSIVE = 0x8000  # recurse into sub-mounts within the subtree
 
 # move_mount(2) flags (Linux 5.2, include/uapi/linux/mount.h)
 MOVE_MOUNT_F_EMPTY_PATH = 0x4  # from_dirfd is the mount fd; from_pathname ignored
+MOVE_MOUNT_T_EMPTY_PATH = 0x40  # to_dirfd is the destination; to_pathname ignored
 
 # fsopen(2) flags (Linux 5.2, include/uapi/linux/mount.h)
 FSOPEN_CLOEXEC = 0x1
@@ -239,6 +241,44 @@ def _move_mount(libc: ctypes.CDLL, from_fd: int, to_path: Path) -> None:
         raise OSError(errno, f"move_mount(fd={from_fd} → {to_path!r}): {os.strerror(errno)}")
 
 
+def open_beneath(root: Path, destination: Path) -> int:
+    """An `O_PATH` fd of the directory *destination* under *root*, made where missing.
+
+    The destination may lie on a volume the pod writes, and this runs as root: each component is opened
+    with `O_NOFOLLOW`, so a link the pod placed there refuses the attach instead of redirecting it."""
+    directory = os.open(root, os.O_PATH | os.O_DIRECTORY)
+    try:
+        for part in destination.relative_to("/").parts:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(part, 0o755, dir_fd=directory)
+            child = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            os.close(directory)
+            directory = child
+    except BaseException:
+        os.close(directory)
+        raise
+    return directory
+
+
+def _attach_beneath(libc: ctypes.CDLL, from_fd: int, destination: Path) -> None:
+    """Attach *from_fd* at *destination*, under the current root (`open_beneath`)."""
+    directory = open_beneath(Path("/"), destination)
+    try:
+        ret = libc.syscall(
+            ctypes.c_long(_NR_MOVE_MOUNT),
+            ctypes.c_int(from_fd),
+            ctypes.c_char_p(b""),
+            ctypes.c_int(directory),
+            ctypes.c_char_p(b""),
+            ctypes.c_uint(MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_T_EMPTY_PATH),
+        )
+        if ret < 0:
+            errno = ctypes.get_errno()
+            raise OSError(errno, f"move_mount(fd={from_fd} → {destination}): {os.strerror(errno)}")
+    finally:
+        os.close(directory)
+
+
 def _make_overlay_fd(libc: ctypes.CDLL, lowerdir: Path, upperdir: Path, workdir: Path) -> int:
     """Build a detached RW overlayfs mount fd via fsopen/fsconfig/fsmount.
 
@@ -335,6 +375,7 @@ def _mount_worker(
     host_proc_path: str,
     farm_paths: list[Path] | None = None,
     image: Path | None = None,
+    also: list[tuple[Path, list[Path], Path]] | None = None,
 ) -> None:
     """Worker that runs in a spawned process to mount /nix and store paths.
 
@@ -365,6 +406,12 @@ def _mount_worker(
                 (nix_tree_path / "store").mkdir(parents=True, exist_ok=True)
                 own_tree(nix_tree_path, userns)
             build_farm(nix_tree_path / "store", farm_paths)
+        also_fds = []
+        if also and not farm_paths:
+            detach_namespace()
+        for tree, closure, destination in also or ():
+            build_farm(tree / "store", closure)
+            also_fds.append((_open_tree(libc, tree), destination))
 
         # Step 1: Build the /nix mount fd while source paths are still visible.
         # Both open_tree and fsmount return fds that survive setns.
@@ -429,6 +476,9 @@ def _mount_worker(
         nix_dest.mkdir(exist_ok=True)
         _move_mount(libc, nix_fd, nix_dest)
         os.close(nix_fd)
+        for tree_fd, destination in also_fds:
+            _attach_beneath(libc, tree_fd, destination)
+            os.close(tree_fd)
 
         if not nix_rw:
             # Bind clone is RW by default; flip it to RO.
@@ -492,6 +542,7 @@ async def mount_in_container(
     nix_rw: bool = False,
     farm_paths: list[Path] | None = None,
     image: Path | None = None,
+    also: list[tuple[Path, list[Path], Path]] | None = None,
 ) -> None:
     """Mount /nix and FHS store paths inside a container's mount namespace.
 
@@ -502,6 +553,8 @@ async def mount_in_container(
                    worker's own namespace. Absent means the tree is already
                    filled -- the hardlink path.
     image:         a composefs image to present instead of `nix_tree_path`.
+    also:          further (tree, closure, destination) farms, read-write: another
+                   container's pod store (`pod_store.SEES_PREFIX`).
     Raises the worker's original exception (with traceback) on failure.
     """
     ctx = workers.CONTEXT
@@ -519,6 +572,7 @@ async def mount_in_container(
             HOST_PROC_PATH,
             farm_paths,
             image,
+            also,
         ),
         daemon=True,
     )

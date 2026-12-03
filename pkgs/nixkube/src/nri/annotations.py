@@ -48,6 +48,14 @@ def extract_pod_store_paths(annotations: Annotations, system: str) -> set[Path]:
     return extract_store_paths(list(_iter_annotations(annotations, "pod", system)))
 
 
+def extract_store_closure_paths(annotations: Annotations, container: str, system: str, prefix: str) -> set[Path]:
+    """The roots of *container*'s pod store: its own `<prefix><container>` annotation, else the pod's."""
+    own = annotations.get(prefix + container)
+    if own is not None:
+        return extract_store_paths([own])
+    return extract_pod_store_paths(annotations, system)
+
+
 def _parse_store_mounts_for_name(pod_annotations: Annotations, target_name: str, system: str) -> dict[Path, Path]:
     """
     Parse store mount annotations matching a specific name (container name or "pod" for wildcard).

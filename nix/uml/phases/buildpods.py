@@ -499,6 +499,111 @@ async def _check_central_farm_build(api: kr8s.asyncio.Api, settings: Settings, n
         raise MachineError(f"[cp] PID 1 gained only {gained} pod mounts for a CSI farm of {closure} paths")
 
 
+SEEN_OUTPUT = "nixkube-seen-output"
+
+
+async def _check_seen_store(api: kr8s.asyncio.Api, cp: Machine, settings: Settings) -> None:
+    """A build container's `/nix` holds its own closure and nothing of its controller's, and the controller sees
+    that store at `/build/nix`: inputs readable, the build's output there (pynixd/docs/design/build-pod-isolation.md).
+
+    The controller's closure adds hello to the build's busybox, so a shared store would show hello in the build."""
+    job = json.loads(await anyio.Path(settings["probeRo"]).read_text())
+    (template,) = (c for c in job["spec"]["template"]["spec"]["containers"] if c["name"] == "csi")
+    busybox, hello = settings["busybox"], settings["workloadStorePath"]
+    bin_ = f"{busybox}/bin"
+
+    def container(name: str, script: str, mounts: list[dict[str, str | bool]]) -> dict[str, Any]:  # Any: a container
+        return {
+            "name": name,
+            "image": template["image"],
+            "command": [f"{bin_}/sh", "-c", script],
+            "securityContext": {"runAsUser": 1000, "runAsGroup": 1000},
+            "volumeMounts": mounts,
+        }
+
+    build = (
+        f"echo build-store=$({bin_}/ls /nix/store | {bin_}/tr '\\n' ' ');"
+        f" echo out > /nix/store/{SEEN_OUTPUT}; exec {bin_}/sleep 600"
+    )
+    ctl = (
+        f"for i in $({bin_}/seq 120); do [ -e /build/nix/store/{SEEN_OUTPUT} ] && break; {bin_}/sleep 0.5; done;"
+        f" echo ctl-sees=$({bin_}/ls /build/nix/store | {bin_}/tr '\\n' ' ');"
+        f" /build/nix/store/{busybox.removeprefix('/nix/store/')}/bin/busybox true && echo inputs-readable;"
+        f" [ -x {hello}/bin/hello ] && echo own-store-kept;"
+        f" echo done; exec {bin_}/sleep 600"
+    )
+    pod = Pod(
+        {
+            "metadata": {
+                "generateName": "buildpods-seen-",
+                "namespace": NAMESPACE,
+                "annotations": {
+                    "nixkube.nixidae.org/store-volume.ctl": "ctlstore",
+                    "nixkube.nixidae.org/store.ctl": f"{busybox} {hello}",
+                    "nixkube.nixidae.org/store-volume.build": "buildstore",
+                    "nixkube.nixidae.org/store.build": busybox,
+                    "nixkube.nixidae.org/sees.ctl": "build:/build/nix",
+                },
+            },
+            "spec": {
+                "restartPolicy": "Never",
+                "nodeSelector": {"kubernetes.io/hostname": cp.name},
+                # kubelet makes an emptyDir only for a volume some container mounts.
+                "containers": [
+                    container(
+                        "ctl",
+                        ctl,
+                        [
+                            {"name": "work", "mountPath": "/build"},
+                            {"name": "ctlstore", "mountPath": "/store-disk", "readOnly": True},
+                        ],
+                    ),
+                    container("build", build, [{"name": "buildstore", "mountPath": "/store-disk", "readOnly": True}]),
+                ],
+                "volumes": [{"name": n, "emptyDir": {}} for n in ("ctlstore", "buildstore", "work")],
+            },
+        },
+        api=api,
+    )
+    await pod.create()
+
+    async def said() -> tuple[bool, str]:
+        await pod.refresh()
+        status = raw(pod).get("status", {})
+        states = [s.get("state", {}) for s in status.get("containerStatuses", [])]
+        reasons = {s.get("waiting", {}).get("reason") for s in states}
+        if reasons & NOT_STARTED or any("terminated" in s for s in states):
+            return True, f"never ran: {json.dumps(status)}"
+        if status.get("phase") != "Running":
+            return False, json.dumps(status)
+        text = await pod_logs(pod, "ctl")
+        return "done" in text, text
+
+    ctl_said = await until(f"pod {pod.name} reports its stores", said, POD_TIMEOUT, cp)
+    build_said = await pod_logs(pod, "build") if not ctl_said.startswith("never ran") else ""
+    await pod.delete()
+    closure = (await cp.succeed(f"nix-store --query --requisites {busybox}")).stdout.split()
+    names = {path.removeprefix("/nix/store/") for path in closure}
+
+    def listed(text: str, key: str) -> set[str]:
+        line = next((line for line in text.splitlines() if line.startswith(f"{key}=")), "")
+        return set(line.removeprefix(f"{key}=").split())
+
+    in_build, seen = listed(build_said, "build-store"), listed(ctl_said, "ctl-sees")
+    if in_build != names or seen != names | {SEEN_OUTPUT} or "inputs-readable" not in ctl_said:
+        raise MachineError(
+            "[cp] the build container's store is not its own closure, or the controller does not see it:"
+            f"\nbuild: {build_said}\nctl: {ctl_said}\nclosure: {sorted(names)}"
+        )
+    if "own-store-kept" not in ctl_said:
+        raise MachineError(f"[cp] the controller lost its own store beside the seen one:\n{ctl_said}")
+    print(
+        f"[nixkube] a build container's store holds its {len(names)} closure paths and nothing of its controller's;"
+        " the controller sees it at /build/nix with its output",
+        flush=True,
+    )
+
+
 USERNS = "nixkube/userns"
 BUILD_RUNNER = "nixkube/build-runner"
 RUNNER_TIMEOUT = 3 * 60
@@ -815,6 +920,7 @@ async def test(vms: Machines) -> None:
 
     await _check_farm(api, cp, settings)
     await _check_central_farm_build(api, settings, nodes)
+    await _check_seen_store(api, cp, settings)
     await _check_runner_label(api)
     await _check_runner_build(api, settings)
     await _check_runner_gate(api, cp, settings)
