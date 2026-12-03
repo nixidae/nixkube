@@ -30,6 +30,10 @@ LABEL: Final = "nixkube.test/nri-probe"
 READY: Final = "/run/nri-probe.ready"
 BUILDER: Final = "builder"
 CONTAINERS: Final = frozenset({"rewritten", BUILDER})
+HELD: Final = "held"
+#: Past the kubelet's default `--runtime-request-timeout`, 2 minutes: nixkube's `nri-wait` holds a container as
+#: long as the store takes (nixidae/nixidae#1729).
+HOLD_SECONDS: Final = 150
 NAMESPACES: Final = ("network", "ipc", "uts", "cgroup")
 MOUNTS: Final = (
     "/etc/hosts",
@@ -89,9 +93,10 @@ def adjustment(*, hostname: str | None) -> nri_pb2.ContainerAdjustment:
 
 
 class Probe(NriPlugin):
-    def __init__(self, hostname: str) -> None:
+    def __init__(self, busybox: str) -> None:
         super().__init__([nri_pb2.Event.CREATE_CONTAINER])
-        self.hostname = hostname
+        self.hostname = f"{busybox}/bin/hostname"
+        self.sleep = f"{busybox}/bin/sleep"
 
     async def CreateContainer(
         self, stream: Stream[nri_pb2.CreateContainerRequest, nri_pb2.CreateContainerResponse]
@@ -99,6 +104,11 @@ class Probe(NriPlugin):
         req = await stream.recv_message()
         if req is None:
             raise RuntimeError("CreateContainer received no request")
+        if LABEL in req.pod.labels and req.container.name == HELD:
+            hooks = nri_pb2.Hooks()
+            hooks.create_runtime.append(nri_pb2.Hook(path=self.sleep, args=["sleep", str(HOLD_SECONDS)]))
+            await stream.send_message(nri_pb2.CreateContainerResponse(adjust=nri_pb2.ContainerAdjustment(hooks=hooks)))
+            return
         if LABEL not in req.pod.labels or req.container.name not in CONTAINERS:
             await stream.send_message(nri_pb2.CreateContainerResponse())
             return
@@ -125,9 +135,8 @@ class Probe(NriPlugin):
 
 async def main() -> None:
     # The node's busybox: a hook's path resolves in the runtime's mount namespace.
-    hostname = f"{sys.argv[1]}/bin/hostname"
     server = NriServer(
-        Probe(hostname), socket_path=Path("/var/run/nri/nri.sock"), plugin_name="nri-probe", plugin_idx="90"
+        Probe(sys.argv[1]), socket_path=Path("/var/run/nri/nri.sock"), plugin_name="nri-probe", plugin_idx="90"
     )
     try:
         await server.start()

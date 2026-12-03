@@ -18,9 +18,10 @@ the new network namespace. The node's containerd carries NRI's fix for removing 
 """
 
 import json
+from dataclasses import dataclass
 
 import kr8s.asyncio
-from kr8s.asyncio.objects import Pod
+from kr8s.asyncio.objects import Event, Pod
 from nixkube_uml import Settings, cluster, logs as pod_logs, raw
 from vivarium_k8s import until
 from vivarium_runner import Machine, MachineError, Machines
@@ -28,6 +29,9 @@ from vivarium_runner import Machine, MachineError, Machines
 LABEL = "nixkube.test/nri-probe"
 READY = "/run/nri-probe.ready"
 POD_TIMEOUT = 3 * 60
+HELD = "held"
+#: As `../nri-probe.py`: past the kubelet's default `--runtime-request-timeout`, 2 minutes.
+HOLD_SECONDS = 150
 DONE = "nri-probe-done"
 SCRATCH = "ghcr.io/nixidae/nixkube/scratch:1.0.2"
 BUILD_UID = 30001
@@ -206,6 +210,51 @@ async def _ending_pod(api: kr8s.asyncio.Api, cp: Machine, settings: Settings) ->
     }
 
 
+@dataclass(frozen=True, slots=True)
+class Held:
+    phase: str | None
+    restarts: list[int]
+    said: str
+    events: list[str]
+
+
+async def _held_pod(api: kr8s.asyncio.Api, cp: Machine, settings: Settings) -> Held:
+    """A container whose createRuntime hook holds its start for `HOLD_SECONDS`, past the kubelet's 2-minute CRI
+    deadline, as nixkube's `nri-wait` holds one while its store is fetched (nixidae/nixidae#1729)."""
+    b = f"{settings['busybox']}/bin"
+    pod = Pod(
+        {
+            "metadata": {"generateName": "nri-probe-held-", "namespace": "default", "labels": {LABEL: "1"}},
+            "spec": {
+                "nodeSelector": {"kubernetes.io/hostname": cp.name},
+                "restartPolicy": "Never",
+                "terminationGracePeriodSeconds": 0,
+                "containers": [
+                    {"name": HELD, "image": settings["workloadImage"], "command": [f"{b}/sh", "-c", "echo started"]}
+                ],
+            },
+        },
+        api=api,
+    )
+    await pod.create()
+
+    async def ended() -> tuple[bool, str]:
+        await pod.refresh()
+        status = raw(pod).get("status", {})
+        return status.get("phase") in {"Succeeded", "Failed"}, json.dumps(status)
+
+    status = json.loads(await until(f"pod {pod.name} ends", ended, HOLD_SECONDS + POD_TIMEOUT, cp))
+    events = [
+        f"{raw(e).get('reason')}: {raw(e).get('message')}"
+        async for e in api.get("events", namespace="default", field_selector=f"involvedObject.name={pod.name}")
+        if isinstance(e, Event)
+    ]
+    said = await pod_logs(pod, HELD)
+    await pod.delete()
+    restarts = [s.get("restartCount", 0) for s in status.get("containerStatuses", [])]
+    return Held(phase=status.get("phase"), restarts=restarts, said=said, events=events)
+
+
 async def _env_name(api: kr8s.asyncio.Api, cp: Machine, settings: Settings) -> str:
     """Whether the API takes a variable whose name holds `-` and `.`, as a derivation's may."""
     b = f"{settings['busybox']}/bin"
@@ -337,6 +386,7 @@ async def test(vms: Machines) -> None:
         ending = await _ending_pod(api, cp, settings)
         env_name = await _env_name(api, cp, settings)
         post_start = await _post_start_pod(api, cp, settings)
+        held = await _held_pod(api, cp, settings)
     finally:
         offered = (await cp.execute("journalctl -u nri-probe -o cat --no-pager")).stdout
         await cp.execute("systemctl stop nri-probe")
@@ -358,7 +408,10 @@ async def test(vms: Machines) -> None:
     print(f"[nixkube] not asserted: a variable named a-b.c: {env_name}", flush=True)
     for name, report in post_start.items():
         print(f"[nixkube] postStart {name}: {json.dumps(report)}", flush=True)
+    print(f"[nixkube] held {HOLD_SECONDS} s by a createRuntime hook: {held}", flush=True)
     wrong = _check(found) + _check_builder(built)
+    if held.phase != "Succeeded" or held.said.strip() != "started" or held.restarts != [0]:
+        wrong.append(f"a container held {HOLD_SECONDS} s by its createRuntime hook did not start once: {held}")
     if post_start["builder"]["ready"] != "filled":
         wrong.append(f"the postStart hook did not hold the builder: {post_start['builder']['ready']!r}")
     if wrong:
