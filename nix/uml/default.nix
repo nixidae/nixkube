@@ -171,7 +171,9 @@ let
         on the node: the manifest and both probes. What the node runs it
         fetches from the cache guest.
       */
-      memory = "4096M";
+      # `NIXKUBE_BUILDPOD_STRESS=1`: room for dozens of build pods at once (`build-pod-store.nix`). With it, run
+      # the driver with `--cpus cp=12 --break end`, then `vivarium ctl inject stress_buildpods.py`.
+      memory = if builtins.getEnv "NIXKUBE_BUILDPOD_STRESS" == "1" then "16384M" else "4096M";
       diskSize = 10240;
     };
   };
