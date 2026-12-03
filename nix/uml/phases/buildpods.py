@@ -779,6 +779,9 @@ RUNNER_EXPECTED = {
     "token": "no",
     "nixbld": "1",
     "cores": "1",
+    # Nix gives the builder a pseudo-terminal for stdout and stderr, and `/dev/null` as stdin (measured).
+    "tty": "yes",
+    "stdin": "other",
 }
 
 
@@ -830,6 +833,7 @@ async def _check_runner_build(api: kr8s.asyncio.Api, settings: Settings) -> None
         f" job=$(test -e /run/pynixd-job && echo yes || echo no)"
         f" token=$(test -e /var/run/secrets/kubernetes.io && echo yes || echo no)"
         f" nixbld=$({b}/grep -c nixbld /etc/passwd) cores=$NIX_BUILD_CORES"
+        f" tty=$(test -t 2 && echo yes || echo no) stdin=$(test -t 0 && echo tty || echo other)"
         f" store=$({b}/ls /nix/store | {b}/tr '\\\\n' ,) > $out"
     )
 
