@@ -40,6 +40,12 @@ let
   cfg = config.nixkube;
   pods = cfg.buildPods;
   uid = 1000;
+  reverseContainerPort = 2235;
+  servicePort =
+    name:
+    (lib.findFirst (port: port.name == name) (throw "Service pynixd has no ${name} port")
+      config.kubernetes.resources.${cfg.namespace}.Service.pynixd.spec.ports
+    ).port;
 
   # The settings of the pynixd in each pod. pynixd answers every operation: a Nix daemon would not know the farm.
   # *site* is where the local store's builds run: `sibling_sandbox` or `runner_sandbox`.
@@ -147,7 +153,7 @@ let
     ];
   };
 
-  # The `pynixd` container, which runs `build-one`. *nixConfig* ends the pod's Nix settings.
+  # The `pynixd` container, which runs `build-pod`. *nixConfig* ends the pod's Nix settings.
   controller =
     pkgs:
     {
@@ -160,7 +166,7 @@ let
       name = "pynixd";
       command = [
         "${pkgs.pynixd-cli}/bin/pynixd"
-        "build-one"
+        "build-pod"
         "/run/pynixd-job"
       ];
       inherit (pods) resources;
@@ -185,7 +191,7 @@ let
           value = "${pkgs.nix}/bin:${pkgs.coreutils}/bin";
         }
         # Nix takes HOME only when the user owns it, and the pod's store root `/` is no place for one.
-        # `build-one` makes it.
+        # `build-pod` makes it.
         {
           name = "HOME";
           value = "/build/home";
@@ -286,7 +292,7 @@ let
               config = podConfig "nixkube-build-pod-runner-pynixd.json" {
                 runner_sandbox = { };
                 # A probe build would go to the runner too, whose spec is the job's: each failed the helper's check
-                # (measured, 1.6 s). `build-one` builds the job alone, which central placed.
+                # (measured, 1.6 s). `build-pod` builds the job alone, which central placed.
                 probe = false;
               };
               # The runtime binds the shell; the runner container binds nothing else.
@@ -510,10 +516,8 @@ let
       ++ lib.optional (pods.runner && pods.nriStore) "buildpods-${system}-nri-runner"
       ++ lib.optional pods.runner "buildpods-${system}-nri";
     central_host = "pynixd.${cfg.namespace}.svc.cluster.local";
-    central_port =
-      (lib.findFirst (port: port.name == "ssh") (throw "Service pynixd has no ssh port")
-        config.kubernetes.resources.${cfg.namespace}.Service.pynixd.spec.ports
-      ).port;
+    central_port = servicePort "ssh";
+    reverse_port = servicePort "reverse";
     systems = [ system ];
     system_features = pods.systemFeatures;
     mandatory_features = pods.mandatoryFeatures;
@@ -686,6 +690,14 @@ in
     nixkube.pynixd.controller.settings = lib.mkIf pods.builds (
       lib.mapAttrsRecursive (_: lib.mkOptionDefault) {
         stores = lib.mapAttrs' (system: _: lib.nameValuePair "buildpods-${system}" (store system)) csiPkgs;
+        # Each pod registers here with its join ticket, and central builds on it as on a reverse builder. No
+        # standing builder key: a ticket admits one pod. The SSH host key is central's identity to the pods.
+        reverse_acceptor = {
+          enabled = true;
+          port = reverseContainerPort;
+          host_key_path = "/etc/ssh-key/id_ed25519";
+          authorized_builder_keys = [ ];
+        };
         # The pod's service account: no kubeconfig.
         provisioning.kubernetes = {
           inherit (cfg) namespace;
@@ -737,8 +749,20 @@ in
     # already lets it watch and delete pods, and create the pod's job Secret.
     kubernetes.resources.${cfg.namespace} = lib.mkMerge [
       {
-        # A build pod dials central's SSH port, and after its name, the cluster DNS. Nothing dials a build pod:
-        # central reads its log and its end through the API server. Only a CNI that enforces policies holds it.
+        StatefulSet.pynixd.spec.template.spec.containers = lib.mkIf pods.builds (
+          lib.mkNamedList { pynixd.ports = lib.mkNamedList { reverse.containerPort = reverseContainerPort; }; }
+        );
+        Service.pynixd.spec.ports = lib.mkIf pods.builds (
+          lib.mkNamedList {
+            reverse = {
+              port = reverseContainerPort;
+              targetPort = "reverse";
+            };
+          }
+        );
+        # A build pod dials central's reverse acceptor, and for a recursive-nix build central's SSH port; after
+        # their name, the cluster DNS. Nothing dials a build pod: central builds over the connection the pod
+        # opened. Only a CNI that enforces policies holds it.
         NetworkPolicy.nixkube-build-pods = {
           metadata.labels = cfg.labels;
           spec = {
@@ -761,6 +785,10 @@ in
                   {
                     protocol = "TCP";
                     port = "ssh";
+                  }
+                  {
+                    protocol = "TCP";
+                    port = "reverse";
                   }
                 ];
               }

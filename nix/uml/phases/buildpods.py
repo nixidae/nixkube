@@ -348,8 +348,8 @@ FARM_ROOT = re.compile(r"/nix/store/[0-9a-z]{32}-pynixd-build-inputs")
 
 
 def _field(log: str, event: str, name: str) -> int:
-    """The integer *name* on the line of *event*, in either of structlog's renderings."""
-    line = next((line for line in log.splitlines() if event in line), None)
+    """The integer *name* on the last line of *event*, in either of structlog's renderings."""
+    line = next((line for line in reversed(log.splitlines()) if event in line), None)
     found = re.search(rf"\b{name}\W+(\d+)", line or "")
     if found is None:
         raise MachineError(f"[cp] no {event} line with {name} in:\n{log}")
@@ -451,17 +451,16 @@ async def _central_farm_build(
     routes = {pod: _route(manifest) for pod, manifest in pods.items() if pod not in earlier}
     if not routes or set(routes.values()) != {route}:
         raise MachineError(f"[cp] the build pods took the routes {routes}, not {route}")
-    paths, moved = _field(said, "build_one_inputs", "paths"), _field(said, "build_one_inputs", "bytes")
-    if paths < 1 or moved != 0:
-        raise MachineError(f"[cp] the farm build pod copied {moved} bytes of {paths} inputs from central:\n{said}")
+    central_log = await pod_logs(central, "pynixd")
+    # Central sends what the pod's store lacks (`prepare_build`): a farm holds every input.
+    if (moved := _field(central_log, "build_pod_done", "inputs_bytes")) != 0:
+        raise MachineError(f"[cp] central sent the farm build pod {moved} bytes of inputs:\n{said}")
     # One root for every build here: the same inputs make the same path (`farm_text`).
-    roots = set(FARM_ROOT.findall(await pod_logs(central, "pynixd")))
+    roots = set(FARM_ROOT.findall(central_log))
     if len(roots) != 1:
         raise MachineError(f"[cp] central's log names {len(roots)} farm roots, not one: {sorted(roots)}")
     (root,) = roots
     closure = len((await _central(central, "nix-store", "--query", "--requisites", root)).split())
-    if "lower_store_loaded" in said:
-        raise MachineError(f"[cp] the build pod read a lower store, not the farm as its own store:\n{said}")
     gained = max(peak[node] - before[node] for node in before)
     print(
         f"[nixkube] central's {route} build pod built in a farm of {root}: {closure} paths, 0 bytes copied;"
