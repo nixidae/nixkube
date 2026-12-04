@@ -5,6 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "csi"
 version = "0.1.0"
+license = "Apache-2.0"
 description = "CSI driver spec for Python"
 authors = [
     { name="Carl Andersson", email="github@lillecarl.com" }
