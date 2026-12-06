@@ -84,9 +84,9 @@ in
 rec {
   csi-node-driver-registrar = sidecar {
     pname = "csi-node-driver-registrar";
-    version = "2.16.0";
+    version = "2.18.1";
     repo = "node-driver-registrar";
-    hash = "sha256-zpWu8w7kJVrKPHnGgd0L9XN4btL9I3oTWbK+b3S1bNs=";
+    hash = "sha256-7yx/BTbGBrWXf87P2Oa/2iuEeBdiEKRKHg7HchqWcmo=";
     # Both projects commit their `vendor/` tree, so there is no module fetch
     # here at all -- the source archive is the whole input.
     vendorHash = null;
@@ -96,9 +96,9 @@ rec {
 
   livenessprobe = sidecar {
     pname = "livenessprobe";
-    version = "2.18.0";
+    version = "2.20.1";
     repo = "livenessprobe";
-    hash = "sha256-87nnIQRTeT7goHVK77FR2nnSp7wsggNq3Q7A1zQkr8Y=";
+    hash = "sha256-JOe+gOADTWJY6hFCBDDRslW7O64tu8ubqA0JqXyz+ak=";
     vendorHash = null;
     versionPackage = "main";
     description = "Monitors the health of a CSI driver and reports it to kubelet";

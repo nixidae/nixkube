@@ -517,7 +517,7 @@ in
                       };
                     };
                     csi-node-driver-registrar-nix-csi = lib.mkIf cfg.node.compat {
-                      image = "registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.16.0";
+                      image = "registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.1";
                       args = [
                         "--v=5"
                         "--csi-address=/csi/nix.csi.store/csi.sock"
@@ -539,7 +539,7 @@ in
                       };
                     };
                     livenessprobe-nix-csi = lib.mkIf cfg.node.compat {
-                      image = "registry.k8s.io/sig-storage/livenessprobe:v2.18.0";
+                      image = "registry.k8s.io/sig-storage/livenessprobe:v2.20.1";
                       args = [
                         "--csi-address=/csi/nix.csi.store/csi.sock"
                         "--health-port=9809"
@@ -556,7 +556,7 @@ in
                       };
                     };
                     csi-node-driver-registrar-nixkube = {
-                      image = "registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.16.0";
+                      image = "registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.1";
                       args = [
                         "--v=5"
                         "--csi-address=/csi/nixkube/csi.sock"
@@ -578,7 +578,7 @@ in
                       };
                     };
                     livenessprobe-nixkube = {
-                      image = "registry.k8s.io/sig-storage/livenessprobe:v2.18.0";
+                      image = "registry.k8s.io/sig-storage/livenessprobe:v2.20.1";
                       args = [
                         "--csi-address=/csi/nixkube/csi.sock"
                         "--health-port=9808"
