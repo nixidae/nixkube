@@ -52,7 +52,14 @@ from ..nix import (
     open_node_store,
 )
 from ..nri.annotations import parse_pod_exclude
-from ..nri.storepaths import KEY_ATTRIBUTE, PATHS_ANNOTATION, PathsRefused, entry_store_path, parse_values
+from ..nri.storepaths import (
+    KEY_ATTRIBUTE,
+    PATHS_ANNOTATION,
+    PathsRefused,
+    entry_store_path,
+    parse_values,
+    resource_names,
+)
 from ..presentation import Presentation
 from ..store_server import wait_for_store_server
 from ..storepaths_controller import read_store_paths
@@ -293,13 +300,26 @@ class NodeServicer(csi_grpc.NodeBase):
                 f"the volume names both {self.system} and {KEY_ATTRIBUTE}", logs="", status=Status.INVALID_ARGUMENT
             )
         annotations = pod_doc(pod).get("metadata", {}).get("annotations") or {}
-        name = annotations.get(PATHS_ANNOTATION)
-        if name is None:
+        value = annotations.get(PATHS_ANNOTATION)
+        if value is None:
             raise MountError(
                 f"the volume names {KEY_ATTRIBUTE}, and the pod names no StorePaths in {PATHS_ANNOTATION}",
                 logs="",
                 status=Status.INVALID_ARGUMENT,
             )
+        # A volume belongs to the pod, not to one container: it takes the pod's resource only when there is one.
+        try:
+            names = resource_names(value)
+        except PathsRefused as error:
+            raise MountError(str(error), logs="", status=Status.INVALID_ARGUMENT) from error
+        if len(names) != 1:
+            raise MountError(
+                f"the volume names {KEY_ATTRIBUTE}, and the pod names {len(names)} StorePaths resources in"
+                f" {PATHS_ANNOTATION}: a volume needs one",
+                logs="",
+                status=Status.INVALID_ARGUMENT,
+            )
+        (name,) = names
         try:
             resource = await read_store_paths(namespace, name)
         except NotFoundError as error:

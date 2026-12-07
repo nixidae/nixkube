@@ -23,6 +23,11 @@
   : `{ <system> = { <KEY> = <path in the store>; }; }`. The key `result` is
     linked at /nix/var/result.
 
+  `init`
+  : Optional. `{ <system> = { mustExist; dirs; copies; links; }; }`, the root
+    init NRI applies to each container that takes the resource (RFC-009
+    Proposal 7). dinix's `rootInit` module renders it.
+
   # Output
 
   `{ name, resource, annotations, placeholder }`, where `placeholder KEY` is
@@ -33,10 +38,14 @@
   name,
   namespace,
   systems,
+  init ? { },
 }:
 let
   group = "nixkube.nixidae.org";
-  spec.systems = lib.mapAttrs (_: lib.mapAttrs (_: toString)) systems;
+  spec = {
+    systems = lib.mapAttrs (_: lib.mapAttrs (_: toString)) systems;
+  }
+  // lib.optionalAttrs (init != { }) { inherit init; };
   hash = builtins.substring 0 10 (
     builtins.hashString "sha256" (builtins.unsafeDiscardStringContext (builtins.toJSON spec))
   );

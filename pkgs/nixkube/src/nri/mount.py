@@ -81,6 +81,8 @@ is passed explicitly via picklable arguments.
   5. move_mount     — attach /nix fd. RO then goes read-only:
                       mount_setattr(AT_RECURSIVE) for a farm, so the bound
                       paths under it are covered too; MS_REMOUNT otherwise.
+  5b. root init     — the StorePaths resource's init (`rootinit.py`), after /nix,
+                      so nothing it makes can land under /nix.
   6. MS_BIND        — bind each FHS store path (read-write) inside container;
                       sources resolved after step 5 so /nix/store/... is visible.
                       (Future: open_tree+move_mount before setns removes this dependency)
@@ -120,7 +122,7 @@ from ..mountattr import (
     set_readonly_detached,
     user_namespace_of,
 )
-from . import workers
+from . import rootinit, workers
 from .farm import build_farm, detach_namespace
 
 logger = structlog.get_logger("nixkube.nri.mount")
@@ -415,6 +417,7 @@ def _mount_worker(
     image: Path | None = None,
     also: list[tuple[Path, list[Path], Path]] | None = None,
     files: list[tuple[Path, Path]] | None = None,
+    init: rootinit.Plan | None = None,
 ) -> None:
     """Worker that runs in a spawned process to mount /nix and store paths.
 
@@ -552,6 +555,9 @@ def _mount_worker(
                 libc.umount2(b"/nix", MNT_DETACH)
                 raise
 
+        if init is not None:
+            rootinit.apply(init)
+
         # Step 6: Bind-mount each FHS store path (read-write) into the container.
         # /nix is mounted now, so /nix/store/... source paths are reachable.
         # Resolve symlinks after chroot so they follow the container's view.
@@ -592,6 +598,7 @@ async def mount_in_container(
     image: Path | None = None,
     also: list[tuple[Path, list[Path], Path]] | None = None,
     files: list[tuple[Path, Path]] | None = None,
+    init: rootinit.Plan | None = None,
 ) -> None:
     """Mount /nix and FHS store paths inside a container's mount namespace.
 
@@ -605,6 +612,7 @@ async def mount_in_container(
     also:          further (tree, closure, destination) farms, read-write: another
                    container's pod store (`pod_store.SEES_PREFIX`).
     files:         (file on the node, destination) pairs, bound read-only outside /nix.
+    init:          the root init to apply once /nix is attached.
     Raises the worker's original exception (with traceback) on failure.
     """
     ctx = workers.CONTEXT
@@ -624,6 +632,7 @@ async def mount_in_container(
             image,
             also,
             files,
+            init,
         ),
         daemon=True,
     )

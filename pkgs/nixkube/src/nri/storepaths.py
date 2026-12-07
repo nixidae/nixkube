@@ -2,18 +2,24 @@
 """StorePaths: a resource that names store paths for each system, and placeholders in a pod spec that NRI
 replaces with the node's own (RFC-009 Proposal 6, a prototype).
 
-A pod names its resource with `PATHS_ANNOTATION`. Its command, args and env values carry `nixkube.nixidae.org/KEY`
+A pod names its resource with `PATHS_ANNOTATION`: one name for every container, or a JSON map from container name to
+resource name, which leaves out a container it does not name. Its command, args and env values carry `nixkube.nixidae.org/KEY`
 where a store path goes. The kubelet expands `$(VAR)` before NRI sees the container, so a placeholder in an env
 value reaches the args as text, and is replaced there too. The key `result` is linked at `/nix/var/result`.
+
+`spec.init.<system>` holds the system's root init (`rootinit.py`, RFC-009 Proposal 7). It is a map of its own, not a
+key beside the paths: a CRD schema cannot give one key of a map a type of its own.
 """
 
 import dataclasses
+import json
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
 from ..store import STORE_PATH_RE
+from .rootinit import Init, InitRefused, parse_init
 
 GROUP: Final = "nixkube.nixidae.org"
 VERSION: Final = f"{GROUP}/v1alpha1"
@@ -41,6 +47,7 @@ class Values:
     name: str
     system: str
     paths: Mapping[str, str]
+    init: Init | None = None
 
     @property
     def result(self) -> Path | None:
@@ -68,7 +75,38 @@ def parse_values(resource: Mapping[str, Any], system: str) -> Values:  # Any: th
     for key, value in paths.items():
         if not isinstance(value, str) or not _VALUE_RE.fullmatch(value):
             raise PathsRefused(f"{KIND} {name}: {key!r} for {system} is {value!r}, not a path in the store")
-    return Values(name=name, system=system, paths=dict(paths))
+    init = None
+    if (raw_init := (spec.get("init") or {}).get(system)) is not None:
+        try:
+            init = parse_init(raw_init, f"{KIND} {name} init.{system}")
+        except InitRefused as error:
+            raise PathsRefused(str(error)) from error
+    return Values(name=name, system=system, paths=dict(paths), init=init)
+
+
+def parse_annotation(value: str) -> str | dict[str, str]:
+    """`PATHS_ANNOTATION`: one resource name, or a JSON map from container name to resource name."""
+    if not value.lstrip().startswith("{"):
+        return value
+    try:
+        parsed = json.loads(value)
+    except ValueError as error:
+        raise PathsRefused(f"{PATHS_ANNOTATION} is not JSON: {error}") from error
+    if not isinstance(parsed, dict) or not all(isinstance(v, str) for v in parsed.values()):
+        raise PathsRefused(f"{PATHS_ANNOTATION} is not a map from container name to {KIND} name")
+    return parsed
+
+
+def resource_for(value: str, container: str) -> str | None:
+    """The resource *container* takes, or None when the annotation is a map that leaves it out."""
+    parsed = parse_annotation(value)
+    return parsed if isinstance(parsed, str) else parsed.get(container)
+
+
+def resource_names(value: str) -> tuple[str, ...]:
+    """Every resource the annotation names."""
+    parsed = parse_annotation(value)
+    return (parsed,) if isinstance(parsed, str) else tuple(sorted(set(parsed.values())))
 
 
 def substitute(text: str, values: Values) -> str:
@@ -160,20 +198,26 @@ WATCHED: Final = (
 )
 
 
-def referenced(watched: Watched, obj: Mapping[str, Any]) -> tuple[str, str, Owner] | None:  # Any: JSON from the API
-    """The namespace and name of the StorePaths resource *obj* names, and *obj* as its owner; None when it names
-    none, or when it is a Pod that a controller owns."""
+def referenced(
+    watched: Watched, obj: Mapping[str, Any]
+) -> tuple[str, tuple[str, ...], Owner] | None:  # Any: JSON from the API
+    """The namespace and names of the StorePaths resources *obj* names, and *obj* as their owner; None when it
+    names none, or when it is a Pod that a controller owns."""
     metadata: Mapping[str, Any] = obj.get("metadata") or {}  # Any: JSON
     if watched.kind == "Pod" and any(ref.get("controller") for ref in metadata.get("ownerReferences") or []):
         return None
     node: Any = obj
     for key in watched.annotations:
         node = node.get(key) if isinstance(node, Mapping) else None
-    name = node.get(PATHS_ANNOTATION) if isinstance(node, Mapping) else None
-    if not isinstance(name, str):
+    value = node.get(PATHS_ANNOTATION) if isinstance(node, Mapping) else None
+    if not isinstance(value, str):
+        return None
+    try:
+        names = resource_names(value)
+    except PathsRefused:
         return None
     owner = Owner(watched.api_version, watched.kind, str(metadata.get("name")), str(metadata.get("uid")))
-    return str(metadata.get("namespace")), name, owner
+    return str(metadata.get("namespace")), names, owner
 
 
 def owner_patch(resource: Mapping[str, Any], owner: Owner) -> dict[str, Any] | None:  # Any: JSON

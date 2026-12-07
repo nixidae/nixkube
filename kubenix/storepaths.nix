@@ -5,6 +5,8 @@
   named by key. A pod names its resource with the annotation
   `nixkube.nixidae.org/paths`, and NRI replaces `nixkube.nixidae.org/KEY` in
   its argv and env with the node's own value (`src/nri/storepaths.py`).
+  `spec.init.<system>` is the root init NRI applies to the container's root
+  filesystem (RFC-009 Proposal 7, `src/nri/rootinit.py`).
 
   The controller adds each object whose pod template names a resource to its
   ownerReferences, so the garbage collector deletes the resource with the last
@@ -26,6 +28,72 @@ let
   };
   matchLabels = cfg.matchLabels // {
     "app.kubernetes.io/component" = "storepaths";
+  };
+  storePathPattern = "^/nix/store/[0-9a-z]{32}-[^/]+(/.*)?$";
+  mode = {
+    type = "string";
+    pattern = "^[0-7]{3,4}$";
+  };
+  id = {
+    type = "integer";
+    format = "int64";
+    minimum = 0;
+    maximum = 4294967294;
+  };
+  # One system's root init (RFC-009 Proposal 7, `src/nri/rootinit.py`). Map keys are absolute paths in the container.
+  init = {
+    type = "object";
+    properties = {
+      mustExist = {
+        type = "object";
+        additionalProperties = {
+          type = "object";
+          properties.kind = {
+            type = "string";
+            enum = [
+              "any"
+              "dir"
+              "file"
+            ];
+          };
+        };
+      };
+      dirs = {
+        type = "object";
+        additionalProperties = {
+          type = "object";
+          required = [ "mode" ];
+          properties = {
+            inherit mode;
+            uid = id;
+            gid = id;
+          };
+        };
+      };
+      copies = {
+        type = "object";
+        additionalProperties = {
+          type = "object";
+          required = [ "source" ];
+          properties = {
+            source = {
+              type = "string";
+              pattern = storePathPattern;
+            };
+            inherit mode;
+            uid = id;
+            gid = id;
+          };
+        };
+      };
+      links = {
+        type = "object";
+        additionalProperties = {
+          type = "string";
+          minLength = 1;
+        };
+      };
+    };
   };
   storeVolumeAttributes = lib.mapAttrs (
     system: pkgs: "${ekn.lib.packageRef "nixkube-storepaths-env-${system}" pkgs.nixkube-storepaths-env}"
@@ -72,9 +140,15 @@ let
                     type = "object";
                     additionalProperties = {
                       type = "string";
-                      pattern = "^/nix/store/[0-9a-z]{32}-[^/]+(/.*)?$";
+                      pattern = storePathPattern;
                     };
                   };
+                };
+                # A map from system to that system's root init. A map of its own: a schema cannot give the key
+                # `init` a type beside the free keys of `systems.<system>`.
+                init = {
+                  type = "object";
+                  additionalProperties = init;
                 };
               };
             };

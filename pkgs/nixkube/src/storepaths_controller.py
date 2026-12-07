@@ -103,18 +103,22 @@ class Controller:
             found = referenced(watched, obj.raw)
             if found is None:
                 continue
-            namespace, name, owner = found
-            if event == "DELETED":
-                self.waiting[(namespace, name)].pop(owner.uid, None)
-                continue
-            if await adopt(self.api, namespace, name, owner):
-                continue
-            self.waiting[(namespace, name)][owner.uid] = owner
-            # The resource may have arrived while `adopt` read: its ADDED found nothing waiting then.
-            if await adopt(self.api, namespace, name, owner):
-                self.waiting[(namespace, name)].pop(owner.uid, None)
-            else:
-                logger.info("owner_waiting", namespace=namespace, name=name, owner=f"{owner.kind}/{owner.name}")
+            namespace, names, owner = found
+            for name in names:
+                await self._user(event, namespace, name, owner)
+
+    async def _user(self, event: str, namespace: str, name: str, owner: Owner) -> None:
+        if event == "DELETED":
+            self.waiting[(namespace, name)].pop(owner.uid, None)
+            return
+        if await adopt(self.api, namespace, name, owner):
+            return
+        self.waiting[(namespace, name)][owner.uid] = owner
+        # The resource may have arrived while `adopt` read: its ADDED found nothing waiting then.
+        if await adopt(self.api, namespace, name, owner):
+            self.waiting[(namespace, name)].pop(owner.uid, None)
+        else:
+            logger.info("owner_waiting", namespace=namespace, name=name, owner=f"{owner.kind}/{owner.name}")
 
     async def _watch_resources(self) -> None:
         async for event, obj in self.api.watch(f"{PLURAL}.{GROUP}", namespace=ALL):

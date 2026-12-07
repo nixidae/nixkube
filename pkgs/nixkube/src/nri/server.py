@@ -85,6 +85,7 @@ from .pod_store import (
     prepare_pod_store,
     seen_store,
 )
+from .rootinit import Init, Plan, check_user, parse_id_map, plan
 from .sandbox import (
     RUNNER_LABEL,
     farm_source,
@@ -105,6 +106,7 @@ from .storepaths import (
     Substituted,
     Values,
     parse_values,
+    resource_for,
     substitute_container,
 )
 from .vm import (
@@ -454,7 +456,15 @@ class NriPlugin(NriPluginBase):
         values: Values | None = None
         substituted = Substituted(args=None, env={})
         substituted_paths: set[Path] = set()
-        if (paths_name := req.pod.annotations.get(PATHS_ANNOTATION)) is not None and not sandbox_binds:
+        try:
+            paths_name = (
+                None
+                if (paths_value := req.pod.annotations.get(PATHS_ANNOTATION)) is None
+                else resource_for(paths_value, req.container.name)
+            )
+        except PathsRefused as error:
+            raise GRPCError(Status.FAILED_PRECONDITION, str(error)) from error
+        if paths_name is not None and not sandbox_binds:
             values = await store_paths_for(req.pod, paths_name, system)
             try:
                 substituted = substitute_container(req.container.args, req.container.env, values)
@@ -481,6 +491,22 @@ class NriPlugin(NriPluginBase):
             )
         else:
             store_paths = wanted
+        init = values.init if values is not None else None
+        if init is not None:
+            if is_vm_runtime(req.pod.runtime_handler, NRI_VM_RUNTIME_HANDLERS):
+                raise GRPCError(
+                    Status.FAILED_PRECONDITION,
+                    f"{KIND} {values.name if values else ''} has an init, and a VM runtime keeps the container's root"
+                    " filesystem out of NRI's reach",
+                )
+            store_paths = store_paths | init.store_paths()
+            logger.info(
+                "root_init",
+                must_exist=len(init.must_exist),
+                dirs=len(init.dirs),
+                copies=len(init.copies),
+                links=len(init.links),
+            )
         try:
             result = (
                 pod_store_result(req.pod.annotations, system)
@@ -620,6 +646,7 @@ class NriPlugin(NriPluginBase):
                             pod_store,
                             wanted,
                             result,
+                            init,
                             name="nri_build",
                         )
                     except Exception:
@@ -730,6 +757,7 @@ class NriPlugin(NriPluginBase):
         pod_store: PodStore | None = None,
         wanted: set[Path] | None = None,
         result: Path | None = None,
+        init: Init | None = None,
     ) -> None:
         """Run the build inside a scope the volume sweep can cancel.
 
@@ -742,7 +770,17 @@ class NriPlugin(NriPluginBase):
         self.zmq_server.pending_builds.attach(container_id, scope)
         with scope:
             await self._run_build_task(
-                container_id, container_name, pod, store_paths, store_mounts, nix_rw, vm, pod_store, wanted, result
+                container_id,
+                container_name,
+                pod,
+                store_paths,
+                store_mounts,
+                nix_rw,
+                vm,
+                pod_store,
+                wanted,
+                result,
+                init,
             )
 
     async def _run_build_task(
@@ -757,6 +795,7 @@ class NriPlugin(NriPluginBase):
         pod_store: PodStore | None = None,
         wanted: set[Path] | None = None,
         result: Path | None = None,
+        init: Init | None = None,
     ) -> None:
         """Realize store paths, link into the volume, then namespace-mount store mounts.
 
@@ -794,10 +833,12 @@ class NriPlugin(NriPluginBase):
                             await self._build_for_vm(log, container_id, store_paths, store_mounts, nix_rw, result)
                         elif pod_store is not None:
                             await self._build_pod_store(
-                                log, container_id, store_paths, wanted or set(), pod_store, store_mounts
+                                log, container_id, store_paths, wanted or set(), pod_store, store_mounts, init
                             )
                         else:
-                            await self._build_and_mount(log, container_id, store_paths, store_mounts, nix_rw, result)
+                            await self._build_and_mount(
+                                log, container_id, store_paths, store_mounts, nix_rw, result, init
+                            )
                 finally:
                     pump.cancel_scope.cancel()
 
@@ -864,6 +905,7 @@ class NriPlugin(NriPluginBase):
         store_mounts: dict[Path, Path] | None,
         nix_rw: bool,
         result: Path | None = None,
+        init: Init | None = None,
     ) -> None:
         """Realize the closure, link it in, then mount it into the namespace.
 
@@ -906,7 +948,8 @@ class NriPlugin(NriPluginBase):
             farm_paths = prepared.paths if prepared.bind_farm else None
 
         nix_tree_path = volume_path / "nix"
-        pid, rootfs, mounts = await self._container_target(log, container_id, store_mounts)
+        pid, rootfs, mounts, uid = await self._container_target(log, container_id, store_mounts)
+        init_plan = None if init is None else await plan_init(init, pid, uid)
 
         log.info(
             "namespace_mounting",
@@ -915,12 +958,13 @@ class NriPlugin(NriPluginBase):
             farm=len(farm_paths) if farm_paths else 0,
             composefs=image is not None,
         )
-        await mount_in_container(pid, rootfs, nix_tree_path, mounts, nix_rw, farm_paths, image)
+        await mount_in_container(pid, rootfs, nix_tree_path, mounts, nix_rw, farm_paths, image, init=init_plan)
 
     async def _container_target(
         self, log: Any, container_id: str, store_mounts: dict[Path, Path] | None
-    ) -> tuple[int, str, list[tuple[Path, Path]]]:
-        """The container's pid and rootfs, once its createRuntime hook reports them, and its store mounts."""
+    ) -> tuple[int, str, list[tuple[Path, Path]], int]:
+        """The container's pid and rootfs, once its createRuntime hook reports them, its store mounts, and the uid
+        it runs as."""
         log.debug("pid_bundle_waiting")
         container_info = await self.zmq_server.wait_for_pid(container_id)
         log.debug("pid_bundle_received", pid=container_info[0] if container_info else None)
@@ -952,7 +996,7 @@ class NriPlugin(NriPluginBase):
                     f"(resolved: {resolved!r} does not exist)"
                 )
             mounts.append((resolved, container_path))
-        return pid, rootfs, mounts
+        return pid, rootfs, mounts, await container_uid(pid, bundle)
 
     async def _build_pod_store(
         self,
@@ -962,6 +1006,7 @@ class NriPlugin(NriPluginBase):
         wanted: set[Path],
         store: PodStore,
         store_mounts: dict[Path, Path] | None,
+        init: Init | None = None,
     ) -> None:
         """The container's `/nix` on its pod's emptyDir: the pod's closure, bound in the mount worker
         (`pod_store.py`). The gc roots are the container's, which the volume sweep takes with it."""
@@ -984,7 +1029,7 @@ class NriPlugin(NriPluginBase):
             await self._prepare_pod_store(log, seen.store, seen_closure)
             also.append((seen.store.disk, seen_closure, seen.destination))
 
-        pid, rootfs, mounts = await self._container_target(log, container_id, store_mounts)
+        pid, rootfs, mounts, uid = await self._container_target(log, container_id, store_mounts)
         if await anyio.to_thread.run_sync(mountattr.user_namespace_of, HOST_PROC_PATH, pid) is not None:
             raise PodStoreRefused(
                 "a pod store needs hostUsers: true: one store, shared, cannot be idmapped per container"
@@ -998,7 +1043,10 @@ class NriPlugin(NriPluginBase):
             sees=len(also),
             binds=len(store.binds),
         )
-        await mount_in_container(pid, rootfs, store.disk, mounts, True, closure, None, also, list(store.binds))
+        init_plan = None if init is None else await plan_init(init, pid, uid)
+        await mount_in_container(
+            pid, rootfs, store.disk, mounts, True, closure, None, also, list(store.binds), init=init_plan
+        )
 
     async def _prepare_pod_store(self, log: Any, store: PodStore, closure: list[Path]) -> None:
         lock = self.pod_store_locks.setdefault(store.disk, anyio.Lock())
@@ -1077,6 +1125,22 @@ async def reachable_rootfs(pid: int, bundle: str) -> str | None:
     except (OSError, ValueError, KeyError):
         pass
     return None
+
+
+async def container_uid(pid: int, bundle: str) -> int:
+    """The uid the container's process runs as, inside its user namespace: `process.user.uid` in the bundle."""
+    config = json.loads(await anyio.Path(f"{HOST_PROC_PATH}/{pid}/root{bundle}/config.json").read_text())
+    return int(config.get("process", {}).get("user", {}).get("uid", 0))
+
+
+async def plan_init(init: Init, pid: int, uid: int) -> Plan:
+    """*init* for the mount worker: each copy's content, read from the node's store, and each id through the
+    container's maps. Refused before the worker changes anything."""
+    contents = {copy.source: await anyio.Path(copy.source).read_bytes() for copy in init.copies}
+    check_user(init, contents, uid)
+    uids = parse_id_map(await anyio.Path(f"{HOST_PROC_PATH}/{pid}/uid_map").read_text())
+    gids = parse_id_map(await anyio.Path(f"{HOST_PROC_PATH}/{pid}/gid_map").read_text())
+    return plan(init, uids, gids, contents)
 
 
 def failure_reason(error: BaseException) -> str:

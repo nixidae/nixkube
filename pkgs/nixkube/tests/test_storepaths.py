@@ -2,6 +2,7 @@
 
 """StorePaths placeholders (`src/nri/storepaths.py`), RFC-009 Proposal 6."""
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -15,6 +16,8 @@ from src.nri.storepaths import (
     owner_patch,
     parse_values,
     referenced,
+    resource_for,
+    resource_names,
     substitute,
     substitute_container,
 )
@@ -144,7 +147,61 @@ def test_each_kind_names_its_resource_in_its_pod_template(kind: str) -> None:
     obj = _nest(watched.annotations, {"nixkube.nixidae.org/paths": "hello-abc"})
     obj.setdefault("metadata", {}).update(METADATA)
 
-    assert referenced(watched, obj) == ("apps", "hello-abc", Owner(watched.api_version, kind, "obj", "uid-obj"))
+    assert referenced(watched, obj) == ("apps", ("hello-abc",), Owner(watched.api_version, kind, "obj", "uid-obj"))
+
+
+def test_a_map_names_each_containers_resource_and_leaves_out_the_rest() -> None:
+    value = '{"app": "hello-abc", "sidecar": "other-def"}'
+
+    assert resource_for(value, "app") == "hello-abc"
+    assert resource_for(value, "init") is None
+    assert resource_for("hello-abc", "init") == "hello-abc"
+    assert resource_names(value) == ("hello-abc", "other-def")
+
+
+@pytest.mark.parametrize("value", ["{not json", '{"app": 3}', '{"app": ["hello-abc"]}'])
+def test_an_annotation_that_is_no_map_of_names_is_refused(value: str) -> None:
+    with pytest.raises(PathsRefused):
+        resource_for(value, "app")
+
+
+def test_the_controller_owns_every_resource_a_map_names() -> None:
+    watched = _watched("ReplicaSet")
+    obj = _nest(watched.annotations, {"nixkube.nixidae.org/paths": '{"a": "one", "b": "two", "c": "one"}'})
+    obj.setdefault("metadata", {}).update(METADATA)
+
+    found = referenced(watched, obj)
+
+    assert found is not None
+    assert found[1] == ("one", "two")
+
+
+def test_the_init_of_the_nodes_system_is_parsed() -> None:
+    values = parse_values(
+        resource(
+            systems={"x86_64-linux": {"result": HELLO}},
+            init={
+                "x86_64-linux": {
+                    "dirs": {"/tmp": {"mode": "1777"}},
+                    "copies": {"/etc/passwd": {"source": f"{CONFIG}"}},
+                },
+                "aarch64-linux": {"dirs": {"/bad": {}}},
+            },
+        ),
+        "x86_64-linux",
+    )
+
+    assert values.init is not None
+    assert [d.mode for d in values.init.dirs] == [0o1777]
+    assert values.init.store_paths() == {Path(CONFIG)}
+
+
+def test_a_bad_init_is_refused_as_the_resource() -> None:
+    with pytest.raises(PathsRefused, match=r"init\.x86_64-linux\.dirs /tmp: mode"):
+        parse_values(
+            resource(systems={"x86_64-linux": {}}, init={"x86_64-linux": {"dirs": {"/tmp": {"mode": "777x"}}}}),
+            "x86_64-linux",
+        )
 
 
 def test_a_pod_with_a_controller_leaves_it_to_the_controller() -> None:
