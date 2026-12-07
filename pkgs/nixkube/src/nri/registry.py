@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """A loopback OCI registry on each node, so a pod names its StorePaths resource through `image`.
 
-`localhost:<port>/storepaths/<namespace>/<name>[:tag]` is the scratch image under every name: one layer of empty
-mount points, the bytes `scratchimage.nix` builds and ghcr.io serves as `scratch`. The runtime pulls it like any
-image, and NRI reads the name from the container (`storepaths.image_resource`). A name whose resource is not there
+`localhost:<port>/storepaths/<namespace>/<name>[:tag]` is one image under every name: scratch's layer of empty mount
+points, with a config of its own (`scratchimage.nix` `registryLayout`). The runtime pulls it like any image, and NRI reads the name from the container (`storepaths.image_resource`). A name whose resource is not there
 answers 404, so the kubelet reports `ErrImagePull` and tries again. nixidae/nixidae#1878.
 
 Measured on containerd 2.4.1 and CRI-O 1.37.2:

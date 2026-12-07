@@ -64,18 +64,54 @@ let
       '';
 
   /**
-    What nixkube's loopback registry serves under every
-    `localhost:<port>/storepaths/<namespace>/<name>`: `index` and both
-    images' blobs, in one OCI layout. `src/nri/registry.py`.
+    The scratch image with a label, so its config, and so its image ID, is
+    not the published scratch's. The kubelet records each pulled image ID
+    with the names it was pulled under (KEP-2535). Once a registry name
+    shares scratch's ID, a pod that names the preloaded scratch is no
+    longer "preloaded": with `imagePullPolicy: Never` it fails with
+    ErrImageNeverPull, measured on Kubernetes 1.37.1.
   */
-  registryLayout = pkgs.runCommand "scratch-registry-${version}" { } ''
-    mkdir -p $out/blobs/sha256
-    cp ${index}/index.json $out/index.json
-    # The two images share their layer, so two copies: one cp refuses a
-    # second source for a file it has just made.
-    cp ${x86Image}/blobs/sha256/* $out/blobs/sha256/
-    cp --force ${armImage}/blobs/sha256/* $out/blobs/sha256/
-  '';
+  mkServedImage =
+    GOARCH: image:
+    pkgs.runCommand "scratch-served-${GOARCH}-${version}"
+      {
+        nativeBuildInputs = [ pkgs.umoci ];
+      }
+      ''
+        cp -r --no-preserve=mode ${image} $out
+        umoci config --no-history --image $out:${GOARCH} \
+          --config.label org.nixidae.nixkube.registry=storepaths
+        umoci gc --layout $out
+      '';
+
+  /**
+    What nixkube's loopback registry serves under every
+    `localhost:<port>/storepaths/<namespace>/<name>`: an index of the two
+    served images and their blobs, in one OCI layout. `src/nri/registry.py`.
+  */
+  registryLayout =
+    let
+      x86 = mkServedImage "amd64" x86Image;
+      arm = mkServedImage "arm64" armImage;
+    in
+    pkgs.runCommand "scratch-registry-${version}"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+      }
+      ''
+        entry() {
+          jq --compact-output --arg arch "$2" \
+            '.manifests[0] | {mediaType, size, digest, platform: {architecture: $arch, os: "linux"}}' \
+            "$1/index.json"
+        }
+        mkdir -p $out/blobs/sha256
+        printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[%s,%s]}' \
+          "$(entry ${x86} amd64)" "$(entry ${arm} arm64)" > $out/index.json
+        # The two images share their layer, so two copies: one cp refuses a
+        # second source for a file it has just made.
+        cp ${x86}/blobs/sha256/* $out/blobs/sha256/
+        cp --force ${arm}/blobs/sha256/* $out/blobs/sha256/
+      '';
 
   push =
     let
