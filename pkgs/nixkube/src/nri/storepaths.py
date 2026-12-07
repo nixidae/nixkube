@@ -20,6 +20,9 @@ VERSION: Final = f"{GROUP}/v1alpha1"
 KIND: Final = "StorePaths"
 PLURAL: Final = "storepaths"
 PATHS_ANNOTATION: Final = f"{GROUP}/paths"
+KEY_ATTRIBUTE: Final = "storePathsKey"
+"""A CSI volume attribute: the key of the pod's StorePaths whose store path is the volume's package. The pod
+names its resource once, with `PATHS_ANNOTATION`, for NRI, CSI and the controller alike."""
 RESULT_KEY: Final = "result"
 
 PLACEHOLDER_RE: Final = re.compile(re.escape(GROUP) + r"/([A-Za-z_][A-Za-z0-9_]*)")
@@ -79,6 +82,17 @@ def substitute(text: str, values: Values) -> str:
         return value
 
     return PLACEHOLDER_RE.sub(replace, text)
+
+
+def entry_store_path(values: Values, key: str) -> str:
+    """The store path that holds *key*'s value: `/nix/store/...-hello` for `/nix/store/...-hello/bin/hello`."""
+    value = values.paths.get(key)
+    if value is None:
+        raise PathsRefused(f"{KIND} {values.name} has no {key!r} for {values.system}")
+    match = STORE_PATH_RE.match(value)
+    if match is None:
+        raise PathsRefused(f"{KIND} {values.name}: {key!r} is {value!r}, not a path in the store")
+    return match.group()
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

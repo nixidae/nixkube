@@ -11,6 +11,7 @@ from src.nri.storepaths import (
     Owner,
     PathsRefused,
     Watched,
+    entry_store_path,
     owner_patch,
     parse_values,
     referenced,
@@ -85,6 +86,16 @@ def test_a_container_without_placeholders_changes_nothing() -> None:
 
     assert changed.args is None
     assert changed.env == {}
+
+
+def test_a_csi_volume_takes_the_store_path_that_holds_its_key() -> None:
+    assert entry_store_path(VALUES, "HELLO") == HELLO
+    assert entry_store_path(VALUES, "result") == HELLO
+
+
+def test_a_csi_volume_with_a_key_the_resource_lacks_is_refused() -> None:
+    with pytest.raises(PathsRefused, match="no 'MISSING' for x86_64-linux"):
+        entry_store_path(VALUES, "MISSING")
 
 
 OWNER = Owner("apps/v1", "ReplicaSet", "hello-5d8f", "uid-rs")

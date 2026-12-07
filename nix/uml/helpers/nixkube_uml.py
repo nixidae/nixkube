@@ -565,6 +565,7 @@ async def check_store_paths(api: kr8s.asyncio.Api, cp: Machine, settings: Settin
     exactly as long as something can start a pod from it.
     """
     await _check_store_paths_job(api, cp, settings["probeStorePathsJob"])
+    await _check_store_paths_csi(api, cp, settings["probeStorePathsCsi"])
     await _check_store_paths_rollout(api, cp, settings["probeStorePathsRollout"])
 
 
@@ -630,6 +631,32 @@ async def _check_store_paths_job(api: kr8s.asyncio.Api, cp: Machine, source: str
     await delete(job, cp)
     await _gone("the garbage collector to delete the Job's StorePaths", resource, cp)
     print(f"[nixkube] a Job ran from StorePaths {resource.name}, which went with it", flush=True)
+
+
+async def _check_store_paths_csi(api: kr8s.asyncio.Api, cp: Machine, source: str) -> None:
+    """A CSI volume whose package is an entry of the pod's StorePaths: no store path in the pod spec at all."""
+    probe = cast(Manifest, json.loads(await anyio.Path(source).read_text()))
+    resource = StorePaths(probe["resource"], api=api)
+    await resource.create()
+    job = Job(probe["job"], api=api)
+    await job.create()
+
+    async def done() -> tuple[bool, str]:
+        await job.refresh()
+        status = raw(job).get("status", {})
+        pods = await job_pods(api, job.name)
+        if status.get("failed"):
+            raise MachineError(f"[cp] the CSI StorePaths Job failed.\n{pod_summary(pods)}")
+        return bool(status.get("succeeded")), f"{job.name}: {pod_summary(pods)}"
+
+    await until("the CSI StorePaths Job", done, READY_TIMEOUT, cp)
+    said = await job_logs(api, job.name, "storepaths")
+    if "Hello, world!" not in said:
+        raise MachineError(f"[cp] the CSI StorePaths Job ran, and said no hello:\n{said}")
+    await _until_owned("the CSI Job to own its StorePaths", resource, cp, lambda owners: f"Job/{job.name}" in owners)
+    await delete(job, cp)
+    await _gone("the garbage collector to delete the CSI Job's StorePaths", resource, cp)
+    print(f"[nixkube] a CSI volume held StorePaths {resource.name}'s result", flush=True)
 
 
 async def _check_store_paths_rollout(api: kr8s.asyncio.Api, cp: Machine, source: str) -> None:

@@ -240,6 +240,7 @@ in
         ];
       };
       job = storePaths "probe-job" { };
+      csi = storePaths "probe-csi" { };
       a = storePaths "probe-rollout" { };
       b = storePaths "probe-rollout" { VARIANT = pkgs.writeText "nixkube-probe-variant-b" "b"; };
       deployment = paths: {
@@ -286,6 +287,57 @@ in
                 spec = {
                   restartPolicy = "Never";
                   containers = [ (container job "") ];
+                };
+              };
+            };
+          };
+        }
+      );
+      # CSI: the volume is the container's /nix, and holds the entry
+      # `storePathsKey` names, linked at /nix/var/result. NRI leaves a
+      # container whose /nix is mounted alone, so nothing is replaced here.
+      csi = pkgs.writeText "nixkube-probe-storepaths-csi.json" (
+        builtins.toJSON {
+          inherit (csi) resource;
+          job = {
+            apiVersion = "batch/v1";
+            kind = "Job";
+            metadata = {
+              generateName = "probe-storepaths-csi-";
+              namespace = "nixkube";
+              labels."app.kubernetes.io/component" = "uml-probe";
+            };
+            spec = {
+              backoffLimit = 0;
+              template = {
+                metadata = { inherit (csi) annotations; };
+                spec = {
+                  restartPolicy = "Never";
+                  containers = [
+                    {
+                      name = "storepaths";
+                      image = scratch;
+                      imagePullPolicy = "Never";
+                      command = [ "/nix/var/result/bin/hello" ];
+                      volumeMounts = [
+                        {
+                          name = "nix";
+                          mountPath = "/nix";
+                          subPath = "nix";
+                        }
+                      ];
+                    }
+                  ];
+                  volumes = [
+                    {
+                      name = "nix";
+                      csi = {
+                        driver = "nixkube";
+                        readOnly = true;
+                        volumeAttributes.storePathsKey = "result";
+                      };
+                    }
+                  ];
                 };
               };
             };

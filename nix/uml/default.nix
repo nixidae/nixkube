@@ -565,6 +565,7 @@ vivarium.mkTest (
           settings.probeRw
           settings.probeResult
           settings.probeStorePathsJob
+          settings.probeStorePathsCsi
           settings.probeStorePathsRollout
           settings.residentCat
           settings.workloadStorePath
@@ -586,6 +587,7 @@ vivarium.mkTest (
       probeResult = "${probes.result}";
       # StorePaths resources: a Job's, and a Deployment's across a rollout.
       probeStorePathsJob = "${probes.storePaths.job}";
+      probeStorePathsCsi = "${probes.storePaths.csi}";
       probeStorePathsRollout = "${probes.storePaths.rollout}";
 
       # What to run inside the resident pod to ask whether it still has what
