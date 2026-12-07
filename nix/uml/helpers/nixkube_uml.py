@@ -97,6 +97,7 @@ PriorityClass = new_class("PriorityClass", version="scheduling.k8s.io/v1", names
 NixOSRollout = new_class(
     "NixOSRollout", version="nixkube.nixidae.org/v1alpha1", namespaced=False, plural="nixosrollouts"
 )
+StorePaths = new_class("StorePaths", version="nixkube.nixidae.org/v1alpha1", namespaced=True, plural="storepaths")
 
 # Applied first, in this order: everything else may live in one of them or
 # be one of them.
@@ -551,6 +552,73 @@ async def check_result(api: kr8s.asyncio.Api, cp: Machine, settings: Settings) -
         raise MachineError(f"[cp] the result probe ran, and not both hellos:\n{said}")
     await delete(job, cp)
     print(f"[nixkube] a pod ran from /nix/var/result: {said.splitlines()[0]}", flush=True)
+
+
+async def check_store_paths(api: kr8s.asyncio.Api, cp: Machine, settings: Settings) -> None:
+    """Pods whose spec names placeholders, and a StorePaths resource that holds this system's paths (RFC-009
+    Proposal 6 of solid-kubernetes). Three hellos: the kubelet's `$(HELLO)`, the shell's `$HELLO`, and the result.
+
+    `hashed`: the pod comes first. Its container fails until the resource is there, and the kubelet tries again:
+    an apply needs no order. `owned`: NRI adds the pod to the resource's owners, and the garbage collector deletes
+    the resource with the Job's pods.
+    """
+    for variant in ("hashed", "owned"):
+        await _check_store_paths(api, cp, settings[f"probeStorePaths{variant.title()}"], variant)
+
+
+async def _check_store_paths(api: kr8s.asyncio.Api, cp: Machine, source: str, variant: str) -> None:
+    probe = cast(Manifest, json.loads(await anyio.Path(source).read_text()))
+    resource = StorePaths(probe["resource"], api=api)
+    if variant == "owned":
+        await resource.create()
+    job = Job(probe["job"], api=api)
+    await job.create()
+    if variant == "hashed":
+
+        async def refused() -> tuple[bool, str]:
+            pods = await job_pods(api, job.name)
+            said = [
+                s.get("state", {}).get("waiting", {}).get("message", "")
+                for p in pods
+                for s in raw(p).get("status", {}).get("containerStatuses", [])
+            ]
+            return any("is not there" in m for m in said), f"{pod_summary(pods)} {said}"
+
+        await until("the pod refused for want of its StorePaths", refused, READY_TIMEOUT, cp)
+        await resource.create()
+
+    async def done() -> tuple[bool, str]:
+        await job.refresh()
+        status = raw(job).get("status", {})
+        pods = await job_pods(api, job.name)
+        if status.get("failed"):
+            raise MachineError(f"[cp] the {variant} StorePaths probe failed.\n{pod_summary(pods)}")
+        return bool(status.get("succeeded")), f"{job.name}: {pod_summary(pods)}"
+
+    await until(f"the {variant} StorePaths probe", done, READY_TIMEOUT, cp)
+    said = await job_logs(api, job.name, "storepaths")
+    if said.count("Hello, world!") != 3:
+        raise MachineError(f"[cp] the {variant} StorePaths probe ran, and not three hellos:\n{said}")
+    if variant == "owned":
+        await resource.refresh()
+        owners = {o["uid"] for o in raw(resource)["metadata"].get("ownerReferences", [])}
+        pods = {raw(p)["metadata"]["uid"] for p in await job_pods(api, job.name)}
+        if not pods or not pods <= owners:
+            raise MachineError(f"[cp] the pods {pods} do not own {resource.name}: {owners}")
+        await delete(job, cp)
+
+        async def collected() -> tuple[bool, str]:
+            try:
+                await resource.refresh()
+            except kr8s.NotFoundError:
+                return True, "gone"
+            return False, f"{resource.name} owned by {raw(resource)['metadata'].get('ownerReferences')}"
+
+        await until("the garbage collector to delete the StorePaths with its pods", collected, READY_TIMEOUT, cp)
+    else:
+        await delete(job, cp)
+        await delete(resource, cp)
+    print(f"[nixkube] a pod ran from StorePaths {resource.name} ({variant})", flush=True)
 
 
 # What `nri/server.py` says when a runtime keeps the container out of reach.

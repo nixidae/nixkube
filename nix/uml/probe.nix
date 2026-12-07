@@ -185,4 +185,77 @@ in
         };
       }
     );
+
+  # StorePaths (RFC-009 Proposal 6): the spec names no store path, only
+  # placeholders, and NRI replaces them with this system's entries. `$(HELLO)`
+  # is the kubelet's expansion of the env value, which reaches NRI as the
+  # placeholder; `$HELLO` is the shell's, of the env NRI replaced. The other
+  # system's entries are paths no store holds. `owned`: NRI adds the pod to
+  # the resource's owners, and the garbage collector deletes the resource
+  # with the Job's pods.
+  storePaths = lib.genAttrs [ "hashed" "owned" ] (
+    variant:
+    let
+      other = if system == "x86_64-linux" then "aarch64-linux" else "x86_64-linux";
+      missing = "/nix/store/00000000000000000000000000000000-not-on-this-node";
+      paths = import ../storepaths.nix { inherit lib; } {
+        name = "probe-${variant}";
+        namespace = "nixkube";
+        ownedByPods = variant == "owned";
+        systems = {
+          ${system} = {
+            SH = "${pkgs.busybox}/bin/sh";
+            HELLO = lib.getExe pkgs.hello;
+            result = pkgs.hello;
+          };
+          ${other} = {
+            SH = "${missing}/bin/sh";
+            HELLO = "${missing}/bin/hello";
+            result = missing;
+          };
+        };
+      };
+    in
+    pkgs.writeText "nixkube-probe-storepaths-${variant}.json" (
+      builtins.toJSON {
+        inherit (paths) resource;
+        job = {
+          apiVersion = "batch/v1";
+          kind = "Job";
+          metadata = {
+            generateName = "probe-storepaths-${variant}-";
+            namespace = "nixkube";
+            labels."app.kubernetes.io/component" = "uml-probe";
+          };
+          spec = {
+            backoffLimit = 0;
+            template = {
+              metadata = { inherit (paths) annotations; };
+              spec = {
+                restartPolicy = "Never";
+                containers = [
+                  {
+                    name = "storepaths";
+                    image = scratch;
+                    imagePullPolicy = "Never";
+                    env = [
+                      {
+                        name = "HELLO";
+                        value = paths.placeholder "HELLO";
+                      }
+                    ];
+                    command = [
+                      (paths.placeholder "SH")
+                      "-c"
+                      "$(HELLO) && \"$HELLO\" && /nix/var/result/bin/hello"
+                    ];
+                  }
+                ];
+              };
+            };
+          };
+        };
+      }
+    )
+  );
 }
