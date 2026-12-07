@@ -128,4 +128,61 @@ in
     annotations."nixkube/pod-rw" = "true";
     write = true;
   };
+
+  # `nixkube.nixidae.org/result`: the command names no store path, only
+  # /nix/var/result, which nothing but the plugin makes. The entry for the
+  # other system is a path no store holds, so a node that fetched it would
+  # fail the build. The store mount reads from the result, which the mount
+  # worker resolves inside the container.
+  result =
+    let
+      other = if system == "x86_64-linux" then "aarch64-linux" else "x86_64-linux";
+      package = pkgs.symlinkJoin {
+        name = "nixkube-probe-result";
+        paths = [
+          pkgs.hello
+          pkgs.busybox
+        ];
+      };
+    in
+    pkgs.writeText "nixkube-probe-result.json" (
+      builtins.toJSON {
+        apiVersion = "batch/v1";
+        kind = "Job";
+        metadata = {
+          generateName = "probe-result-";
+          namespace = "nixkube";
+          labels."app.kubernetes.io/component" = "uml-probe";
+        };
+        spec = {
+          backoffLimit = 0;
+          template = {
+            metadata.annotations = {
+              "nixkube.nixidae.org/result" = builtins.toJSON {
+                result = {
+                  ${system} = "${package}";
+                  ${other} = "/nix/store/00000000000000000000000000000000-not-on-this-node";
+                };
+              };
+              "nixkube/result" = "/opt/hello=/nix/var/result/bin/hello";
+            };
+            spec = {
+              restartPolicy = "Never";
+              containers = [
+                {
+                  name = "result";
+                  image = scratch;
+                  imagePullPolicy = "Never";
+                  command = [
+                    "/nix/var/result/bin/sh"
+                    "-c"
+                    "/nix/var/result/bin/readlink /nix/var/result; /nix/var/result/bin/hello && /opt/hello"
+                  ];
+                }
+              ];
+            };
+          };
+        };
+      }
+    );
 }

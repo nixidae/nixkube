@@ -3,6 +3,7 @@
 from nixkube_uml import (
     check_presentation,
     check_resident,
+    check_result,
     check_unmount,
     check_workloads,
     cluster,
@@ -16,6 +17,7 @@ async def test(vms: Machines) -> None:
     api = await cluster(vms)
     await check_workloads(api, cp)
     await probe(api, cp, settings, "a clean start")
+    await check_result(api, cp, settings)
     await check_resident(api, cp, settings, "a clean start")
     await check_presentation(cp, settings)
     await check_unmount(api, cp, settings)

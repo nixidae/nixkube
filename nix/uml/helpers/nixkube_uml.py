@@ -531,6 +531,28 @@ async def probe(  # noqa: PLR0913 -- each keyword is one way a scenario varies t
         )
 
 
+async def check_result(api: kr8s.asyncio.Api, cp: Machine, settings: Settings) -> None:
+    """A pod whose command names `/nix/var/result` and no store path: `nixkube.nixidae.org/result` (RFC-009 of
+    solid-kubernetes). Only the plugin makes that link, so the command runs only if it did, with the node's own
+    system's entry: the other entry is a path no store holds. `/opt/hello` is a store mount read from the result."""
+    job = await created_job(api, settings["probeResult"])
+
+    async def done() -> tuple[bool, str]:
+        await job.refresh()
+        status = raw(job).get("status", {})
+        pods = await job_pods(api, job.name)
+        if status.get("failed"):
+            raise MachineError(f"[cp] the result probe failed.\n{pod_summary(pods)}")
+        return bool(status.get("succeeded")), f"{job.name}: {pod_summary(pods)}"
+
+    await until("the result probe", done, READY_TIMEOUT, cp)
+    said = await job_logs(api, job.name, "result")
+    if said.count("Hello, world!") != 2:
+        raise MachineError(f"[cp] the result probe ran, and not both hellos:\n{said}")
+    await delete(job, cp)
+    print(f"[nixkube] a pod ran from /nix/var/result: {said.splitlines()[0]}", flush=True)
+
+
 # What `nri/server.py` says when a runtime keeps the container out of reach.
 UNREACHABLE = "rootfs is not reachable through pid"
 

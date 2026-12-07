@@ -563,6 +563,7 @@ vivarium.mkTest (
           settings.manifest
           settings.probeRo
           settings.probeRw
+          settings.probeResult
           settings.residentCat
           settings.workloadStorePath
           settings.buildPodSeccomp
@@ -579,6 +580,8 @@ vivarium.mkTest (
       # ./probe.nix.
       probeRo = "${probes.ro}";
       probeRw = "${probes.rw}";
+      # A pod whose command is under /nix/var/result alone.
+      probeResult = "${probes.result}";
 
       # What to run inside the resident pod to ask whether it still has what
       # it was given. The first only resolves through the CSI volume; the
