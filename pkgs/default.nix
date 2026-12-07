@@ -183,6 +183,17 @@ in
     ];
   };
 
+  # The StorePaths controller (`src/storepaths_controller.py`), mounted through
+  # the node's CSI driver as the rollout controller is.
+  nixkube-storepaths-env = self.buildEnv {
+    name = "nixkube-storepaths-env";
+    paths = [
+      self.nixkube
+      self.tini
+    ];
+    pathsToLink = [ "/bin" ];
+  };
+
   # The switch Job's program. It copies its own closure into the host's store
   # and runs on from there, so that closure is python3Minimal and one file:
   # every switched host carries it.

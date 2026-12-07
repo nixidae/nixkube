@@ -5,7 +5,10 @@
   pod names it with (RFC-009 Proposal 6, a prototype; `kubenix/storepaths.nix`).
 
   A change to any path changes the name, so the pod template changes with it
-  and the workload rolls. The old resource stays until the apply prunes it.
+  and the workload rolls. nixkube's StorePaths controller makes each
+  ReplicaSet, ControllerRevision, Job, CronJob and bare Pod that names the
+  resource one of its owners, so the old resource stays while a rollback can
+  still need it, and the deploy does not prune it.
 
   # Inputs
 
@@ -19,9 +22,6 @@
   : `{ <system> = { <KEY> = <path in the store>; }; }`. The key `result` is
     linked at /nix/var/result.
 
-  `ownedByPods`
-  : NRI adds each pod to the resource's owners.
-
   # Output
 
   `{ name, resource, annotations, placeholder }`, where `placeholder KEY` is
@@ -32,14 +32,10 @@
   name,
   namespace,
   systems,
-  ownedByPods ? false,
 }:
 let
   group = "nixkube.nixidae.org";
-  spec = {
-    systems = lib.mapAttrs (_: lib.mapAttrs (_: toString)) systems;
-  }
-  // lib.optionalAttrs ownedByPods { inherit ownedByPods; };
+  spec.systems = lib.mapAttrs (_: lib.mapAttrs (_: toString)) systems;
   hash = builtins.substring 0 10 (
     builtins.hashString "sha256" (builtins.unsafeDiscardStringContext (builtins.toJSON spec))
   );

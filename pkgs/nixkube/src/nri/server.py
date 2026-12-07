@@ -12,14 +12,13 @@ from typing import Any, Protocol
 import anyio
 import anyio.abc
 import anyio.to_thread
-import kr8s.asyncio
 import structlog
 from grpclib.const import Status
 from grpclib.exceptions import GRPCError
 from grpclib.server import Stream
 from grpclib_nri import NriPlugin as NriPluginBase, NriServer
-from kr8s import NotFoundError, ServerError
-from kr8s.asyncio.objects import APIObject, Node, Pod, new_class
+from kr8s import NotFoundError
+from kr8s.asyncio.objects import Node, Pod, new_class
 
 from nri import nri_pb2
 
@@ -57,6 +56,7 @@ from ..nix import fetch_packages, get_closure_paths, get_current_system, node_st
 from ..presentation import Presentation
 from ..store import RESULT_ANNOTATION, extract_store_paths
 from ..store_server import wait_for_store_server
+from ..storepaths_controller import read_store_paths
 from ..supervision import detach
 from ..volume import prepare_volume
 from . import workers
@@ -104,7 +104,6 @@ from .storepaths import (
     PathsRefused,
     Substituted,
     Values,
-    owner_patch,
     parse_values,
     substitute_container,
 )
@@ -533,8 +532,6 @@ class NriPlugin(NriPluginBase):
         if substituted.args is not None:
             adjust.args.extend(args)
         adjust.env.extend(nri_pb2.KeyValue(key=key, value=value) for key, value in substituted.env.items())
-        if values is not None and values.owned_by_pods:
-            await own_store_paths(req.pod, values.name)
 
         # Enable NRI build if we have storepaths to inject
         if store_paths:
@@ -1049,19 +1046,6 @@ class NriPlugin(NriPluginBase):
         log.info("vm_tree_filled")
 
 
-async def read_store_paths(namespace: str, name: str) -> APIObject:
-    """One GET by name. Not `StorePaths.get`: kr8s retries a missing object for two seconds, and containerd gives
-    an NRI plugin two seconds to answer, so the pod would see a timeout and not the reason."""
-    api = await kr8s.asyncio.api()
-    try:
-        async with api.call_api("GET", version=VERSION, namespace=namespace, url=f"{PLURAL}/{name}") as response:
-            return StorePaths(response.json(), api=api)
-    except ServerError as error:
-        if error.response is not None and error.response.status_code == 404:
-            raise NotFoundError(f"{KIND} {namespace}/{name}") from error
-        raise
-
-
 async def store_paths_for(pod: nri_pb2.PodSandbox, name: str, system: str) -> Values:
     """The pod's StorePaths resource, read from the API server and not from a cache: a cache that lags the apply
     would fail the first container of a rollout. A resource not there yet fails the container, and the kubelet
@@ -1074,22 +1058,6 @@ async def store_paths_for(pod: nri_pb2.PodSandbox, name: str, system: str) -> Va
         return parse_values(resource.raw, system)
     except PathsRefused as error:
         raise GRPCError(Status.FAILED_PRECONDITION, str(error)) from error
-
-
-async def own_store_paths(pod: nri_pb2.PodSandbox, name: str) -> None:
-    """Add the pod to the resource's owners, so the garbage collector deletes the resource with its last pod."""
-    for _ in range(5):
-        resource = await read_store_paths(pod.namespace, name)
-        patch = owner_patch(resource.raw, pod.name, pod.uid)
-        if patch is None:
-            return
-        try:
-            await resource.patch(patch)
-            return
-        except ServerError as error:
-            if error.response is None or error.response.status_code != 409:
-                raise
-    raise GRPCError(Status.UNAVAILABLE, f"{KIND} {pod.namespace}/{name} kept changing while adding an owner")
 
 
 async def reachable_rootfs(pid: int, bundle: str) -> str | None:

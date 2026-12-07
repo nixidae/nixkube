@@ -45,6 +45,7 @@ nixkube = "src.cli:main"
 nixkube-host-check = "src.host_check:main"
 nixkube-userns-probe = "src.userns_probe:main"
 nixkube-nixos-rollout = "src.nixos_rollout:main"
+nixkube-storepaths = "src.storepaths_controller:main"
 nixkube-composefs-dump = "src.composefs:main"
 nixkube-composefs-build = "src.composefs:builder"
 

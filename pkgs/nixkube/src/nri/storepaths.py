@@ -38,7 +38,6 @@ class Values:
     name: str
     system: str
     paths: Mapping[str, str]
-    owned_by_pods: bool
 
     @property
     def result(self) -> Path | None:
@@ -66,7 +65,7 @@ def parse_values(resource: Mapping[str, Any], system: str) -> Values:  # Any: th
     for key, value in paths.items():
         if not isinstance(value, str) or not _VALUE_RE.fullmatch(value):
             raise PathsRefused(f"{KIND} {name}: {key!r} for {system} is {value!r}, not a path in the store")
-    return Values(name=name, system=system, paths=dict(paths), owned_by_pods=bool(spec.get("ownedByPods", False)))
+    return Values(name=name, system=system, paths=dict(paths))
 
 
 def substitute(text: str, values: Values) -> str:
@@ -104,12 +103,71 @@ def substitute_container(args: Sequence[str], env: Sequence[str], values: Values
     return Substituted(args=new_args if new_args != list(args) else None, env=changed_env)
 
 
-def owner_patch(resource: Mapping[str, Any], pod_name: str, pod_uid: str) -> dict[str, Any] | None:  # Any: JSON
-    """A merge patch that adds the pod to the resource's owners, or None when it is one already. It carries the
-    resourceVersion: two nodes that add a pod at once conflict, and the loser reads again."""
+@dataclasses.dataclass(frozen=True, slots=True)
+class Owner:
+    """An object whose pod template names a StorePaths resource, and so keeps it alive."""
+
+    api_version: str
+    kind: str
+    name: str
+    uid: str
+
+    def reference(self) -> dict[str, str]:
+        return {"apiVersion": self.api_version, "kind": self.kind, "name": self.name, "uid": self.uid}
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Watched:
+    """A kind that can name a StorePaths resource, and where its pod template's annotations are."""
+
+    api_version: str
+    kind: str
+    plural: str
+    annotations: tuple[str, ...]
+
+    @property
+    def resource(self) -> str:
+        """The kind as kr8s names it in a watch: `replicasets.apps`, or `pods` for the core group."""
+        group, _, _ = self.api_version.rpartition("/")
+        return f"{self.plural}.{group}" if group else self.plural
+
+
+# A Deployment's old ReplicaSets and a DaemonSet's or StatefulSet's ControllerRevisions are the rollback history:
+# while one names a resource, a rollback needs it. A CronJob makes Jobs later. A Pod counts only without a
+# controller, which is on this list already.
+WATCHED: Final = (
+    Watched("v1", "Pod", "pods", ("metadata", "annotations")),
+    Watched("apps/v1", "ReplicaSet", "replicasets", ("spec", "template", "metadata", "annotations")),
+    Watched(
+        "apps/v1", "ControllerRevision", "controllerrevisions", ("data", "spec", "template", "metadata", "annotations")
+    ),
+    Watched("batch/v1", "Job", "jobs", ("spec", "template", "metadata", "annotations")),
+    Watched("batch/v1", "CronJob", "cronjobs", ("spec", "jobTemplate", "spec", "template", "metadata", "annotations")),
+)
+
+
+def referenced(watched: Watched, obj: Mapping[str, Any]) -> tuple[str, str, Owner] | None:  # Any: JSON from the API
+    """The namespace and name of the StorePaths resource *obj* names, and *obj* as its owner; None when it names
+    none, or when it is a Pod that a controller owns."""
+    metadata: Mapping[str, Any] = obj.get("metadata") or {}  # Any: JSON
+    if watched.kind == "Pod" and any(ref.get("controller") for ref in metadata.get("ownerReferences") or []):
+        return None
+    node: Any = obj
+    for key in watched.annotations:
+        node = node.get(key) if isinstance(node, Mapping) else None
+    name = node.get(PATHS_ANNOTATION) if isinstance(node, Mapping) else None
+    if not isinstance(name, str):
+        return None
+    owner = Owner(watched.api_version, watched.kind, str(metadata.get("name")), str(metadata.get("uid")))
+    return str(metadata.get("namespace")), name, owner
+
+
+def owner_patch(resource: Mapping[str, Any], owner: Owner) -> dict[str, Any] | None:  # Any: JSON
+    """A merge patch that adds *owner* to the resource's owners, or None when it is one already. It carries the
+    resourceVersion: a concurrent change conflicts, and the caller reads again."""
     metadata = resource.get("metadata", {})
     owners = list(metadata.get("ownerReferences") or [])
-    if any(owner.get("uid") == pod_uid for owner in owners):
+    if any(ref.get("uid") == owner.uid for ref in owners):
         return None
-    owners.append({"apiVersion": "v1", "kind": "Pod", "name": pod_name, "uid": pod_uid})
+    owners.append(owner.reference())
     return {"metadata": {"resourceVersion": metadata.get("resourceVersion"), "ownerReferences": owners}}

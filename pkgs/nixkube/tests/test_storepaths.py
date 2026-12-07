@@ -6,7 +6,17 @@ from typing import Any
 
 import pytest
 
-from src.nri.storepaths import PathsRefused, Values, owner_patch, parse_values, substitute, substitute_container
+from src.nri.storepaths import (
+    WATCHED,
+    Owner,
+    PathsRefused,
+    Watched,
+    owner_patch,
+    parse_values,
+    referenced,
+    substitute,
+    substitute_container,
+)
 
 HELLO = "/nix/store/00000000000000000000000000000001-hello"
 CONFIG = "/nix/store/00000000000000000000000000000002-config.json"
@@ -77,21 +87,76 @@ def test_a_container_without_placeholders_changes_nothing() -> None:
     assert changed.env == {}
 
 
+OWNER = Owner("apps/v1", "ReplicaSet", "hello-5d8f", "uid-rs")
+
+
 def test_an_owner_is_added_once_and_names_the_version_it_read() -> None:
     read = resource(systems={})
-    patch = owner_patch(read, "hello-0", "uid-0")
+    patch = owner_patch(read, OWNER)
 
     assert patch == {
         "metadata": {
             "resourceVersion": "7",
-            "ownerReferences": [{"apiVersion": "v1", "kind": "Pod", "name": "hello-0", "uid": "uid-0"}],
+            "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "hello-5d8f", "uid": "uid-rs"}],
         }
     }
     read["metadata"]["ownerReferences"] = patch["metadata"]["ownerReferences"]
-    assert owner_patch(read, "hello-0", "uid-0") is None
+    assert owner_patch(read, OWNER) is None
 
 
-def test_values_say_whether_pods_own_the_resource() -> None:
-    owned = parse_values(resource(ownedByPods=True, systems={"x86_64-linux": {}}), "x86_64-linux")
+def test_an_owner_keeps_the_owners_already_there() -> None:
+    read = resource(systems={})
+    read["metadata"]["ownerReferences"] = [{"apiVersion": "batch/v1", "kind": "Job", "name": "j", "uid": "uid-job"}]
 
-    assert owned == Values(name="hello-abc", system="x86_64-linux", paths={}, owned_by_pods=True)
+    patch = owner_patch(read, OWNER)
+
+    assert patch is not None
+    assert [ref["uid"] for ref in patch["metadata"]["ownerReferences"]] == ["uid-job", "uid-rs"]
+
+
+def _watched(kind: str) -> Watched:
+    return next(w for w in WATCHED if w.kind == kind)
+
+
+def _nest(path: tuple[str, ...], leaf: dict[str, Any]) -> dict[str, Any]:  # Any: JSON
+    for key in reversed(path):
+        leaf = {key: leaf}
+    return leaf
+
+
+METADATA = {"name": "obj", "namespace": "apps", "uid": "uid-obj"}
+
+
+@pytest.mark.parametrize("kind", [w.kind for w in WATCHED])
+def test_each_kind_names_its_resource_in_its_pod_template(kind: str) -> None:
+    watched = _watched(kind)
+    obj = _nest(watched.annotations, {"nixkube.nixidae.org/paths": "hello-abc"})
+    obj.setdefault("metadata", {}).update(METADATA)
+
+    assert referenced(watched, obj) == ("apps", "hello-abc", Owner(watched.api_version, kind, "obj", "uid-obj"))
+
+
+def test_a_pod_with_a_controller_leaves_it_to_the_controller() -> None:
+    pod = {
+        "metadata": {
+            **METADATA,
+            "annotations": {"nixkube.nixidae.org/paths": "hello-abc"},
+            "ownerReferences": [{"kind": "ReplicaSet", "uid": "uid-rs", "controller": True}],
+        }
+    }
+
+    assert referenced(_watched("Pod"), pod) is None
+
+
+def test_an_object_without_the_annotation_names_nothing() -> None:
+    assert referenced(_watched("ReplicaSet"), {"metadata": METADATA, "spec": {"template": {}}}) is None
+
+
+def test_kinds_are_named_as_a_watch_names_them() -> None:
+    assert [w.resource for w in WATCHED] == [
+        "pods",
+        "replicasets.apps",
+        "controllerrevisions.apps",
+        "jobs.batch",
+        "cronjobs.batch",
+    ]
