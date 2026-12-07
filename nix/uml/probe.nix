@@ -350,7 +350,10 @@ in
       # process. `userns` and `host` run with `hostUsers` false and true,
       # `readonly` under `readOnlyRootFilesystem`. `refused` asks for a
       # chown on an emptyDir, which NRI refuses: a volume is not the root
-      # filesystem's.
+      # filesystem's. `registry` and `registry-v6` name the resource through
+      # `image` on nixkube's loopback registry, with no annotation, and pull
+      # it each time; `missing` names a resource that is not there, which the
+      # registry answers 404 (nixidae/nixidae#1878).
       rootInit =
         let
           sh = "${pkgs.busybox}/bin/sh";
@@ -408,6 +411,7 @@ in
             {
               hostUsers,
               readOnly ? false,
+              registryHost ? null,
             }:
             {
               apiVersion = "batch/v1";
@@ -421,15 +425,18 @@ in
                 backoffLimit = 0;
                 template = {
                   # The map form: this container takes the resource by name.
-                  metadata.annotations."nixkube.nixidae.org/paths" = builtins.toJSON { app = res.name; };
+                  metadata.annotations = lib.optionalAttrs (registryHost == null) {
+                    "nixkube.nixidae.org/paths" = builtins.toJSON { app = res.name; };
+                  };
                   spec = {
                     inherit hostUsers;
                     restartPolicy = "Never";
                     containers = [
                       {
                         name = "app";
-                        image = scratch;
-                        imagePullPolicy = "Never";
+                        image =
+                          if registryHost == null then scratch else "${registryHost}:13337/storepaths/nixkube/${res.name}";
+                        imagePullPolicy = if registryHost == null then "Never" else "Always";
                         securityContext = {
                           runAsUser = 1000;
                           runAsGroup = 1000;
@@ -479,8 +486,21 @@ in
                 hostUsers = false;
                 readOnly = true;
               };
+              registry = job good "registry" {
+                hostUsers = false;
+                registryHost = "localhost";
+              };
+              registry-v6 = job good "registry-v6" {
+                hostUsers = false;
+                registryHost = "[::1]";
+              };
             };
             refused = job bad "refused" { hostUsers = true; };
+            # Never created: the registry answers 404 for it.
+            missing = job (resource "probe-rootinit-missing" [ ]) "missing" {
+              hostUsers = false;
+              registryHost = "127.0.0.1";
+            };
           }
         );
       rollout = pkgs.writeText "nixkube-probe-storepaths-rollout.json" (

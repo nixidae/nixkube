@@ -611,14 +611,24 @@ def root_init_findings(said: str, *, wrote: bool, mapped: bool) -> list[str]:
 
 async def _check_root_init(api: kr8s.asyncio.Api, cp: Machine, source: str) -> None:
     """A scratch container as uid 1000, set up by NRI's root init alone (RFC-009 Proposal 7): with hostUsers false
-    and true, read-only, and refused for a chown on a volume."""
+    and true, read-only, and refused for a chown on a volume. Two Jobs name the resource through `image` on nixkube's
+    loopback registry instead of the annotation, one by IPv4 and one by IPv6, and one names a resource that is not
+    there (nixidae/nixidae#1878)."""
     probe = cast(Manifest, json.loads(await anyio.Path(source).read_text()))
-    for spec in (probe["resource"], probe["refusedResource"]):
-        await StorePaths(spec, api=api).create()
+    resources = [StorePaths(spec, api=api) for spec in (probe["resource"], probe["refusedResource"])]
+    for resource in resources:
+        await resource.create()
     # Every Job before any is deleted: the controller lets the resource go with the last Job that names it.
     jobs = {name: Job(spec, api=api) for name, spec in probe["jobs"].items()}
     for job in jobs.values():
         await job.create()
+    # The image alone names the resource to the controller too.
+    await _until_owned(
+        "the StorePaths controller to own the resource by a Job that names it only through image",
+        resources[0],
+        cp,
+        lambda owners: f"Job/{jobs['registry'].name}" in owners,
+    )
     for name, job in jobs.items():
 
         async def done(job: Job = job, name: str = name) -> tuple[bool, str]:
@@ -659,6 +669,30 @@ async def _check_root_init(api: kr8s.asyncio.Api, cp: Machine, source: str) -> N
     await until("the root init that chowns a volume to be refused", refused, READY_TIMEOUT, cp)
     await delete(job, cp)
     print("[nixkube] root init refused a chown on an emptyDir", flush=True)
+
+    missing = Job(probe["missing"], api=api)
+    await missing.create()
+
+    async def not_pulled() -> tuple[bool, str]:
+        pods = await job_pods(api, missing.name)
+        waiting = [
+            s.get("state", {}).get("waiting", {})
+            for p in pods
+            for s in raw(p).get("status", {}).get("containerStatuses", [])
+        ]
+        events = [
+            str(raw(e).get("message", ""))
+            for p in pods
+            for e in await listed(Event, api, namespace="nixkube", field_selector=f"involvedObject.name={p.name}")
+        ]
+        pulled_no = any(w.get("reason") in ("ErrImagePull", "ImagePullBackOff") for w in waiting) and any(
+            "not found" in m for m in events + [w.get("message", "") for w in waiting]
+        )
+        return pulled_no, f"{pod_summary(pods)} {waiting} {events}"
+
+    await until("the registry to answer 404 for a resource that is not there", not_pulled, READY_TIMEOUT, cp)
+    await delete(missing, cp)
+    print("[nixkube] the registry answered 404 for a StorePaths that is not there", flush=True)
 
 
 async def _owners(resource: APIObject) -> set[str]:
