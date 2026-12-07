@@ -7,6 +7,13 @@
   # own lock only answers when nobody did (#79).
   _module.args.sources = lib.mkDefault (import ../nix/sources.nix);
 
+  # Helpers for the modules that render workloads next to nixkube: whoever
+  # imports nixkube gets them, enabled or not, so a component can name them
+  # unconditionally. `storePaths`: ../nix/storepaths.nix.
+  _module.args.nixkubeLib = {
+    storePaths = import ../nix/storepaths.nix { inherit lib; };
+  };
+
   imports = [
     ./options.nix
     ./assertions.nix

@@ -3,6 +3,7 @@
 /**
   A StorePaths resource named by the hash of its spec, and the annotation a
   pod names it with (RFC-009 Proposal 6, a prototype; `kubenix/storepaths.nix`).
+  Modules reach it as the module argument `nixkubeLib.storePaths`.
 
   A change to any path changes the name, so the pod template changes with it
   and the workload rolls. nixkube's StorePaths controller makes each
