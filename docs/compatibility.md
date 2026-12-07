@@ -114,6 +114,34 @@ What each mount path gives a pod. `ro` and `rw` are the NRI modes.
 | containerd's NRI validator off, or without `reject_namespace_adjustment` and `reject_custom_seccomp_adjustment` | The runner template's adjustments are refused. |
 | `required_plugins` in containerd's NRI validator | Optional. With `nixkube` listed, containerd refuses a pod the plugin did not see, in place of starting it without `/nix`. |
 
+## StorePaths through `image`: the loopback registry
+
+A container names its StorePaths resource with
+`image: localhost:13337/storepaths/<namespace>/<name>`, in place of the
+`nixkube.nixidae.org/paths` annotation. The NRI plugin serves a 5 KB image
+under every such name, on the node's loopback. Options:
+`nixkube.nri.registry.{enable,port,imageAnnotations}`.
+
+| needs | without it |
+| --- | --- |
+| The NRI route | Required. CSI reads only the annotation. |
+| Port 13337 free on the host's `127.0.0.1` or `::1` | The plugin binds each loopback it can and logs the other. With neither, it does not start, and the error names `NIXKUBE_REGISTRY_PORT`. |
+| containerd: nothing | containerd tries HTTPS on a loopback registry and does not verify it. Measured on 2.4.1. |
+| CRI-O: `/etc/containers` on the host | The plugin writes its CA to `/etc/containers/certs.d/<host:port>/ca.crt` at each start, and CRI-O reads it on each pull. Without the directory, CRI-O refuses the registry's certificate. Measured on 1.37.2. |
+| CRI-O: the name `localhost` | CRI-O 1.37.2 refuses `[::1]:13337/...` as an invalid reference, before any request. `localhost` reaches `::1` through the node's `/etc/hosts`. containerd takes either. |
+| The runtime's image annotation: `io.kubernetes.cri.image-name` (containerd), `io.kubernetes.cri-o.ImageName` (CRI-O) | Fallback: the plugin reads the pod from the API server. |
+
+- A name whose resource is not there answers 404. The pod shows
+  `ErrImagePull` with "StorePaths <namespace>/<name> is not there", and the
+  kubelet tries again.
+- The served image has an image ID of its own, not the published scratch
+  image's. The kubelet records each pulled image ID with the names it
+  pulled under (KEP-2535). A shared ID made the preloaded scratch image fail
+  with `ErrImageNeverPull` under `imagePullPolicy: Never` (measured on
+  Kubernetes 1.37.1).
+- A container that names one resource in the annotation and another in
+  `image` is refused. So is an image that names another namespace.
+
 ## Kubernetes and the kubelet
 
 | needs | without it |

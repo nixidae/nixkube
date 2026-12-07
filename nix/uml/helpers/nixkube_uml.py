@@ -567,7 +567,7 @@ async def check_store_paths(api: kr8s.asyncio.Api, cp: Machine, settings: Settin
     await _check_store_paths_job(api, cp, settings["probeStorePathsJob"])
     await _check_store_paths_csi(api, cp, settings["probeStorePathsCsi"])
     await _check_store_paths_rollout(api, cp, settings["probeStorePathsRollout"])
-    await _check_root_init(api, cp, settings["probeRootInit"])
+    await _check_root_init(api, cp, settings["probeRootInit"], settings["cri"])
 
 
 # What `stat -c '%u %g %a'` must say in a scratch container that root init set up, as uid 1000, in either user
@@ -609,7 +609,12 @@ def root_init_findings(said: str, *, wrote: bool, mapped: bool) -> list[str]:
     return wrong
 
 
-async def _check_root_init(api: kr8s.asyncio.Api, cp: Machine, source: str) -> None:
+# CRI-O 1.37.2 refuses an IPv6 literal in an image name before it reaches the network: "prepare temp auth file:
+# parse image name: invalid reference format". `localhost` reaches the registry's ::1 there.
+IPV6_LITERAL_REFUSED = {"crio": "invalid reference format"}
+
+
+async def _check_root_init(api: kr8s.asyncio.Api, cp: Machine, source: str, cri: str) -> None:
     """A scratch container as uid 1000, set up by NRI's root init alone (RFC-009 Proposal 7): with hostUsers false
     and true, read-only, and refused for a chown on a volume. Two Jobs name the resource through `image` on nixkube's
     loopback registry instead of the annotation, one by IPv4 and one by IPv6, and one names a resource that is not
@@ -620,6 +625,8 @@ async def _check_root_init(api: kr8s.asyncio.Api, cp: Machine, source: str) -> N
         await resource.create()
     # Every Job before any is deleted: the controller lets the resource go with the last Job that names it.
     jobs = {name: Job(spec, api=api) for name, spec in probe["jobs"].items()}
+    v6_refusal = IPV6_LITERAL_REFUSED.get(cri)
+    v6_refused = jobs.pop("registry-v6") if v6_refusal else None
     for job in jobs.values():
         await job.create()
     # The image alone names the resource to the controller too.
@@ -670,29 +677,45 @@ async def _check_root_init(api: kr8s.asyncio.Api, cp: Machine, source: str) -> N
     await delete(job, cp)
     print("[nixkube] root init refused a chown on an emptyDir", flush=True)
 
+    if v6_refused is not None and v6_refusal is not None:
+        await v6_refused.create()
+        await _until_pull_fails(api, cp, v6_refused, v6_refusal, f"{cri} to refuse an IPv6 literal in an image name")
+        await delete(v6_refused, cp)
+        print(f"[nixkube] {cri} refuses [::1] in an image name: {v6_refusal}", flush=True)
+
     missing = Job(probe["missing"], api=api)
     await missing.create()
 
-    async def not_pulled() -> tuple[bool, str]:
-        pods = await job_pods(api, missing.name)
+    # containerd says "not found", CRI-O "manifest unknown".
+    await _until_pull_fails(
+        api, cp, missing, ("not found", "manifest unknown"), "the registry to answer 404 for a resource that is not there"
+    )
+    await delete(missing, cp)
+    print("[nixkube] the registry answered 404 for a StorePaths that is not there", flush=True)
+
+
+async def _until_pull_fails(
+    api: kr8s.asyncio.Api, cp: Machine, job: Job, says: str | tuple[str, ...], what: str
+) -> None:
+    """Until *job*'s pod fails to pull its image with a message that holds one of *says*."""
+    wanted = (says,) if isinstance(says, str) else says
+
+    async def failed() -> tuple[bool, str]:
+        pods = await job_pods(api, job.name)
         waiting = [
             s.get("state", {}).get("waiting", {})
             for p in pods
             for s in raw(p).get("status", {}).get("containerStatuses", [])
         ]
-        events = [
+        messages = [w.get("message", "") for w in waiting] + [
             str(raw(e).get("message", ""))
             for p in pods
             for e in await listed(Event, api, namespace="nixkube", field_selector=f"involvedObject.name={p.name}")
         ]
-        pulled_no = any(w.get("reason") in ("ErrImagePull", "ImagePullBackOff") for w in waiting) and any(
-            "not found" in m for m in events + [w.get("message", "") for w in waiting]
-        )
-        return pulled_no, f"{pod_summary(pods)} {waiting} {events}"
+        pulling_failed = any(w.get("reason") in ("ErrImagePull", "ImagePullBackOff") for w in waiting)
+        return pulling_failed and any(s in m for s in wanted for m in messages), f"{pod_summary(pods)} {messages}"
 
-    await until("the registry to answer 404 for a resource that is not there", not_pulled, READY_TIMEOUT, cp)
-    await delete(missing, cp)
-    print("[nixkube] the registry answered 404 for a StorePaths that is not there", flush=True)
+    await until(what, failed, READY_TIMEOUT, cp)
 
 
 async def _owners(resource: APIObject) -> set[str]:
