@@ -25,6 +25,7 @@
 {
   pkgs,
   lib,
+  dinix,
 }:
 let
   system = pkgs.stdenv.hostPlatform.system;
@@ -344,6 +345,144 @@ in
           };
         }
       );
+      # Root init (RFC-009 Proposal 7): a scratch container as uid 1000 gets
+      # its accounts, /tmp, its home and /bin/sh from NRI, with no init
+      # process. `userns` and `host` run with `hostUsers` false and true,
+      # `readonly` under `readOnlyRootFilesystem`. `refused` asks for a
+      # chown on an emptyDir, which NRI refuses: a volume is not the root
+      # filesystem's.
+      rootInit =
+        let
+          sh = "${pkgs.busybox}/bin/sh";
+          rootInit = import ../rootinit.nix { inherit lib dinix; };
+          resource =
+            name: modules:
+            import ../storepaths.nix { inherit lib; } {
+              inherit name;
+              namespace = "nixkube";
+              systems.${system} = {
+                SH = sh;
+                result = pkgs.busybox;
+              };
+              init.${system} = rootInit {
+                inherit pkgs;
+                modules = [
+                  {
+                    rootInit = {
+                      users.app = {
+                        uid = 1000;
+                        gid = 1000;
+                      };
+                      groups.app.gid = 1000;
+                      links."/bin/sh" = sh;
+                      links."/tmp/sh" = sh;
+                      mustExist."/data".kind = "dir";
+                    };
+                  }
+                ]
+                ++ modules;
+              };
+            };
+          good = resource "probe-rootinit" [ { rootInit.dirs."/data".mode = "0777"; } ];
+          bad = resource "probe-rootinit-refused" [
+            {
+              rootInit.dirs."/data" = {
+                mode = "0700";
+                uid = 1000;
+              };
+            }
+          ];
+          paths = [
+            "/etc/passwd"
+            "/etc/shadow"
+            "/tmp"
+            "/var/tmp"
+            "/home/app"
+            "/root"
+            "/bin/sh"
+            "/tmp/sh"
+            "/data"
+          ];
+          job =
+            res: name:
+            {
+              hostUsers,
+              readOnly ? false,
+            }:
+            {
+              apiVersion = "batch/v1";
+              kind = "Job";
+              metadata = {
+                generateName = "probe-rootinit-${name}-";
+                namespace = "nixkube";
+                labels."app.kubernetes.io/component" = "uml-probe";
+              };
+              spec = {
+                backoffLimit = 0;
+                template = {
+                  # The map form: this container takes the resource by name.
+                  metadata.annotations."nixkube.nixidae.org/paths" = builtins.toJSON { app = res.name; };
+                  spec = {
+                    inherit hostUsers;
+                    restartPolicy = "Never";
+                    containers = [
+                      {
+                        name = "app";
+                        image = scratch;
+                        imagePullPolicy = "Never";
+                        securityContext = {
+                          runAsUser = 1000;
+                          runAsGroup = 1000;
+                          readOnlyRootFilesystem = readOnly;
+                        };
+                        command = [
+                          (res.placeholder "SH")
+                          "-c"
+                          (lib.concatStringsSep " && " (
+                            [
+                              "id"
+                              "echo uid_map $(cat /proc/self/uid_map)"
+                              "echo HOME=$HOME"
+                              "stat -c 'stat %n %u %g %a' ${lib.concatStringsSep " " paths}"
+                              "/tmp/sh -c 'echo followed /tmp/sh'"
+                            ]
+                            ++ lib.optional (!readOnly) "touch /var/tmp/w $HOME/w && echo wrote"
+                          ))
+                        ];
+                        volumeMounts = [
+                          {
+                            name = "data";
+                            mountPath = "/data";
+                          }
+                        ];
+                      }
+                    ];
+                    volumes = [
+                      {
+                        name = "data";
+                        emptyDir = { };
+                      }
+                    ];
+                  };
+                };
+              };
+            };
+        in
+        pkgs.writeText "nixkube-probe-rootinit.json" (
+          builtins.toJSON {
+            inherit (good) resource;
+            refusedResource = bad.resource;
+            jobs = {
+              userns = job good "userns" { hostUsers = false; };
+              host = job good "host" { hostUsers = true; };
+              readonly = job good "readonly" {
+                hostUsers = false;
+                readOnly = true;
+              };
+            };
+            refused = job bad "refused" { hostUsers = true; };
+          }
+        );
       rollout = pkgs.writeText "nixkube-probe-storepaths-rollout.json" (
         builtins.toJSON {
           a = {

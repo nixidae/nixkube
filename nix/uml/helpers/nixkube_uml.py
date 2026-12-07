@@ -567,6 +567,98 @@ async def check_store_paths(api: kr8s.asyncio.Api, cp: Machine, settings: Settin
     await _check_store_paths_job(api, cp, settings["probeStorePathsJob"])
     await _check_store_paths_csi(api, cp, settings["probeStorePathsCsi"])
     await _check_store_paths_rollout(api, cp, settings["probeStorePathsRollout"])
+    await _check_root_init(api, cp, settings["probeRootInit"])
+
+
+# What `stat -c '%u %g %a'` must say in a scratch container that root init set up, as uid 1000, in either user
+# namespace mode: ids are the container's own. Links show as 777; /data is an emptyDir, whose owner the kubelet
+# decides.
+ROOT_INIT_STAT = {
+    "/etc/passwd": "0 0 644",
+    "/etc/shadow": "0 0 600",
+    "/tmp": "0 0 1777",
+    "/var/tmp": "0 0 1777",
+    "/home/app": "1000 1000 700",
+    "/root": "0 0 700",
+    "/bin/sh": "0 0 777",
+    "/tmp/sh": "0 0 777",
+}
+
+
+def root_init_findings(said: str, *, wrote: bool, mapped: bool) -> list[str]:
+    """What a root init probe's output gets wrong; empty when it is all there. *mapped*: the pod runs with
+    hostUsers false, so its root is not the node's."""
+    wrong = []
+    uid_map = next((line.split()[1:] for line in said.splitlines() if line.startswith("uid_map ")), [])
+    if mapped != (uid_map[:2] != ["0", "0"]):
+        wrong.append(f"uid_map is {' '.join(uid_map)}, and the pod {'has' if mapped else 'has no'} hostUsers false")
+    if "uid=1000(app) gid=1000(app)" not in said:
+        wrong.append("id does not name uid 1000 as app")
+    if "HOME=/home/app" not in said:
+        wrong.append("HOME is not /home/app")
+    found = {fields[1]: " ".join(fields[2:]) for line in said.splitlines() if (fields := line.split())[:1] == ["stat"]}
+    wrong += [
+        f"{path} is {found.get(path)}, not {want}" for path, want in ROOT_INIT_STAT.items() if found.get(path) != want
+    ]
+    if not found.get("/data", "").endswith(" 777"):
+        wrong.append(f"/data is {found.get('/data')}, not mode 777")
+    if "followed /tmp/sh" not in said:
+        wrong.append("uid 1000 could not follow the link in /tmp")
+    if wrote != ("wrote" in said):
+        wrong.append("wrote to /var/tmp and the home" if not wrote else "could not write to /var/tmp and the home")
+    return wrong
+
+
+async def _check_root_init(api: kr8s.asyncio.Api, cp: Machine, source: str) -> None:
+    """A scratch container as uid 1000, set up by NRI's root init alone (RFC-009 Proposal 7): with hostUsers false
+    and true, read-only, and refused for a chown on a volume."""
+    probe = cast(Manifest, json.loads(await anyio.Path(source).read_text()))
+    for spec in (probe["resource"], probe["refusedResource"]):
+        await StorePaths(spec, api=api).create()
+    # Every Job before any is deleted: the controller lets the resource go with the last Job that names it.
+    jobs = {name: Job(spec, api=api) for name, spec in probe["jobs"].items()}
+    for job in jobs.values():
+        await job.create()
+    for name, job in jobs.items():
+
+        async def done(job: Job = job, name: str = name) -> tuple[bool, str]:
+            await job.refresh()
+            status = raw(job).get("status", {})
+            pods = await job_pods(api, job.name)
+            if status.get("failed"):
+                said = await job_logs(api, job.name, "app")
+                raise MachineError(f"[cp] the root init Job {name} failed.\n{pod_summary(pods)}\n{said}")
+            return bool(status.get("succeeded")), f"{job.name}: {pod_summary(pods)}"
+
+        await until(f"the root init Job {name}", done, READY_TIMEOUT, cp)
+        said = await job_logs(api, job.name, "app")
+        if wrong := root_init_findings(said, wrote=name != "readonly", mapped=name != "host"):
+            raise MachineError(f"[cp] root init {name}: {'; '.join(wrong)}\n{said}")
+        print(f"[nixkube] root init {name}: {' '.join(said.split())[:300]}", flush=True)
+    for job in jobs.values():
+        await delete(job, cp)
+
+    job = Job(probe["refused"], api=api)
+    await job.create()
+
+    async def refused() -> tuple[bool, str]:
+        pods = await job_pods(api, job.name)
+        events = [
+            str(raw(e).get("message", "")) + str(raw(e).get("note", ""))
+            for p in pods
+            for e in await listed(Event, api, namespace="nixkube", field_selector=f"involvedObject.name={p.name}")
+        ]
+        said = [
+            s.get("state", {}).get("waiting", {}).get("message", "")
+            + s.get("state", {}).get("terminated", {}).get("message", "")
+            for p in pods
+            for s in raw(p).get("status", {}).get("containerStatuses", [])
+        ]
+        return any("is on a volume" in m for m in events + said), f"{pod_summary(pods)} {said} {events}"
+
+    await until("the root init that chowns a volume to be refused", refused, READY_TIMEOUT, cp)
+    await delete(job, cp)
+    print("[nixkube] root init refused a chown on an emptyDir", flush=True)
 
 
 async def _owners(resource: APIObject) -> set[str]:

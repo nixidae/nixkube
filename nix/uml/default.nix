@@ -55,7 +55,7 @@ let
   # what makes Nix inside the guest agree the paths are real.
   manifestFile = manifest.manifestYAMLFile;
 
-  probes = pkgs.callPackage ./probe.nix { };
+  probes = pkgs.callPackage ./probe.nix { inherit (sources) dinix; };
 
   # `nixkube.hostMountPath` in ./manifest.nix. The driver's own paths are
   # relative to it, and `settings.hostMountPath` below tells the test where
@@ -567,6 +567,7 @@ vivarium.mkTest (
           settings.probeStorePathsJob
           settings.probeStorePathsCsi
           settings.probeStorePathsRollout
+          settings.probeRootInit
           settings.residentCat
           settings.workloadStorePath
           settings.buildPodSeccomp
@@ -589,6 +590,8 @@ vivarium.mkTest (
       probeStorePathsJob = "${probes.storePaths.job}";
       probeStorePathsCsi = "${probes.storePaths.csi}";
       probeStorePathsRollout = "${probes.storePaths.rollout}";
+      # A scratch container's root init from its StorePaths (RFC-009 Proposal 7).
+      probeRootInit = "${probes.storePaths.rootInit}";
 
       # What to run inside the resident pod to ask whether it still has what
       # it was given. The first only resolves through the CSI volume; the
