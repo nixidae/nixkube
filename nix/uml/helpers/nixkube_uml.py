@@ -38,6 +38,7 @@ from kr8s.asyncio.objects import (
     Event,
     Job,
     Pod,
+    ReplicaSet,
     Service,
     StatefulSet,
     new_class,
@@ -555,70 +556,132 @@ async def check_result(api: kr8s.asyncio.Api, cp: Machine, settings: Settings) -
 
 
 async def check_store_paths(api: kr8s.asyncio.Api, cp: Machine, settings: Settings) -> None:
-    """Pods whose spec names placeholders, and a StorePaths resource that holds this system's paths (RFC-009
-    Proposal 6 of solid-kubernetes). Three hellos: the kubelet's `$(HELLO)`, the shell's `$HELLO`, and the result.
+    """Pods whose spec names placeholders, and StorePaths resources that hold this system's paths (RFC-009
+    Proposal 6 of solid-kubernetes). Each pod prints three hellos: the kubelet's `$(HELLO)`, the shell's `$HELLO`,
+    and the result.
 
-    `hashed`: the pod comes first. Its container fails until the resource is there, and the kubelet tries again:
-    an apply needs no order. `owned`: NRI adds the pod to the resource's owners, and the garbage collector deletes
-    the resource with the Job's pods.
+    The Job comes before its resource: its container is refused until the resource is there, and the kubelet
+    tries again, so an apply needs no order. Then nixkube's StorePaths controller keeps each resource alive
+    exactly as long as something can start a pod from it.
     """
-    for variant in ("hashed", "owned"):
-        await _check_store_paths(api, cp, settings[f"probeStorePaths{variant.title()}"], variant)
+    await _check_store_paths_job(api, cp, settings["probeStorePathsJob"])
+    await _check_store_paths_rollout(api, cp, settings["probeStorePathsRollout"])
 
 
-async def _check_store_paths(api: kr8s.asyncio.Api, cp: Machine, source: str, variant: str) -> None:
+async def _owners(resource: APIObject) -> set[str]:
+    """The kinds and names that own *resource*, as `Kind/name`; empty once it is gone."""
+    try:
+        await resource.refresh()
+    except kr8s.NotFoundError:
+        return set()
+    return {f"{o['kind']}/{o['name']}" for o in raw(resource)["metadata"].get("ownerReferences", [])}
+
+
+async def _until_owned(what: str, resource: APIObject, cp: Machine, check: Callable[[set[str]], bool]) -> None:
+    async def owned() -> tuple[bool, str]:
+        owners = await _owners(resource)
+        return check(owners), f"{resource.name}: {sorted(owners) or 'no owners, or gone'}"
+
+    await until(what, owned, READY_TIMEOUT, cp)
+
+
+async def _gone(what: str, resource: APIObject, cp: Machine) -> None:
+    async def gone() -> tuple[bool, str]:
+        try:
+            await resource.refresh()
+        except kr8s.NotFoundError:
+            return True, "gone"
+        return False, f"{resource.name} owned by {raw(resource)['metadata'].get('ownerReferences')}"
+
+    await until(what, gone, READY_TIMEOUT, cp)
+
+
+async def _check_store_paths_job(api: kr8s.asyncio.Api, cp: Machine, source: str) -> None:
     probe = cast(Manifest, json.loads(await anyio.Path(source).read_text()))
     resource = StorePaths(probe["resource"], api=api)
-    if variant == "owned":
-        await resource.create()
     job = Job(probe["job"], api=api)
     await job.create()
-    if variant == "hashed":
 
-        async def refused() -> tuple[bool, str]:
-            pods = await job_pods(api, job.name)
-            said = [
-                s.get("state", {}).get("waiting", {}).get("message", "")
-                for p in pods
-                for s in raw(p).get("status", {}).get("containerStatuses", [])
-            ]
-            return any("is not there" in m for m in said), f"{pod_summary(pods)} {said}"
+    async def refused() -> tuple[bool, str]:
+        pods = await job_pods(api, job.name)
+        said = [
+            s.get("state", {}).get("waiting", {}).get("message", "")
+            for p in pods
+            for s in raw(p).get("status", {}).get("containerStatuses", [])
+        ]
+        return any("is not there" in m for m in said), f"{pod_summary(pods)} {said}"
 
-        await until("the pod refused for want of its StorePaths", refused, READY_TIMEOUT, cp)
-        await resource.create()
+    await until("the pod refused for want of its StorePaths", refused, READY_TIMEOUT, cp)
+    await resource.create()
 
     async def done() -> tuple[bool, str]:
         await job.refresh()
         status = raw(job).get("status", {})
         pods = await job_pods(api, job.name)
         if status.get("failed"):
-            raise MachineError(f"[cp] the {variant} StorePaths probe failed.\n{pod_summary(pods)}")
+            raise MachineError(f"[cp] the StorePaths Job failed.\n{pod_summary(pods)}")
         return bool(status.get("succeeded")), f"{job.name}: {pod_summary(pods)}"
 
-    await until(f"the {variant} StorePaths probe", done, READY_TIMEOUT, cp)
+    await until("the StorePaths Job", done, READY_TIMEOUT, cp)
     said = await job_logs(api, job.name, "storepaths")
     if said.count("Hello, world!") != 3:
-        raise MachineError(f"[cp] the {variant} StorePaths probe ran, and not three hellos:\n{said}")
-    if variant == "owned":
-        await resource.refresh()
-        owners = {o["uid"] for o in raw(resource)["metadata"].get("ownerReferences", [])}
-        pods = {raw(p)["metadata"]["uid"] for p in await job_pods(api, job.name)}
-        if not pods or not pods <= owners:
-            raise MachineError(f"[cp] the pods {pods} do not own {resource.name}: {owners}")
-        await delete(job, cp)
+        raise MachineError(f"[cp] the StorePaths Job ran, and not three hellos:\n{said}")
+    await _until_owned("the Job to own its StorePaths", resource, cp, lambda owners: f"Job/{job.name}" in owners)
+    await delete(job, cp)
+    await _gone("the garbage collector to delete the Job's StorePaths", resource, cp)
+    print(f"[nixkube] a Job ran from StorePaths {resource.name}, which went with it", flush=True)
 
-        async def collected() -> tuple[bool, str]:
-            try:
-                await resource.refresh()
-            except kr8s.NotFoundError:
-                return True, "gone"
-            return False, f"{resource.name} owned by {raw(resource)['metadata'].get('ownerReferences')}"
 
-        await until("the garbage collector to delete the StorePaths with its pods", collected, READY_TIMEOUT, cp)
-    else:
-        await delete(job, cp)
-        await delete(resource, cp)
-    print(f"[nixkube] a pod ran from StorePaths {resource.name} ({variant})", flush=True)
+async def _check_store_paths_rollout(api: kr8s.asyncio.Api, cp: Machine, source: str) -> None:
+    probe = cast(Manifest, json.loads(await anyio.Path(source).read_text()))
+    a = StorePaths(probe["a"]["resource"], api=api)
+    b = StorePaths(probe["b"]["resource"], api=api)
+
+    async def rolled(want: str) -> tuple[bool, str]:
+        pods = await listed(Pod, api, namespace=NAMESPACE, label_selector={"app": "probe-storepaths-rollout"})
+        ready = [
+            p
+            for p in pods
+            if raw(p)["metadata"].get("annotations", {}).get("nixkube.nixidae.org/paths") == want
+            and pod_ready(raw(p)) == "1/1"
+        ]
+        return len(ready) == 1 and len(pods) == 1, pod_summary(pods)
+
+    async def replica_sets() -> dict[str, str]:
+        """Each ReplicaSet's name, by the StorePaths its template names."""
+        found = await listed(ReplicaSet, api, namespace=NAMESPACE, label_selector={"app": "probe-storepaths-rollout"})
+        return {
+            raw(rs)["spec"]["template"]["metadata"]["annotations"]["nixkube.nixidae.org/paths"]: rs.name for rs in found
+        }
+
+    await a.create()
+    deployment = await apply(api, probe["a"]["deployment"])
+    await until("the Deployment on StorePaths a", lambda: rolled(a.name), READY_TIMEOUT, cp)
+    first = (await replica_sets())[a.name]
+    await _until_owned("a's ReplicaSet to own a", a, cp, lambda owners: f"ReplicaSet/{first}" in owners)
+
+    # A package moved: the render names b, and a is no longer in it.
+    await b.create()
+    await apply(api, probe["b"]["deployment"])
+    await until("the Deployment on StorePaths b", lambda: rolled(b.name), READY_TIMEOUT, cp)
+    second = (await replica_sets())[b.name]
+    await _until_owned("b's ReplicaSet to own b", b, cp, lambda owners: f"ReplicaSet/{second}" in owners)
+    if f"ReplicaSet/{first}" not in await _owners(a):
+        raise MachineError(f"[cp] the old ReplicaSet {first} no longer keeps {a.name}, and a rollback needs it")
+
+    # Without history, the old ReplicaSet goes, and a with it.
+    patched = probe["b"]["deployment"]
+    patched["spec"]["revisionHistoryLimit"] = 0
+    await apply(api, patched)
+    await _gone("the garbage collector to delete a with its ReplicaSet", a, cp)
+    if f"ReplicaSet/{second}" not in await _owners(b):
+        raise MachineError(f"[cp] {b.name} lost its owner when the old ReplicaSet went")
+
+    await delete(deployment, cp)
+    await _gone("the garbage collector to delete b with the Deployment", b, cp)
+    print(
+        f"[nixkube] a rollout from StorePaths {a.name} to {b.name} kept a for its history, then let both go", flush=True
+    )
 
 
 # What `nri/server.py` says when a runtime keeps the container out of reach.

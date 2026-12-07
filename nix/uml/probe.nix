@@ -190,72 +190,119 @@ in
   # placeholders, and NRI replaces them with this system's entries. `$(HELLO)`
   # is the kubelet's expansion of the env value, which reaches NRI as the
   # placeholder; `$HELLO` is the shell's, of the env NRI replaced. The other
-  # system's entries are paths no store holds. `owned`: NRI adds the pod to
-  # the resource's owners, and the garbage collector deletes the resource
-  # with the Job's pods.
-  storePaths = lib.genAttrs [ "hashed" "owned" ] (
-    variant:
+  # system's entries are paths no store holds.
+  #
+  # `job`: one resource and a Job. `rollout`: a Deployment moved from
+  # resource `a` to `b`, as a change to a package moves its hash.
+  storePaths =
     let
       other = if system == "x86_64-linux" then "aarch64-linux" else "x86_64-linux";
       missing = "/nix/store/00000000000000000000000000000000-not-on-this-node";
-      paths = import ../storepaths.nix { inherit lib; } {
-        name = "probe-${variant}";
-        namespace = "nixkube";
-        ownedByPods = variant == "owned";
-        systems = {
-          ${system} = {
-            SH = "${pkgs.busybox}/bin/sh";
-            HELLO = lib.getExe pkgs.hello;
-            result = pkgs.hello;
+      storePaths =
+        name: extra:
+        import ../storepaths.nix { inherit lib; } {
+          inherit name;
+          namespace = "nixkube";
+          systems = {
+            ${system} = {
+              SH = "${pkgs.busybox}/bin/sh";
+              SLEEP = "${pkgs.busybox}/bin/sleep";
+              HELLO = lib.getExe pkgs.hello;
+              result = pkgs.hello;
+            }
+            // extra;
+            ${other} = {
+              SH = "${missing}/bin/sh";
+              SLEEP = "${missing}/bin/sleep";
+              HELLO = "${missing}/bin/hello";
+              result = missing;
+            };
           };
-          ${other} = {
-            SH = "${missing}/bin/sh";
-            HELLO = "${missing}/bin/hello";
-            result = missing;
+        };
+      container = paths: then': {
+        name = "storepaths";
+        image = scratch;
+        imagePullPolicy = "Never";
+        env =
+          map
+            (name: {
+              inherit name;
+              value = paths.placeholder name;
+            })
+            [
+              "HELLO"
+              "SLEEP"
+            ];
+        command = [
+          (paths.placeholder "SH")
+          "-c"
+          "$(HELLO) && \"$HELLO\" && /nix/var/result/bin/hello${then'}"
+        ];
+      };
+      job = storePaths "probe-job" { };
+      a = storePaths "probe-rollout" { };
+      b = storePaths "probe-rollout" { VARIANT = pkgs.writeText "nixkube-probe-variant-b" "b"; };
+      deployment = paths: {
+        apiVersion = "apps/v1";
+        kind = "Deployment";
+        metadata = {
+          name = "probe-storepaths-rollout";
+          namespace = "nixkube";
+          labels."app.kubernetes.io/component" = "uml-probe";
+        };
+        spec = {
+          replicas = 1;
+          revisionHistoryLimit = 1;
+          selector.matchLabels.app = "probe-storepaths-rollout";
+          template = {
+            metadata = {
+              labels.app = "probe-storepaths-rollout";
+              inherit (paths) annotations;
+            };
+            spec = {
+              terminationGracePeriodSeconds = 1;
+              containers = [ (container paths " && exec \"$SLEEP\" 3600") ];
+            };
           };
         };
       };
     in
-    pkgs.writeText "nixkube-probe-storepaths-${variant}.json" (
-      builtins.toJSON {
-        inherit (paths) resource;
-        job = {
-          apiVersion = "batch/v1";
-          kind = "Job";
-          metadata = {
-            generateName = "probe-storepaths-${variant}-";
-            namespace = "nixkube";
-            labels."app.kubernetes.io/component" = "uml-probe";
-          };
-          spec = {
-            backoffLimit = 0;
-            template = {
-              metadata = { inherit (paths) annotations; };
-              spec = {
-                restartPolicy = "Never";
-                containers = [
-                  {
-                    name = "storepaths";
-                    image = scratch;
-                    imagePullPolicy = "Never";
-                    env = [
-                      {
-                        name = "HELLO";
-                        value = paths.placeholder "HELLO";
-                      }
-                    ];
-                    command = [
-                      (paths.placeholder "SH")
-                      "-c"
-                      "$(HELLO) && \"$HELLO\" && /nix/var/result/bin/hello"
-                    ];
-                  }
-                ];
+    {
+      job = pkgs.writeText "nixkube-probe-storepaths-job.json" (
+        builtins.toJSON {
+          inherit (job) resource;
+          job = {
+            apiVersion = "batch/v1";
+            kind = "Job";
+            metadata = {
+              generateName = "probe-storepaths-job-";
+              namespace = "nixkube";
+              labels."app.kubernetes.io/component" = "uml-probe";
+            };
+            spec = {
+              backoffLimit = 0;
+              template = {
+                metadata = { inherit (job) annotations; };
+                spec = {
+                  restartPolicy = "Never";
+                  containers = [ (container job "") ];
+                };
               };
             };
           };
-        };
-      }
-    )
-  );
+        }
+      );
+      rollout = pkgs.writeText "nixkube-probe-storepaths-rollout.json" (
+        builtins.toJSON {
+          a = {
+            inherit (a) resource;
+            deployment = deployment a;
+          };
+          b = {
+            inherit (b) resource;
+            deployment = deployment b;
+          };
+        }
+      );
+    };
 }

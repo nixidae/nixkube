@@ -564,8 +564,8 @@ vivarium.mkTest (
           settings.probeRo
           settings.probeRw
           settings.probeResult
-          settings.probeStorePathsHashed
-          settings.probeStorePathsOwned
+          settings.probeStorePathsJob
+          settings.probeStorePathsRollout
           settings.residentCat
           settings.workloadStorePath
           settings.buildPodSeccomp
@@ -584,9 +584,9 @@ vivarium.mkTest (
       probeRw = "${probes.rw}";
       # A pod whose command is under /nix/var/result alone.
       probeResult = "${probes.result}";
-      # A StorePaths resource and a pod with placeholders, by name and by owner.
-      probeStorePathsHashed = "${probes.storePaths.hashed}";
-      probeStorePathsOwned = "${probes.storePaths.owned}";
+      # StorePaths resources: a Job's, and a Deployment's across a rollout.
+      probeStorePathsJob = "${probes.storePaths.job}";
+      probeStorePathsRollout = "${probes.storePaths.rollout}";
 
       # What to run inside the resident pod to ask whether it still has what
       # it was given. The first only resolves through the CSI volume; the
