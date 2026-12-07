@@ -38,6 +38,11 @@ dependencies = [
   "opentelemetry-api",
   "opentelemetry-sdk",
   "opentelemetry-exporter-otlp-proto-http",
+  # The loopback registry (`nri/registry.py`): HTTP/1.1 over anyio's TLS, and
+  # the CA it makes at each start. Both were in the closure already, under
+  # httpx and kr8s.
+  "h11",
+  "cryptography",
 ]
 
 [project.scripts]

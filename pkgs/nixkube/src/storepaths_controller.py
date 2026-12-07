@@ -25,6 +25,7 @@ import structlog
 from kr8s import ALL, NotFoundError, ServerError
 from kr8s.asyncio.objects import APIObject, new_class
 
+from .constants import NIXKUBE_REGISTRY_PORT
 from .nri.storepaths import GROUP, KIND, PLURAL, VERSION, WATCHED, Owner, Watched, owner_patch, referenced
 
 if TYPE_CHECKING:
@@ -100,7 +101,7 @@ class Controller:
 
     async def _watch_users(self, watched: Watched) -> None:
         async for event, obj in self.api.watch(watched.resource, namespace=ALL):
-            found = referenced(watched, obj.raw)
+            found = referenced(watched, obj.raw, NIXKUBE_REGISTRY_PORT)
             if found is None:
                 continue
             namespace, names, owner = found

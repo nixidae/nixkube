@@ -235,6 +235,7 @@ in
                   ];
                   env = lib.mkNamedList {
                     NAMESPACE.valueFrom.fieldRef.fieldPath = "metadata.namespace";
+                    NIXKUBE_REGISTRY_PORT.value = toString cfg.nri.registry.port;
                   };
                   resources = {
                     requests = {

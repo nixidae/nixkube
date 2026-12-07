@@ -108,6 +108,7 @@ async def _create(monkeypatch: pytest.MonkeyPatch, annotations: dict[str, str]) 
     request.pod.uid = "0e6a3d4c-8f2b-4a51-9c3e-2d7f1b6a5e90"
     request.container.name = "build"
     request.container.id = "c0"
+    request.container.annotations["io.kubernetes.cri.image-name"] = "ghcr.io/nixidae/nixkube/scratch:1.0.2"
     stream = _Stream(request)
     plugin = nri_server.NriPlugin.__new__(nri_server.NriPlugin)
     # The error handler reports a refusal as an event, in the background.

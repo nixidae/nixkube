@@ -330,6 +330,43 @@ in
       default = [ "kata" ];
     };
 
+    nri.registry = {
+      enable = lib.mkOption {
+        description = ''
+          Serve an empty image on each node's loopback, so a container names
+          its StorePaths resource through `image`:
+          `localhost:<port>/storepaths/<namespace>/<name>`. The NRI plugin
+          then does for it what it does for the
+          `nixkube.nixidae.org/paths` annotation. HTTPS only, on
+          `127.0.0.1` and `[::1]` of the host. The plugin writes its CA to
+          `/etc/containers/certs.d/` where the host has `/etc/containers`,
+          for CRI-O; containerd needs nothing.
+        '';
+        type = lib.types.bool;
+        default = true;
+      };
+      port = lib.mkOption {
+        description = ''
+          The registry's port on the host's loopbacks. The StorePaths
+          controller reads it too: an image on it names a resource.
+        '';
+        type = lib.types.port;
+        default = 13337;
+      };
+      imageAnnotations = lib.mkOption {
+        description = ''
+          Container annotations where the runtime puts the image as the pod
+          wrote it, tried in order. Where none is set, the plugin reads the
+          pod from the API server.
+        '';
+        type = lib.types.listOf lib.types.str;
+        default = [
+          "io.kubernetes.cri.image-name"
+          "io.kubernetes.cri-o.ImageName"
+        ];
+      };
+    };
+
     verifyStorePaths = lib.mkOption {
       description = "Verify Nix store paths after building or fetching, before mounting into pods.";
       type = lib.types.bool;

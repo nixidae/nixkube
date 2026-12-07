@@ -175,6 +175,21 @@ NRI_VM_RUNTIME_HANDLERS = frozenset(h for h in os.environ.get("NRI_VM_RUNTIME_HA
 # the build. Empty where the node does not set it; a VM pod is then refused.
 NRI_VM_BUSYBOX = os.environ.get("NRI_VM_BUSYBOX", "")
 
+# The loopback registry that serves `localhost:<port>/storepaths/<namespace>/<name>` (`nri/registry.py`). The
+# StorePaths controller reads the port too: an image on it names a resource. nixidae/nixidae#1878.
+NIXKUBE_REGISTRY_PORT = int(os.environ.get("NIXKUBE_REGISTRY_PORT", "13337"))
+NRI_REGISTRY_ENABLED = os.environ.get("NRI_REGISTRY_ENABLED", "true") == "true"
+# The OCI layout it serves: the scratch index and both systems' blobs. Set by the package.
+NIXKUBE_REGISTRY_CONTENT = os.environ.get("NIXKUBE_REGISTRY_CONTENT", "")
+# Container annotations where a runtime puts the image as the pod wrote it: containerd's, then CRI-O's.
+NRI_IMAGE_ANNOTATIONS = tuple(
+    a
+    for a in os.environ.get(
+        "NRI_IMAGE_ANNOTATIONS", "io.kubernetes.cri.image-name,io.kubernetes.cri-o.ImageName"
+    ).split(",")
+    if a
+)
+
 # How long verifying a closure may take (`nix/verify.py`).
 #
 # It is the longest store call on the publish path when it runs at all, and the

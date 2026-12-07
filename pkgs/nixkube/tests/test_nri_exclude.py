@@ -45,6 +45,8 @@ def _request(annotations: dict[str, str], *, container: str = "appstarter-init")
     request.pod.annotations.update(annotations)
     request.container.name = container
     request.container.id = "c0"
+    # containerd sets it on every container; without it the plugin asks the API server.
+    request.container.annotations["io.kubernetes.cri.image-name"] = "ghcr.io/nixidae/nixkube/scratch:1.0.2"
     return request
 
 

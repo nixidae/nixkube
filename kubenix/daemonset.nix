@@ -424,6 +424,9 @@ in
                           ENABLE_COMPAT_DRIVER.value = lib.boolToString cfg.node.compat;
                           NRI_ENABLED.value = "true";
                           NRI_VM_RUNTIME_HANDLERS.value = lib.concatStringsSep "," cfg.nri.vmRuntimeHandlers;
+                          NRI_REGISTRY_ENABLED.value = lib.boolToString cfg.nri.registry.enable;
+                          NIXKUBE_REGISTRY_PORT.value = toString cfg.nri.registry.port;
+                          NRI_IMAGE_ANNOTATIONS.value = lib.concatStringsSep "," cfg.nri.registry.imageAnnotations;
                           NRI_SWEEP_INTERVAL_SECONDS.value = toString cfg.nri.sweepInterval;
                           HOME.value = "/nix/var/nix-csi/root";
                           HOST_MOUNT_PATH.value = cfg.hostMountPath;

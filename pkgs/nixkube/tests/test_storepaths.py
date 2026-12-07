@@ -12,7 +12,9 @@ from src.nri.storepaths import (
     Owner,
     PathsRefused,
     Watched,
+    container_resource,
     entry_store_path,
+    image_resource,
     owner_patch,
     parse_values,
     referenced,
@@ -139,6 +141,7 @@ def _nest(path: tuple[str, ...], leaf: dict[str, Any]) -> dict[str, Any]:  # Any
 
 
 METADATA = {"name": "obj", "namespace": "apps", "uid": "uid-obj"}
+PORT = 13337
 
 
 @pytest.mark.parametrize("kind", [w.kind for w in WATCHED])
@@ -147,7 +150,11 @@ def test_each_kind_names_its_resource_in_its_pod_template(kind: str) -> None:
     obj = _nest(watched.annotations, {"nixkube.nixidae.org/paths": "hello-abc"})
     obj.setdefault("metadata", {}).update(METADATA)
 
-    assert referenced(watched, obj) == ("apps", ("hello-abc",), Owner(watched.api_version, kind, "obj", "uid-obj"))
+    assert referenced(watched, obj, PORT) == (
+        "apps",
+        ("hello-abc",),
+        Owner(watched.api_version, kind, "obj", "uid-obj"),
+    )
 
 
 def test_a_map_names_each_containers_resource_and_leaves_out_the_rest() -> None:
@@ -170,7 +177,7 @@ def test_the_controller_owns_every_resource_a_map_names() -> None:
     obj = _nest(watched.annotations, {"nixkube.nixidae.org/paths": '{"a": "one", "b": "two", "c": "one"}'})
     obj.setdefault("metadata", {}).update(METADATA)
 
-    found = referenced(watched, obj)
+    found = referenced(watched, obj, PORT)
 
     assert found is not None
     assert found[1] == ("one", "two")
@@ -213,11 +220,116 @@ def test_a_pod_with_a_controller_leaves_it_to_the_controller() -> None:
         }
     }
 
-    assert referenced(_watched("Pod"), pod) is None
+    assert referenced(_watched("Pod"), pod, PORT) is None
 
 
 def test_an_object_without_the_annotation_names_nothing() -> None:
-    assert referenced(_watched("ReplicaSet"), {"metadata": METADATA, "spec": {"template": {}}}) is None
+    assert referenced(_watched("ReplicaSet"), {"metadata": METADATA, "spec": {"template": {}}}, PORT) is None
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "localhost:13337/storepaths/apps/hello-abc",
+        "localhost:13337/storepaths/apps/hello-abc:latest",
+        "127.0.0.1:13337/storepaths/apps/hello-abc:v1",
+        "[::1]:13337/storepaths/apps/hello-abc",
+        "localhost:13337/storepaths/apps/hello-abc@sha256:" + "0" * 64,
+        "localhost:13337/storepaths/apps/hello-abc:v1@sha256:" + "0" * 64,
+    ],
+)
+def test_an_image_on_the_registry_names_a_resource(image: str) -> None:
+    assert image_resource(image, PORT) == ("apps", "hello-abc")
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "nginx",
+        "ghcr.io/nixidae/nixkube/scratch:1.0.2",
+        "localhost:5000/storepaths/apps/hello-abc",
+        "localhost/storepaths/apps/hello-abc",
+        "registry.local:13337/storepaths/apps/hello-abc",
+    ],
+)
+def test_an_image_elsewhere_names_nothing(image: str) -> None:
+    assert image_resource(image, PORT) is None
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "localhost:13337/storepaths/hello-abc",
+        "localhost:13337/storepaths/apps/hello-abc/extra",
+        "localhost:13337/images/apps/hello-abc",
+        "localhost:13337/storepaths/Apps/hello-abc",
+    ],
+)
+def test_an_image_on_the_registry_that_names_no_resource_is_refused(image: str) -> None:
+    with pytest.raises(PathsRefused, match="names no StorePaths"):
+        image_resource(image, PORT)
+
+
+IMAGE = "localhost:13337/storepaths/apps/hello-abc"
+
+
+def test_a_container_takes_its_resource_from_the_annotation_or_the_image() -> None:
+    assert container_resource("hello-abc", "app", "nginx", "apps", PORT) == "hello-abc"
+    assert container_resource(None, "app", IMAGE, "apps", PORT) == "hello-abc"
+    assert container_resource("hello-abc", "app", IMAGE, "apps", PORT) == "hello-abc"
+    assert container_resource('{"other": "x"}', "app", IMAGE, "apps", PORT) == "hello-abc"
+    assert container_resource(None, "app", "nginx", "apps", PORT) is None
+
+
+def test_a_container_named_two_ways_must_name_one_resource() -> None:
+    with pytest.raises(PathsRefused, match="names StorePaths other-def and"):
+        container_resource("other-def", "app", IMAGE, "apps", PORT)
+
+
+def test_an_image_names_a_resource_in_the_pods_namespace_only() -> None:
+    with pytest.raises(PathsRefused, match="in apps, and the pod is in web"):
+        container_resource(None, "app", IMAGE, "web", PORT)
+
+
+@pytest.mark.parametrize("kind", [w.kind for w in WATCHED])
+def test_each_kind_names_a_resource_through_its_containers_images(kind: str) -> None:
+    watched = _watched(kind)
+    spec = {
+        "initContainers": [{"name": "init", "image": "localhost:13337/storepaths/apps/init-abc:v1"}],
+        "containers": [
+            {"name": "app", "image": IMAGE},
+            {"name": "web", "image": "nginx"},
+            {"name": "away", "image": "localhost:13337/storepaths/web/other-def"},
+            {"name": "bad", "image": "localhost:13337/elsewhere"},
+        ],
+    }
+    obj = _nest(watched.spec, spec)
+    obj.setdefault("metadata", {}).update(METADATA)
+
+    assert referenced(watched, obj, PORT) == (
+        "apps",
+        ("hello-abc", "init-abc"),
+        Owner(watched.api_version, kind, "obj", "uid-obj"),
+    )
+
+
+def test_the_controller_owns_resources_named_both_ways() -> None:
+    watched = _watched("Pod")
+    obj = {
+        "metadata": {**METADATA, "annotations": {"nixkube.nixidae.org/paths": "other-def"}},
+        "spec": {"containers": [{"name": "app", "image": IMAGE}]},
+    }
+
+    found = referenced(watched, obj, PORT)
+
+    assert found is not None
+    assert found[1] == ("hello-abc", "other-def")
+
+
+def test_an_image_on_another_port_names_nothing_to_the_controller() -> None:
+    obj = {"metadata": METADATA, "spec": {"containers": [{"name": "app", "image": IMAGE}]}}
+
+    assert referenced(_watched("Pod"), obj, 5000) is None
 
 
 def test_kinds_are_named_as_a_watch_names_them() -> None:

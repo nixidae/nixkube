@@ -57,6 +57,8 @@ in
       SETUP_USRBINENV = pkgs.dockerTools.usrBinEnv;
       # Copied into a VM container's /nix; see src/nri/vm.py.
       NRI_VM_BUSYBOX = "${pkgs.pkgsStatic.busybox}/bin/busybox";
+      # The scratch image's OCI layout, served by src/nri/registry.py.
+      NIXKUBE_REGISTRY_CONTENT = (pkgs.callPackage ../scratchimage.nix { }).registryLayout;
       # The tools of nix/composefs.nix, as `composefsImage` passes them, so a
       # node writes CI's derivation and finds CI's image. src/csi/composefs.py.
       NIXKUBE_COMPOSEFS = pkgs.composefs;

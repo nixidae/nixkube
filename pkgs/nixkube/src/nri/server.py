@@ -12,12 +12,13 @@ from typing import Any, Protocol
 import anyio
 import anyio.abc
 import anyio.to_thread
+import kr8s.asyncio
 import structlog
 from grpclib.const import Status
 from grpclib.exceptions import GRPCError
 from grpclib.server import Stream
 from grpclib_nri import NriPlugin as NriPluginBase, NriServer
-from kr8s import NotFoundError
+from kr8s import NotFoundError, ServerError
 from kr8s.asyncio.objects import Node, Pod, new_class
 
 from nri import nri_pb2
@@ -30,12 +31,16 @@ from ..constants import (
     HOST_STORE,
     KUBE_NODE_NAME,
     KUBELET_PODS_PATH,
+    NIXKUBE_REGISTRY_CONTENT,
+    NIXKUBE_REGISTRY_PORT,
     NODE_ROOT,
     NRI_BIND_FARM,
     NRI_COMPOSEFS,
     NRI_CONTAINERS,
+    NRI_IMAGE_ANNOTATIONS,
     NRI_PLUGIN_IDX,
     NRI_PLUGIN_NAME,
+    NRI_REGISTRY_ENABLED,
     NRI_RUNTIME_SOCKET,
     NRI_SWEEP_INTERVAL_SECONDS,
     NRI_VM_BUSYBOX,
@@ -85,6 +90,7 @@ from .pod_store import (
     prepare_pod_store,
     seen_store,
 )
+from .registry import run_registry
 from .rootinit import Init, Plan, check_user, parse_id_map, plan
 from .sandbox import (
     RUNNER_LABEL,
@@ -98,6 +104,7 @@ from .sandbox import (
     unprepared,
 )
 from .storepaths import (
+    CONTAINER_LISTS,
     KIND,
     PATHS_ANNOTATION,
     PLURAL,
@@ -105,8 +112,8 @@ from .storepaths import (
     PathsRefused,
     Substituted,
     Values,
+    container_resource,
     parse_values,
-    resource_for,
     substitute_container,
 )
 from .vm import (
@@ -457,10 +464,12 @@ class NriPlugin(NriPluginBase):
         substituted = Substituted(args=None, env={})
         substituted_paths: set[Path] = set()
         try:
-            paths_name = (
-                None
-                if (paths_value := req.pod.annotations.get(PATHS_ANNOTATION)) is None
-                else resource_for(paths_value, req.container.name)
+            paths_name = container_resource(
+                req.pod.annotations.get(PATHS_ANNOTATION),
+                req.container.name,
+                await container_image(req.pod, req.container),
+                req.pod.namespace,
+                NIXKUBE_REGISTRY_PORT,
             )
         except PathsRefused as error:
             raise GRPCError(Status.FAILED_PRECONDITION, str(error)) from error
@@ -1094,6 +1103,35 @@ class NriPlugin(NriPluginBase):
         log.info("vm_tree_filled")
 
 
+async def container_image(pod: nri_pb2.PodSandbox, container: nri_pb2.Container) -> str:
+    """The image as the pod wrote it: from the first of `NRI_IMAGE_ANNOTATIONS` the runtime set, else from the
+    pod's spec on the API server. Not the image's resolved name, which may be another name for the same digest."""
+    for key in NRI_IMAGE_ANNOTATIONS:
+        if image := container.annotations.get(key):
+            return str(image)
+    api = await kr8s.asyncio.api()
+    try:
+        async with api.call_api("GET", version="v1", namespace=pod.namespace, url=f"pods/{pod.name}") as response:
+            spec = response.json().get("spec", {})
+    except ServerError as error:
+        raise GRPCError(
+            Status.UNAVAILABLE, f"the runtime sets none of {', '.join(NRI_IMAGE_ANNOTATIONS)}, and the pod: {error}"
+        ) from error
+    for key in CONTAINER_LISTS:
+        for entry in spec.get(key) or []:
+            if entry.get("name") == container.name:
+                return str(entry.get("image", ""))
+    raise GRPCError(Status.FAILED_PRECONDITION, f"the pod spec has no container {container.name}")
+
+
+async def store_paths_exist(namespace: str, name: str) -> bool:
+    try:
+        await read_store_paths(namespace, name)
+    except NotFoundError:
+        return False
+    return True
+
+
 async def store_paths_for(pod: nri_pb2.PodSandbox, name: str, system: str) -> Values:
     """The pod's StorePaths resource, read from the API server and not from a cache: a cache that lags the apply
     would fail the first container of a rollout. A resource not there yet fails the container, and the kubelet
@@ -1259,6 +1297,18 @@ async def nri_serve() -> None:
 
         tasks.start_soon(zmq_server.start_request_handler, name="zmq-rep")
         tasks.start_soon(sweep_loop, cri_socket, zmq_server.pending_builds, name="nri-sweep")
+        if NRI_REGISTRY_ENABLED:
+            tasks.start_soon(
+                partial(
+                    run_registry,
+                    port=NIXKUBE_REGISTRY_PORT,
+                    netns=Path(HOST_PROC_PATH) / "1/ns/net",
+                    host_root=HOST_ROOT,
+                    content_root=Path(NIXKUBE_REGISTRY_CONTENT),
+                    exists=store_paths_exist,
+                ),
+                name="nri-registry",
+            )
 
         try:
             # Start server (handles reconnection with exponential backoff internally)
