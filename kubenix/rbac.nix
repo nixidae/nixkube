@@ -22,6 +22,16 @@ in
               "list"
             ];
           }
+          # StorePaths (RFC-009 Proposal 6): NRI reads a pod's resource, and
+          # adds the pod to its owners when the resource asks for that.
+          {
+            apiGroups = [ "nixkube.nixidae.org" ];
+            resources = [ "storepaths" ];
+            verbs = [
+              "get"
+              "patch"
+            ];
+          }
           # Kubelet configz via API server proxy for CRI socket discovery
           {
             apiGroups = [ "" ];

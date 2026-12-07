@@ -18,6 +18,7 @@
     ./pynixd.nix
     ./nixos-host.nix
     ./nixos-rollout.nix
+    ./storepaths.nix
 
     ./rbac.nix
     ./undeploy.nix
