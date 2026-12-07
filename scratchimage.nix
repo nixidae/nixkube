@@ -63,6 +63,20 @@ let
         fi
       '';
 
+  /**
+    What nixkube's loopback registry serves under every
+    `localhost:<port>/storepaths/<namespace>/<name>`: `index` and both
+    images' blobs, in one OCI layout. `src/nri/registry.py`.
+  */
+  registryLayout = pkgs.runCommand "scratch-registry-${version}" { } ''
+    mkdir -p $out/blobs/sha256
+    cp ${index}/index.json $out/index.json
+    # The two images share their layer, so two copies: one cp refuses a
+    # second source for a file it has just made.
+    cp ${x86Image}/blobs/sha256/* $out/blobs/sha256/
+    cp --force ${armImage}/blobs/sha256/* $out/blobs/sha256/
+  '';
+
   push =
     let
       registry = "ghcr.io/nixidae/nixkube/scratch";
@@ -107,6 +121,7 @@ in
     digest
     index
     push
+    registryLayout
     x86Image
     armImage
     ;
