@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-{ lib, ... }:
+{ lib, sources, ... }:
 {
   # A caller that imports nixkube from an umbrella passes that umbrella's
   # sources, so pynixd and the rest move with its lock. This repository's
@@ -9,9 +9,14 @@
 
   # Helpers for the modules that render workloads next to nixkube: whoever
   # imports nixkube gets them, enabled or not, so a component can name them
-  # unconditionally. `storePaths`: ../nix/storepaths.nix.
+  # unconditionally. `storePaths`: ../nix/storepaths.nix; `rootInit`:
+  # ../nix/rootinit.nix.
   _module.args.nixkubeLib = {
     storePaths = import ../nix/storepaths.nix { inherit lib; };
+    rootInit = import ../nix/rootinit.nix {
+      inherit lib;
+      inherit (sources) dinix;
+    };
   };
 
   imports = [
