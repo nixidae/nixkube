@@ -58,11 +58,15 @@ from ..supervision import detach
 from ..volume import prepare_volume
 from . import workers
 from .annotations import (
+    RESULT_LINK,
+    ResultRefused,
+    container_result,
     extract_container_store_paths,
     extract_store_closure_paths,
     parse_nix_exclude,
     parse_nix_rw,
     parse_store_mounts,
+    pod_store_result,
 )
 from .builds import BuildRegistry
 from .cleanup import garbage_collect_stale_volumes, schedule_garbage_collection
@@ -443,6 +447,19 @@ class NriPlugin(NriPluginBase):
             )
         else:
             store_paths = wanted
+        try:
+            result = (
+                pod_store_result(req.pod.annotations, system)
+                if pod_store is not None
+                else container_result(req.pod.annotations, req.container.name, system)
+            )
+        except ResultRefused as error:
+            raise GRPCError(Status.FAILED_PRECONDITION, str(error)) from error
+        if result is not None:
+            logger.info("result", path=str(result))
+            store_paths = store_paths | {result}
+            if pod_store is not None:
+                pod_store = dataclasses.replace(pod_store, result=result)
         if store_paths:
             logger.info(
                 "extracted_store_paths",
@@ -556,6 +573,7 @@ class NriPlugin(NriPluginBase):
                             vm,
                             pod_store,
                             wanted,
+                            result,
                             name="nri_build",
                         )
                     except Exception:
@@ -665,6 +683,7 @@ class NriPlugin(NriPluginBase):
         vm: bool = False,
         pod_store: PodStore | None = None,
         wanted: set[Path] | None = None,
+        result: Path | None = None,
     ) -> None:
         """Run the build inside a scope the volume sweep can cancel.
 
@@ -677,7 +696,7 @@ class NriPlugin(NriPluginBase):
         self.zmq_server.pending_builds.attach(container_id, scope)
         with scope:
             await self._run_build_task(
-                container_id, container_name, pod, store_paths, store_mounts, nix_rw, vm, pod_store, wanted
+                container_id, container_name, pod, store_paths, store_mounts, nix_rw, vm, pod_store, wanted, result
             )
 
     async def _run_build_task(
@@ -691,6 +710,7 @@ class NriPlugin(NriPluginBase):
         vm: bool = False,
         pod_store: PodStore | None = None,
         wanted: set[Path] | None = None,
+        result: Path | None = None,
     ) -> None:
         """Realize store paths, link into the volume, then namespace-mount store mounts.
 
@@ -725,13 +745,13 @@ class NriPlugin(NriPluginBase):
                     await wait_for_store_server()
                     async with open_node_store():
                         if vm:
-                            await self._build_for_vm(log, container_id, store_paths, store_mounts, nix_rw)
+                            await self._build_for_vm(log, container_id, store_paths, store_mounts, nix_rw, result)
                         elif pod_store is not None:
                             await self._build_pod_store(
                                 log, container_id, store_paths, wanted or set(), pod_store, store_mounts
                             )
                         else:
-                            await self._build_and_mount(log, container_id, store_paths, store_mounts, nix_rw)
+                            await self._build_and_mount(log, container_id, store_paths, store_mounts, nix_rw, result)
                 finally:
                     pump.cancel_scope.cancel()
 
@@ -797,6 +817,7 @@ class NriPlugin(NriPluginBase):
         store_paths: set[Path],
         store_mounts: dict[Path, Path] | None,
         nix_rw: bool,
+        result: Path | None = None,
     ) -> None:
         """Realize the closure, link it in, then mount it into the namespace.
 
@@ -820,7 +841,7 @@ class NriPlugin(NriPluginBase):
         image = None
         if shown is Presentation.COMPOSEFS:
             # The image references its closure, so this out-link roots both.
-            built = await composefs.build_image(store_paths, None, volume_path / "composefs")
+            built = await composefs.build_image(store_paths, result, volume_path / "composefs")
             image = built / composefs.IMAGE
         else:
             # A farm binds the closure in the mount worker and leaves nothing
@@ -830,7 +851,7 @@ class NriPlugin(NriPluginBase):
             prepared = await prepare_volume(
                 volume_path,
                 store_paths,
-                None,
+                result,
                 bind_farm=shown is Presentation.FARM,
                 allow_hardlinks=not HOST_STORE,
             )
@@ -872,6 +893,11 @@ class NriPlugin(NriPluginBase):
 
         mounts = []
         for container_path, store_path in (store_mounts or {}).items():
+            # The container's own result, which the mount worker resolves once its /nix is attached: here it would
+            # resolve against the node's.
+            if store_path.is_relative_to(RESULT_LINK):
+                mounts.append((store_path, container_path))
+                continue
             found = await anyio.Path(store_path).resolve()
             resolved = Path(found)
             if not await found.exists():
@@ -944,6 +970,7 @@ class NriPlugin(NriPluginBase):
         store_paths: set[Path],
         store_mounts: dict[Path, Path] | None,
         nix_rw: bool,
+        result: Path | None = None,
     ) -> None:
         """Fill the tree a VM already shares at /nix. See `vm.py`.
 
@@ -969,7 +996,7 @@ class NriPlugin(NriPluginBase):
             )
         volume_path = NRI_CONTAINERS / container_id
         await fetch_packages(store_paths, volume_path)
-        await prepare_volume(volume_path, store_paths, None, bind_farm=False)
+        await prepare_volume(volume_path, store_paths, result, bind_farm=False)
         log.info("vm_tree_filled")
 
 

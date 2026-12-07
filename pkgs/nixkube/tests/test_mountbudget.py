@@ -210,6 +210,32 @@ class TestTheVolumeFallsBackRatherThanFailing:
         assert prepared.paths == [Path("/nix/store/aaa-pkg")]
 
     @pytest.mark.asyncio
+    async def test_a_farm_links_its_result_like_every_other_volume(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src import volume as volume_module
+
+        package = Path("/nix/store/aaa-pkg")
+
+        async def closure(_store: object, paths: set[Path]) -> set[Path]:
+            return {package}
+
+        async def nothing(*_args: object, **_kwargs: object) -> None:
+            return None
+
+        monkeypatch.setattr(volume_module, "get_closure_paths", closure)
+        monkeypatch.setattr(volume_module, "node_store", object)
+        monkeypatch.setattr(volume_module, "init_database", nothing)
+        monkeypatch.setattr(volume_module, "affordable", lambda _needed: True)
+
+        # Twice: a republished volume keeps its link and replaces it.
+        for _ in range(2):
+            prepared = await volume_module.prepare_volume(tmp_path / "vol", {package}, package, bind_farm=True)
+
+        assert prepared.bind_farm is True
+        assert (tmp_path / "vol/nix/var/result").readlink() == package
+
+    @pytest.mark.asyncio
     async def test_a_host_store_refuses_rather_than_falls_back(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

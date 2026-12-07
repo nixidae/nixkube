@@ -79,7 +79,7 @@ def unconfined(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[set[Path
         written.append(store_paths)
 
     async def fill_as_owner(store: PodStore, staging: Path, entries: list[Entry]) -> None:
-        fill(store.disk, staging, entries, store.uid, store.gid, confine=False)
+        fill(store.disk, staging, entries, store.uid, store.gid, store.result, confine=False)
 
     monkeypatch.setattr("src.nri.pod_store.init_database", init_database)
     monkeypatch.setattr("src.nri.pod_store.fill_as_owner", fill_as_owner)
@@ -112,6 +112,19 @@ async def test_the_database_and_the_bind_targets_are_written_once_per_pod(
     assert (disk / READY).exists()
     # The staged database goes once it is copied.
     assert list((tmp_path / "staging").iterdir()) == []
+    assert not (disk / "var/result").is_symlink()
+
+
+@pytest.mark.asyncio
+async def test_the_pods_result_is_linked_in_its_store(tmp_path: Path, unconfined: list[set[Path]]) -> None:
+    disk = tmp_path / "store-disk"
+    disk.mkdir()
+    result = Path("/nix/store/0000000000000000000000000000000b-env")
+    store = PodStore(disk=disk, uid=os.getuid(), gid=os.getgid(), result=result)
+
+    assert await prepare_pod_store(store, [])
+
+    assert (disk / "var/result").readlink() == result
 
 
 @pytest.mark.asyncio

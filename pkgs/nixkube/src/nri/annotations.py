@@ -1,17 +1,74 @@
 # SPDX-License-Identifier: Apache-2.0
 """NRI pod annotation parsing for Nix store mounts and RW /nix configuration."""
 
+import json
 import re
 from collections.abc import Iterator, Mapping
 from pathlib import Path
+from typing import Final
 
 from nri import nri_pb2
 
-from ..store import extract_store_paths
+from ..store import RESULT_ANNOTATION, STORE_PATH_RE, extract_store_paths
 
 # Annotations from protobuf are ScalarMap[str, str], which implements Mapping.
 # Using Mapping keeps us compatible with both protobuf types and plain dicts (tests).
 Annotations = Mapping[str, str]
+
+RESULT_LINK: Final = Path("/nix/var/result")
+
+
+class ResultRefused(ValueError):
+    """The result annotation is malformed, or names no build of the container for this node."""
+
+
+def parse_results(annotations: Annotations) -> dict[str, dict[str, Path]]:
+    """`RESULT_ANNOTATION`, parsed and checked: `{}` when the pod has none."""
+    raw = annotations.get(RESULT_ANNOTATION)
+    if raw is None:
+        return {}
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise ResultRefused(f"{RESULT_ANNOTATION} is not JSON: {error}") from error
+    if not isinstance(value, dict):
+        raise ResultRefused(f"{RESULT_ANNOTATION} is not a map from container to system to store path")
+    results: dict[str, dict[str, Path]] = {}
+    for container, systems in value.items():
+        if not isinstance(systems, dict) or not systems:
+            raise ResultRefused(f"{RESULT_ANNOTATION}: {container!r} is not a map from system to store path")
+        for system, path in systems.items():
+            if not isinstance(path, str) or not STORE_PATH_RE.fullmatch(path):
+                raise ResultRefused(f"{RESULT_ANNOTATION}: {container!r} names {path!r} for {system}, not a store path")
+        results[container] = {system: Path(path) for system, path in systems.items()}
+    return results
+
+
+def container_result(annotations: Annotations, container: str, system: str) -> Path | None:
+    """The store path to link at `RESULT_LINK` in *container* on a *system* node, or None when the pod names none
+    for it. A container in the map with no build for *system* is refused: it would start without its program."""
+    systems = parse_results(annotations).get(container)
+    if systems is None:
+        return None
+    if system not in systems:
+        raise ResultRefused(
+            f"{RESULT_ANNOTATION} names no build of {container!r} for {system}, only for {', '.join(sorted(systems))}"
+        )
+    return systems[system]
+
+
+def pod_store_result(annotations: Annotations, system: str) -> Path | None:
+    """The store path to link at `RESULT_LINK` in a pod store, which is one `/nix` for every container of the pod:
+    so it holds the result of one container at most."""
+    results = parse_results(annotations)
+    if len(results) > 1:
+        raise ResultRefused(
+            f"{RESULT_ANNOTATION} names {len(results)} containers, and a pod store is one /nix for the pod,"
+            " so it holds one result"
+        )
+    for container in results:
+        return container_result(annotations, container, system)
+    return None
 
 
 def _iter_annotations(annotations: Annotations, target: str, system: str) -> Iterator[str]:

@@ -212,6 +212,13 @@ async def prepare_volume(
                 "deref_hardlink_tree_done",
                 elapsed=round(time.perf_counter() - deref_start, 3),
             )
+    elif primary_package is not None:
+        # The farm's `nix/var` is on the volume's own disk, so the link is a plain one. Not a root in the volume's
+        # store, for the reason above: the node's store roots the package.
+        link = anyio.Path(volume_root / "nix/var/result")
+        if await link.is_symlink():
+            await link.unlink()
+        await link.symlink_to(primary_package)
 
     return PreparedVolume(paths=sorted(store_paths), bind_farm=bind_farm)
 

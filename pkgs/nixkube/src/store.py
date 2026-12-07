@@ -3,7 +3,7 @@
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 # The name charset Nix itself allows, and not "anything but whitespace or a
 # slash". The looser form swallowed whatever followed the path, and container
@@ -20,6 +20,14 @@ from typing import Any
 # `Init:CrashLoopBackOff`.
 STORE_PATH_RE = re.compile(r"/nix/store/[a-z0-9]{32}-[a-zA-Z0-9+._?=-]+")
 
+RESULT_ANNOTATION: Final = "nixkube.nixidae.org/result"
+"""JSON `{container: {system: store path}}`: the package linked at `/nix/var/result` in each container's `/nix`,
+for each system. One pod spec then serves every system (`nri/annotations.py`)."""
+
+# Both hold a store path for every system, and a node fetches only its own: CSI the primary package from
+# `volumeAttributes`, NRI the container's entry of `RESULT_ANNOTATION`.
+_PER_SYSTEM_KEYS: Final = frozenset({"volumeAttributes", RESULT_ANNOTATION})
+
 
 def _extract_store_paths(value: Any) -> Iterator[Path]:
     match value:
@@ -28,9 +36,7 @@ def _extract_store_paths(value: Any) -> Iterator[Path]:
                 yield Path(m.group())
         case Mapping():
             for k, v in value.items():
-                # volumeAttributes might contain multiarch paths which we don't want to include.
-                # storePaths in volumeAttributes are handled as "primary package".
-                if k != "volumeAttributes":
+                if k not in _PER_SYSTEM_KEYS:
                     yield from _extract_store_paths(v)
         case Sequence():
             for item in value:

@@ -93,7 +93,9 @@ env = {
 
 ### NRI Plugin (Automatic via Annotations)
 
-Use pod annotations to automatically inject Nix stores without explicit volume requests:
+NRI mounts a `/nix` into each container that names a store path in its
+command, args or env, or in a `nixkube/pod` or `nixkube/<container>`
+annotation:
 
 ```yaml
 apiVersion: v1
@@ -101,16 +103,39 @@ kind: Pod
 metadata:
   name: hello-nri
   annotations:
-    nix-nri/pod: |
-      /nix/store/hello-......
-    nix-nri/pod@aarch64-linux: |
-      /nix/store/hello-aarch64-......
+    nixkube/pod: /nix/store/hello-......
 spec:
   containers:
   - name: hello
     image: nixos/nix:latest
     # /nix is automatically mounted by NRI plugin
 ```
+
+A store path is one system's build. For one pod spec that runs on every
+system, name each container's package for each system in
+`nixkube.nixidae.org/result`, as JSON. The node fetches its own system's
+entry and links it at `/nix/var/result`, as the CSI volume does with
+`volumeAttributes`. The command then names no store path:
+
+```yaml
+metadata:
+  annotations:
+    nixkube.nixidae.org/result: |
+      {"hello": {"x86_64-linux": "/nix/store/hello-......",
+                 "aarch64-linux": "/nix/store/hello-......"}}
+spec:
+  containers:
+  - name: hello
+    image: ghcr.io/nixidae/nixkube/scratch:1.0.2
+    command: [/nix/var/result/bin/hello]
+```
+
+A container in the map with no build for the node's system fails to
+start, with the reason in the pod's events. A pod store (the
+`nixkube.nixidae.org/store-volume` annotation) is one `/nix` for the
+whole pod, so its map names one container at most. A store mount may
+read from the result, so its source is the same on every system:
+`nixkube/hello: /etc/passwd=/nix/var/result/etc/passwd`.
 
 ### Runtime compatibility
 

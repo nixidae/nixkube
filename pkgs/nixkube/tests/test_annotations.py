@@ -1,18 +1,25 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
+import pytest
+
 from nri import nri_pb2
 from src.nri.annotations import (
+    ResultRefused,
     _parse_store_mounts_for_name,
+    container_result,
     extract_container_store_paths,
     parse_nix_exclude,
     parse_nix_rw,
     parse_pod_exclude,
     parse_store_mounts,
+    pod_store_result,
 )
+from src.store import RESULT_ANNOTATION
 
 
 def _make_req(
@@ -395,3 +402,52 @@ class TestParsePodExclude:
         annotations = {"nixkube/pod-exclude@aarch64-linux": "true"}
         assert parse_pod_exclude(annotations, "aarch64-linux") is True
         assert parse_pod_exclude(annotations, "x86_64-linux") is False
+
+
+X86 = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-env"
+ARM = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-env"
+RESULTS = {RESULT_ANNOTATION: json.dumps({"app": {"x86_64-linux": X86, "aarch64-linux": ARM}})}
+
+
+class TestResult:
+    """`RESULT_ANNOTATION`: one package per container, a build for each system, linked at `/nix/var/result`."""
+
+    def test_each_node_gets_its_own_systems_build(self) -> None:
+        assert container_result(RESULTS, "app", "x86_64-linux") == Path(X86)
+        assert container_result(RESULTS, "app", "aarch64-linux") == Path(ARM)
+
+    def test_a_container_outside_the_map_gets_none(self) -> None:
+        assert container_result(RESULTS, "sidecar", "x86_64-linux") is None
+        assert container_result({}, "app", "x86_64-linux") is None
+
+    def test_a_container_with_no_build_for_the_node_is_refused(self) -> None:
+        with pytest.raises(ResultRefused, match="no build of 'app' for riscv64-linux"):
+            container_result(RESULTS, "app", "riscv64-linux")
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "not json",
+            json.dumps([X86]),
+            json.dumps({"app": X86}),
+            json.dumps({"app": {}}),
+            json.dumps({"app": {"x86_64-linux": "/usr/bin/env"}}),
+        ],
+    )
+    def test_a_malformed_map_is_refused(self, value: str) -> None:
+        with pytest.raises(ResultRefused):
+            container_result({RESULT_ANNOTATION: value}, "app", "x86_64-linux")
+
+    def test_the_map_is_not_scanned_as_the_containers_store_paths(self) -> None:
+        """Every system's build is in it, and a node fetches its own alone."""
+        req = _make_req("app", RESULTS)
+        assert extract_container_store_paths(req, "x86_64-linux") == set()
+
+    def test_a_pod_store_takes_the_pods_one_result_for_every_container(self) -> None:
+        assert pod_store_result(RESULTS, "aarch64-linux") == Path(ARM)
+        assert pod_store_result({}, "aarch64-linux") is None
+
+    def test_a_pod_store_refuses_a_result_for_more_than_one_container(self) -> None:
+        two = {RESULT_ANNOTATION: json.dumps({"a": {"x86_64-linux": X86}, "b": {"x86_64-linux": X86}})}
+        with pytest.raises(ResultRefused, match="one /nix for the pod"):
+            pod_store_result(two, "x86_64-linux")

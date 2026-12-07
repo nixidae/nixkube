@@ -75,6 +75,8 @@ class PodStore:
     """Another container's store, attached here too."""
     binds: tuple[tuple[Path, Path], ...] = ()
     """(file in the node's store, destination): read-only files outside `/nix`, as a build sandbox's `/bin/sh`."""
+    result: Path | None = None
+    """Linked at `var/result`: the pod's one entry of `RESULT_ANNOTATION`, as the store is one for the pod."""
 
 
 def pod_store_request(
@@ -204,8 +206,18 @@ def placements(closure: list[Path]) -> list[Entry]:
     return entries
 
 
-def fill(disk: Path, staging: Path, entries: list[Entry], uid: int, gid: int, *, confine: bool = True) -> None:
-    """Copy the staged `var/nix` into *disk*, place each entry under `store`, and write `READY`.
+def fill(
+    disk: Path,
+    staging: Path,
+    entries: list[Entry],
+    uid: int,
+    gid: int,
+    result: Path | None = None,
+    *,
+    confine: bool = True,
+) -> None:
+    """Copy the staged `var/nix` into *disk*, place each entry under `store`, link *result* at `var/result`, and
+    write `READY`.
 
     Confined: chrooted into *disk* and running as *uid*, so this process can reach nothing outside it, whatever
     links the pod made. Not confined is for a test only: it writes relative to *disk*, links followed."""
@@ -239,6 +251,9 @@ def fill(disk: Path, staging: Path, entries: list[Entry], uid: int, gid: int, *,
                 target.mkdir()
             else:
                 target.touch()
+        if result is not None and not os.path.lexists("var/result"):
+            Path("var").mkdir(exist_ok=True)
+            Path("var/result").symlink_to(result)
         READY.parent.mkdir(parents=True, exist_ok=True)
         READY.touch()
     finally:
@@ -264,10 +279,11 @@ def _fill_worker(
     entries: list[Entry],
     uid: int,
     gid: int,
+    result: Path | None,
     result_queue: multiprocessing.Queue[Exception | None],
 ) -> None:
     try:
-        fill(disk, staging, entries, uid, gid)
+        fill(disk, staging, entries, uid, gid, result)
         result_queue.put(None)
     except Exception as error:  # noqa: BLE001 -- forwarded to the parent process through the queue, traceback attached
         error.__notes__ = [traceback.format_exc()]
@@ -281,7 +297,7 @@ async def fill_as_owner(store: PodStore, staging: Path, entries: list[Entry]) ->
     result_queue: multiprocessing.Queue[Exception | None] = context.Queue()
     process = context.Process(
         target=_fill_worker,
-        args=(store.disk, staging, entries, store.uid, store.gid, result_queue),
+        args=(store.disk, staging, entries, store.uid, store.gid, store.result, result_queue),
         daemon=True,
     )
     process.start()

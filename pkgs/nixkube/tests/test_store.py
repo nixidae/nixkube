@@ -73,6 +73,19 @@ class TestExtractStorePaths:
         # Only the storePath should be included, volumeAttributes skipped
         assert result == {Path("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-include")}
 
+    def test_the_result_annotation_is_excluded(self) -> None:
+        """It names every system's build, and a node fetches its own entry alone (`nri/annotations.py`)."""
+        data = {
+            "metadata": {
+                "annotations": {
+                    "nixkube.nixidae.org/result": '{"app": {"aarch64-linux": '
+                    '"/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-exclude"}}',
+                },
+            },
+            "spec": {"command": ["/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-include/bin/x"]},
+        }
+        assert extract_store_paths(data) == {Path("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-include")}
+
     def test_partial_paths_ignored(self) -> None:
         """Paths that don't match the store path pattern should be ignored."""
         s = "/nix/store/abc1234 /nix/store/toolong notastorepath /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-valid"
