@@ -36,7 +36,8 @@ names its resource once, with `PATHS_ANNOTATION`, for NRI, CSI and the controlle
 RESULT_KEY: Final = "result"
 REGISTRY_REPOSITORY: Final = "storepaths"
 """The first path segment of an image that names a StorePaths resource. Another segment can serve other images."""
-LOOPBACK_HOSTS: Final = ("localhost", "127.0.0.1", "[::1]")
+REGISTRY_HOST: Final = "localhost"
+"""The only host the registry answers to. The node's /etc/hosts maps it to whichever loopback the node has."""
 NAME_RE: Final = re.compile(r"[a-z0-9]([-a-z0-9.]*[a-z0-9])?")
 
 PLACEHOLDER_RE: Final = re.compile(re.escape(GROUP) + r"/([A-Za-z_][A-Za-z0-9_]*)")
@@ -121,7 +122,7 @@ def image_resource(image: str, port: int) -> tuple[str, str] | None:
     """The namespace and name of the StorePaths resource *image* names on nixkube's registry at *port*, or None
     when *image* is on another registry. The tag and digest are ignored: every name is the same image."""
     host, sep, rest = image.partition("/")
-    if not sep or host not in {f"{loopback}:{port}" for loopback in LOOPBACK_HOSTS}:
+    if not sep or host != f"{REGISTRY_HOST}:{port}":
         return None
     segments = rest.partition("@")[0].split("/")
     segments[-1] = segments[-1].partition(":")[0]

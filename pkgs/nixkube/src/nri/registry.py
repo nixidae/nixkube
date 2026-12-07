@@ -19,7 +19,6 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import hashlib
-import ipaddress
 import json
 import os
 import socket
@@ -42,7 +41,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from .storepaths import KIND, LOOPBACK_HOSTS, NAME_RE, REGISTRY_REPOSITORY
+from .storepaths import KIND, NAME_RE, REGISTRY_HOST, REGISTRY_REPOSITORY
 
 if TYPE_CHECKING:
     from anyio.abc import AnyByteStream, ByteStream
@@ -216,7 +215,7 @@ class Tls:
 
 
 def make_tls(now: datetime.datetime) -> Tls:
-    """A CA and a server certificate for the loopback names, made in memory. The key never reaches a file: the
+    """A CA and a server certificate for `localhost`, made in memory. The key never reaches a file: the
     context loads it through a memfd."""
     ca_key = ec.generate_private_key(ec.SECP256R1())
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "nixkube registry CA")])
@@ -248,14 +247,10 @@ def make_tls(now: datetime.datetime) -> Tls:
         .sign(ca_key, hashes.SHA256())
     )
     key = ec.generate_private_key(ec.SECP256R1())
-    names = [
-        x509.DNSName("localhost"),
-        x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
-        x509.IPAddress(ipaddress.ip_address("::1")),
-    ]
+    names = [x509.DNSName(REGISTRY_HOST)]
     cert = (
         x509.CertificateBuilder()
-        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")]))
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, REGISTRY_HOST)]))
         .issuer_name(ca_name)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
@@ -280,21 +275,18 @@ def make_tls(now: datetime.datetime) -> Tls:
     return Tls(ca_pem=ca_pem, cert_pem=cert_pem, context=context)
 
 
-def install_ca(host_root: Path, port: int, ca_pem: bytes) -> list[Path]:
-    """Write *ca_pem* as `ca.crt` for each loopback name of the registry, where the host has `/etc/containers`
-    (CRI-O's, and podman's). Each file is replaced whole. The written paths, or none on a host without it."""
+def install_ca(host_root: Path, port: int, ca_pem: bytes) -> Path | None:
+    """Write *ca_pem* as `certs.d/localhost:<port>/ca.crt`, where the host has `/etc/containers` (CRI-O's, and
+    podman's). The file is replaced whole. The path written, or None on a host without the directory."""
     if not (host_root / "etc/containers").is_dir():
-        return []
-    written = []
-    for host in LOOPBACK_HOSTS:
-        directory = host_root / CERTS_D / f"{host}:{port}"
-        directory.mkdir(parents=True, exist_ok=True)
-        target = directory / "ca.crt"
-        partial_file = directory / ".ca.crt.nixkube"
-        partial_file.write_bytes(ca_pem)
-        partial_file.replace(target)
-        written.append(target)
-    return written
+        return None
+    directory = host_root / CERTS_D / f"{REGISTRY_HOST}:{port}"
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / "ca.crt"
+    partial_file = directory / ".ca.crt.nixkube"
+    partial_file.write_bytes(ca_pem)
+    partial_file.replace(target)
+    return target
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -365,7 +357,7 @@ async def run_registry(
         port=port,
         addresses=[sock.getsockname()[0] for sock in bound.sockets],
         index=content.index_digest,
-        ca=[str(path) for path in written],
+        ca=str(written) if written else None,
     )
     task_status.started()
     await MultiListener(listeners).serve(partial(serve_connection, content=content, exists=exists))

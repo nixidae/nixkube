@@ -15,7 +15,6 @@ import anyio
 import anyio.to_thread
 import pytest
 from cryptography import x509
-
 from src.nri.registry import (
     INDEX_TYPE,
     MANIFEST_TYPE,
@@ -131,24 +130,25 @@ async def test_the_registry_is_read_only(content: Content) -> None:
 
 
 def test_the_ca_goes_where_the_host_has_etc_containers(tmp_path: Path) -> None:
-    assert install_ca(tmp_path, 13337, b"ca") == []
+    assert install_ca(tmp_path, 13337, b"ca") is None
 
     (tmp_path / "etc" / "containers").mkdir(parents=True)
     written = install_ca(tmp_path, 13337, b"ca")
 
     certs_d = tmp_path / "etc" / "containers" / "certs.d"
-    assert written == [certs_d / f"{host}:13337" / "ca.crt" for host in ("localhost", "127.0.0.1", "[::1]")]
-    assert all(path.read_bytes() == b"ca" for path in written)
-    assert sorted(p.name for p in (certs_d / "localhost:13337").iterdir()) == ["ca.crt"]
+    assert written == certs_d / "localhost:13337" / "ca.crt"
+    assert written.read_bytes() == b"ca"
+    assert [p.name for p in certs_d.iterdir()] == ["localhost:13337"]
+    assert [p.name for p in written.parent.iterdir()] == ["ca.crt"]
 
 
-def test_the_server_certificate_names_each_loopback() -> None:
+def test_the_server_certificate_names_localhost() -> None:
     tls = make_tls(datetime.datetime.now(datetime.UTC))
     cert = x509.load_pem_x509_certificate(tls.cert_pem)
     names = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
 
     assert names.get_values_for_type(x509.DNSName) == ["localhost"]
-    assert [str(a) for a in names.get_values_for_type(x509.IPAddress)] == ["127.0.0.1", "::1"]
+    assert names.get_values_for_type(x509.IPAddress) == []
     assert cert.issuer == x509.load_pem_x509_certificate(tls.ca_pem).subject
 
 
@@ -206,7 +206,7 @@ async def test_the_registry_serves_https_with_the_ca_it_installs(layout: Path, t
             _get, port, ca, "localhost", "/v2/storepaths/apps/hello-abc/manifests/latest"
         )
         missing, _, _ = await anyio.to_thread.run_sync(
-            _get, port, ca, "127.0.0.1", "/v2/storepaths/apps/gone-abc/manifests/latest"
+            _get, port, ca, "localhost", "/v2/storepaths/apps/gone-abc/manifests/latest"
         )
         tasks.cancel_scope.cancel()
 

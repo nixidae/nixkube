@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
 from src.nri.storepaths import (
     WATCHED,
     Owner,
@@ -232,8 +231,6 @@ def test_an_object_without_the_annotation_names_nothing() -> None:
     [
         "localhost:13337/storepaths/apps/hello-abc",
         "localhost:13337/storepaths/apps/hello-abc:latest",
-        "127.0.0.1:13337/storepaths/apps/hello-abc:v1",
-        "[::1]:13337/storepaths/apps/hello-abc",
         "localhost:13337/storepaths/apps/hello-abc@sha256:" + "0" * 64,
         "localhost:13337/storepaths/apps/hello-abc:v1@sha256:" + "0" * 64,
     ],
@@ -250,6 +247,9 @@ def test_an_image_on_the_registry_names_a_resource(image: str) -> None:
         "localhost:5000/storepaths/apps/hello-abc",
         "localhost/storepaths/apps/hello-abc",
         "registry.local:13337/storepaths/apps/hello-abc",
+        # The registry listens on both, and answers only to localhost: the image names one host.
+        "127.0.0.1:13337/storepaths/apps/hello-abc",
+        "[::1]:13337/storepaths/apps/hello-abc",
     ],
 )
 def test_an_image_elsewhere_names_nothing(image: str) -> None:

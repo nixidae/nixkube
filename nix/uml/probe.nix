@@ -350,9 +350,9 @@ in
       # process. `userns` and `host` run with `hostUsers` false and true,
       # `readonly` under `readOnlyRootFilesystem`. `refused` asks for a
       # chown on an emptyDir, which NRI refuses: a volume is not the root
-      # filesystem's. `registry` and `registry-v6` name the resource through
-      # `image` on nixkube's loopback registry, with no annotation, and pull
-      # it each time; `missing` names a resource that is not there, which the
+      # filesystem's. `registry` names the resource through `image` on
+      # nixkube's loopback registry, with no annotation, and pulls it each
+      # time; `missing` names a resource that is not there, which the
       # registry answers 404 (nixidae/nixidae#1878).
       rootInit =
         let
@@ -411,7 +411,7 @@ in
             {
               hostUsers,
               readOnly ? false,
-              registryHost ? null,
+              byImage ? false,
             }:
             {
               apiVersion = "batch/v1";
@@ -425,7 +425,7 @@ in
                 backoffLimit = 0;
                 template = {
                   # The map form: this container takes the resource by name.
-                  metadata.annotations = lib.optionalAttrs (registryHost == null) {
+                  metadata.annotations = lib.optionalAttrs (!byImage) {
                     "nixkube.nixidae.org/paths" = builtins.toJSON { app = res.name; };
                   };
                   spec = {
@@ -434,9 +434,8 @@ in
                     containers = [
                       {
                         name = "app";
-                        image =
-                          if registryHost == null then scratch else "${registryHost}:13337/storepaths/nixkube/${res.name}";
-                        imagePullPolicy = if registryHost == null then "Never" else "Always";
+                        image = if byImage then "localhost:13337/storepaths/nixkube/${res.name}" else scratch;
+                        imagePullPolicy = if byImage then "Always" else "Never";
                         securityContext = {
                           runAsUser = 1000;
                           runAsGroup = 1000;
@@ -488,18 +487,14 @@ in
               };
               registry = job good "registry" {
                 hostUsers = false;
-                registryHost = "localhost";
-              };
-              registry-v6 = job good "registry-v6" {
-                hostUsers = false;
-                registryHost = "[::1]";
+                byImage = true;
               };
             };
             refused = job bad "refused" { hostUsers = true; };
             # Never created: the registry answers 404 for it.
             missing = job (resource "probe-rootinit-missing" [ ]) "missing" {
               hostUsers = false;
-              registryHost = "127.0.0.1";
+              byImage = true;
             };
           }
         );

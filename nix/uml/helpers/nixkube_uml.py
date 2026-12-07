@@ -567,7 +567,7 @@ async def check_store_paths(api: kr8s.asyncio.Api, cp: Machine, settings: Settin
     await _check_store_paths_job(api, cp, settings["probeStorePathsJob"])
     await _check_store_paths_csi(api, cp, settings["probeStorePathsCsi"])
     await _check_store_paths_rollout(api, cp, settings["probeStorePathsRollout"])
-    await _check_root_init(api, cp, settings["probeRootInit"], settings["cri"])
+    await _check_root_init(api, cp, settings["probeRootInit"])
 
 
 # What `stat -c '%u %g %a'` must say in a scratch container that root init set up, as uid 1000, in either user
@@ -609,24 +609,17 @@ def root_init_findings(said: str, *, wrote: bool, mapped: bool) -> list[str]:
     return wrong
 
 
-# CRI-O 1.37.2 refuses an IPv6 literal in an image name before it reaches the network: "prepare temp auth file:
-# parse image name: invalid reference format". `localhost` reaches the registry's ::1 there.
-IPV6_LITERAL_REFUSED = {"crio": "invalid reference format"}
-
-
-async def _check_root_init(api: kr8s.asyncio.Api, cp: Machine, source: str, cri: str) -> None:
+async def _check_root_init(api: kr8s.asyncio.Api, cp: Machine, source: str) -> None:
     """A scratch container as uid 1000, set up by NRI's root init alone (RFC-009 Proposal 7): with hostUsers false
-    and true, read-only, and refused for a chown on a volume. Two Jobs name the resource through `image` on nixkube's
-    loopback registry instead of the annotation, one by IPv4 and one by IPv6, and one names a resource that is not
-    there (nixidae/nixidae#1878)."""
+    and true, read-only, and refused for a chown on a volume. One Job names the resource through `image` on nixkube's
+    loopback registry instead of the annotation, and one names a resource that is not there
+    (nixidae/nixidae#1878)."""
     probe = cast(Manifest, json.loads(await anyio.Path(source).read_text()))
     resources = [StorePaths(spec, api=api) for spec in (probe["resource"], probe["refusedResource"])]
     for resource in resources:
         await resource.create()
     # Every Job before any is deleted: the controller lets the resource go with the last Job that names it.
     jobs = {name: Job(spec, api=api) for name, spec in probe["jobs"].items()}
-    v6_refusal = IPV6_LITERAL_REFUSED.get(cri)
-    v6_refused = jobs.pop("registry-v6") if v6_refusal else None
     for job in jobs.values():
         await job.create()
     # The image alone names the resource to the controller too.
@@ -677,18 +670,16 @@ async def _check_root_init(api: kr8s.asyncio.Api, cp: Machine, source: str, cri:
     await delete(job, cp)
     print("[nixkube] root init refused a chown on an emptyDir", flush=True)
 
-    if v6_refused is not None and v6_refusal is not None:
-        await v6_refused.create()
-        await _until_pull_fails(api, cp, v6_refused, v6_refusal, f"{cri} to refuse an IPv6 literal in an image name")
-        await delete(v6_refused, cp)
-        print(f"[nixkube] {cri} refuses [::1] in an image name: {v6_refusal}", flush=True)
-
     missing = Job(probe["missing"], api=api)
     await missing.create()
 
     # containerd says "not found", CRI-O "manifest unknown".
     await _until_pull_fails(
-        api, cp, missing, ("not found", "manifest unknown"), "the registry to answer 404 for a resource that is not there"
+        api,
+        cp,
+        missing,
+        ("not found", "manifest unknown"),
+        "the registry to answer 404 for a resource that is not there",
     )
     await delete(missing, cp)
     print("[nixkube] the registry answered 404 for a StorePaths that is not there", flush=True)
