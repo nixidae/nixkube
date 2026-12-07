@@ -125,10 +125,10 @@ under every such name, on the node's loopback. Options:
 | needs | without it |
 | --- | --- |
 | The NRI route | Required. CSI reads only the annotation. |
+| `localhost` in the node's `/etc/hosts` | Required: the image names `localhost` and nothing else. The node resolves it, so an IPv4-only or IPv6-only node works when `/etc/hosts` maps `localhost` to the loopback it has. |
 | Port 13337 free on the host's `127.0.0.1` or `::1` | The plugin binds each loopback it can and logs the other. With neither, it does not start, and the error names `NIXKUBE_REGISTRY_PORT`. |
 | containerd: nothing | containerd tries HTTPS on a loopback registry and does not verify it. Measured on 2.4.1. |
-| CRI-O: `/etc/containers` on the host | The plugin writes its CA to `/etc/containers/certs.d/<host:port>/ca.crt` at each start, and CRI-O reads it on each pull. Without the directory, CRI-O refuses the registry's certificate. Measured on 1.37.2. |
-| CRI-O: the name `localhost` | CRI-O 1.37.2 refuses `[::1]:13337/...` as an invalid reference, before any request. `localhost` reaches `::1` through the node's `/etc/hosts`. containerd takes either. |
+| CRI-O: `/etc/containers` on the host | The plugin writes its CA to `/etc/containers/certs.d/localhost:<port>/ca.crt` at each start, and CRI-O reads it on each pull. Without the directory, CRI-O refuses the registry's certificate. Measured on 1.37.2. |
 | The runtime's image annotation: `io.kubernetes.cri.image-name` (containerd), `io.kubernetes.cri-o.ImageName` (CRI-O) | Fallback: the plugin reads the pod from the API server. |
 
 - A name whose resource is not there answers 404. The pod shows
@@ -187,11 +187,16 @@ and Kata 4.2.0 on nested QEMU.
 
 The pins today are Kubernetes 1.37.1, containerd 2.4.1, CRI-O 1.37.2, runc
 1.5.2, crun 1.30.1, youki 0.7.0 and gVisor 20260406, with Linux 7.2.9 in the
-QEMU node. The build pod and NRI sandbox measurements use these. The runtime
-table has not been measured again on them. Each combination is an attribute,
-run by hand and not in CI:
+QEMU node. The build pod and NRI sandbox measurements use these, and so does
+the loopback registry, measured with runc in the `krun-containerd` and
+`krun-crio` cells. The runtime table has not been measured again on them.
+Each combination is an attribute, run by hand and not in CI:
 
-    nix run --file . internal.umlMatrix.uml-crio.driver -- --out ./o
+    nix run --file . internal.umlMatrix.krun-crio.driver -- --out ./o
+
+The `krun` cells are the ones to run. The `uml` cells are for a host with no
+`/dev/kvm`: UML gives each guest one processor, and the control plane then
+has no CPU left for pynixd (nixidae/nixidae#1879).
 
 ## Not measured
 
