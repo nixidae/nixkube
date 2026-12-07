@@ -1495,7 +1495,7 @@ let
       `umlTest` on every combination the README's runtime table claims, one
       attribute each, by hand and never in CI:
 
-          nix run --file . internal.umlMatrix.uml-crio.driver -- --out ./o
+          nix run --file . internal.umlMatrix.krun-crio.driver -- --out ./o
           nix build --file . internal.umlMatrix.qemu-crio-kata
 
       A cell fixes backend, CRI and Kata, so no environment variable can
@@ -1522,6 +1522,11 @@ let
           );
       in
       lib.listToAttrs [
+        # krun first: the fastest backend. UML is the mode for a host with
+        # no /dev/kvm, and its one CPU leaves cp no room to schedule
+        # (nixidae/nixidae#1879).
+        (cell "krun" "containerd" false)
+        (cell "krun" "crio" false)
         (cell "qemu" "containerd" false)
         (cell "qemu" "crio" false)
         (cell "uml" "containerd" false)
