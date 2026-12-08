@@ -334,8 +334,8 @@ in
       enable = lib.mkOption {
         description = ''
           Serve an empty image on each node's loopback, so a container names
-          its StorePaths resource through `image`:
-          `localhost:<port>/storepaths/<namespace>/<name>`. The NRI plugin
+          its NixKubeBundle through `image`:
+          `localhost:<port>/nkb/<namespace>/<name>`. The NRI plugin
           then does for it what it does for the
           `nixkube.nixidae.org/paths` annotation. HTTPS only, on
           `127.0.0.1` and `[::1]` of the host. The plugin writes its CA to
@@ -347,7 +347,7 @@ in
       };
       port = lib.mkOption {
         description = ''
-          The registry's port on the host's loopbacks. The StorePaths
+          The registry's port on the host's loopbacks. The NixKubeBundle
           controller reads it too: an image on it names a resource.
         '';
         type = lib.types.port;

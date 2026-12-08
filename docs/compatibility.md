@@ -114,10 +114,10 @@ What each mount path gives a pod. `ro` and `rw` are the NRI modes.
 | containerd's NRI validator off, or without `reject_namespace_adjustment` and `reject_custom_seccomp_adjustment` | The runner template's adjustments are refused. |
 | `required_plugins` in containerd's NRI validator | Optional. With `nixkube` listed, containerd refuses a pod the plugin did not see, in place of starting it without `/nix`. |
 
-## StorePaths through `image`: the loopback registry
+## NixKubeBundle through `image`: the loopback registry
 
-A container names its StorePaths resource with
-`image: localhost:13337/storepaths/<namespace>/<name>`, in place of the
+A container names its NixKubeBundle with
+`image: localhost:13337/nkb/<namespace>/<name>`, in place of the
 `nixkube.nixidae.org/paths` annotation. The NRI plugin serves a 5 KB image
 under every such name, on the node's loopback. Options:
 `nixkube.nri.registry.{enable,port,imageAnnotations}`.
@@ -132,7 +132,7 @@ under every such name, on the node's loopback. Options:
 | The runtime's image annotation: `io.kubernetes.cri.image-name` (containerd), `io.kubernetes.cri-o.ImageName` (CRI-O) | Fallback: the plugin reads the pod from the API server. |
 
 - A name whose resource is not there answers 404. The pod shows
-  `ErrImagePull` with "StorePaths <namespace>/<name> is not there", and the
+  `ErrImagePull` with "NixKubeBundle <namespace>/<name> is not there", and the
   kubelet tries again.
 - The served image has an image ID of its own, not the published scratch
   image's. The kubelet records each pulled image ID with the names it

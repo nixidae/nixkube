@@ -9,10 +9,10 @@
 
   # Helpers for the modules that render workloads next to nixkube: whoever
   # imports nixkube gets them, enabled or not, so a component can name them
-  # unconditionally. `storePaths`: ../nix/storepaths.nix; `rootInit`:
+  # unconditionally. `bundle`: ../nix/bundle.nix; `rootInit`:
   # ../nix/rootinit.nix.
   _module.args.nixkubeLib = {
-    storePaths = import ../nix/storepaths.nix { inherit lib; };
+    bundle = import ../nix/bundle.nix { inherit lib; };
     rootInit = import ../nix/rootinit.nix {
       inherit lib;
       inherit (sources) dinix;
@@ -30,7 +30,7 @@
     ./pynixd.nix
     ./nixos-host.nix
     ./nixos-rollout.nix
-    ./storepaths.nix
+    ./bundle.nix
 
     ./rbac.nix
     ./undeploy.nix

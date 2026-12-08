@@ -81,7 +81,7 @@ is passed explicitly via picklable arguments.
   5. move_mount     — attach /nix fd. RO then goes read-only:
                       mount_setattr(AT_RECURSIVE) for a farm, so the bound
                       paths under it are covered too; MS_REMOUNT otherwise.
-  5b. root init     — the StorePaths resource's init (`rootinit.py`), after /nix,
+  5b. root init     — the NixKubeBundle's init (`rootinit.py`), after /nix,
                       so nothing it makes can land under /nix.
   6. MS_BIND        — bind each FHS store path (read-write) inside container;
                       sources resolved after step 5 so /nix/store/... is visible.

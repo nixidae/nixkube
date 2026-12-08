@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""StorePaths: a resource that names store paths for each system, and placeholders in a pod spec that NRI
+"""NixKubeBundle: a resource that names store paths for each system, and placeholders in a pod spec that NRI
 replaces with the node's own (RFC-009 Proposal 6, a prototype).
 
 A pod names its resource with `PATHS_ANNOTATION`: one name for every container, or a JSON map from container name to
@@ -7,7 +7,7 @@ resource name, which leaves out a container it does not name. Its command, args 
 where a store path goes. The kubelet expands `$(VAR)` before NRI sees the container, so a placeholder in an env
 value reaches the args as text, and is replaced there too. The key `result` is linked at `/nix/var/result`.
 
-A pod may instead name its resource through a container's `image`: `localhost:<port>/storepaths/<namespace>/<name>`, which
+A pod may instead name its resource through a container's `image`: `localhost:<port>/nkb/<namespace>/<name>`, which
 nixkube's registry on the node serves as an empty image (`registry.py`, nixidae/nixidae#1878).
 
 `spec.init.<system>` holds the system's root init (`rootinit.py`, RFC-009 Proposal 7). It is a map of its own, not a
@@ -27,15 +27,18 @@ from .rootinit import Init, InitRefused, parse_init
 
 GROUP: Final = "nixkube.nixidae.org"
 VERSION: Final = f"{GROUP}/v1alpha1"
-KIND: Final = "StorePaths"
-PLURAL: Final = "storepaths"
+KIND: Final = "NixKubeBundle"
+PLURAL: Final = "nixkubebundles"
 PATHS_ANNOTATION: Final = f"{GROUP}/paths"
-KEY_ATTRIBUTE: Final = "storePathsKey"
-"""A CSI volume attribute: the key of the pod's StorePaths whose store path is the volume's package. The pod
+KEY_ATTRIBUTE: Final = "bundleKey"
+"""A CSI volume attribute: the key of the pod's NixKubeBundle whose store path is the volume's package. The pod
 names its resource once, with `PATHS_ANNOTATION`, for NRI, CSI and the controller alike."""
 RESULT_KEY: Final = "result"
-REGISTRY_REPOSITORY: Final = "storepaths"
-"""The first path segment of an image that names a StorePaths resource. Another segment can serve other images."""
+REGISTRY_REPOSITORY: Final = "nkb"
+"""The first path segment of an image that names a NixKubeBundle. Another segment can serve other images."""
+REGISTRY_REPOSITORIES: Final = frozenset({REGISTRY_REPOSITORY, "storepaths"})
+"""Every first segment that names one: `storepaths` is the name before the kind was NixKubeBundle
+(nixidae/nixidae#1883). A running pod keeps the image name it started with, and its next container start reads it."""
 REGISTRY_HOST: Final = "localhost"
 """The only host the registry answers to. The node's /etc/hosts maps it to whichever loopback the node has."""
 NAME_RE: Final = re.compile(r"[a-z0-9]([-a-z0-9.]*[a-z0-9])?")
@@ -51,7 +54,7 @@ class PathsRefused(ValueError):
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class Values:
-    """One system's entries of a StorePaths resource."""
+    """One system's entries of a NixKubeBundle."""
 
     name: str
     system: str
@@ -119,7 +122,7 @@ def resource_names(value: str) -> tuple[str, ...]:
 
 
 def image_resource(image: str, port: int) -> tuple[str, str] | None:
-    """The namespace and name of the StorePaths resource *image* names on nixkube's registry at *port*, or None
+    """The namespace and name of the NixKubeBundle *image* names on nixkube's registry at *port*, or None
     when *image* is on another registry. The tag and digest are ignored: every name is the same image."""
     host, sep, rest = image.partition("/")
     if not sep or host != f"{REGISTRY_HOST}:{port}":
@@ -128,7 +131,7 @@ def image_resource(image: str, port: int) -> tuple[str, str] | None:
     segments[-1] = segments[-1].partition(":")[0]
     match segments:
         case [repository, namespace, name] if (
-            repository == REGISTRY_REPOSITORY and NAME_RE.fullmatch(namespace) and NAME_RE.fullmatch(name)
+            repository in REGISTRY_REPOSITORIES and NAME_RE.fullmatch(namespace) and NAME_RE.fullmatch(name)
         ):
             return namespace, name
     raise PathsRefused(
@@ -137,7 +140,7 @@ def image_resource(image: str, port: int) -> tuple[str, str] | None:
 
 
 def container_resource(annotation: str | None, container: str, image: str, namespace: str, port: int) -> str | None:
-    """The StorePaths resource *container* takes, from the pod's `PATHS_ANNOTATION` value and from the container's
+    """The NixKubeBundle *container* takes, from the pod's `PATHS_ANNOTATION` value and from the container's
     *image*; None when neither names one. Refused when the image names another namespace, or when the two disagree."""
     by_annotation = None if annotation is None else resource_for(annotation, container)
     found = image_resource(image, port)
@@ -199,7 +202,7 @@ def substitute_container(args: Sequence[str], env: Sequence[str], values: Values
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class Owner:
-    """An object whose pod template names a StorePaths resource, and so keeps it alive."""
+    """An object whose pod template names a NixKubeBundle, and so keeps it alive."""
 
     api_version: str
     kind: str
@@ -212,7 +215,7 @@ class Owner:
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class Watched:
-    """A kind that can name a StorePaths resource, and where its pod template is: () for a Pod itself."""
+    """A kind that can name a NixKubeBundle, and where its pod template is: () for a Pod itself."""
 
     api_version: str
     kind: str
@@ -255,7 +258,7 @@ def _at(obj: Mapping[str, Any], path: Sequence[str]) -> Any:  # Any: JSON
 
 
 def image_names(spec: Any, namespace: str, port: int) -> set[str]:  # Any: a pod spec is JSON
-    """The StorePaths resources in *namespace* that the containers of *spec* name through `image`. An image that names
+    """The NixKubeBundles in *namespace* that the containers of *spec* name through `image`. An image that names
     another namespace or no resource is left out: NRI refuses the container."""
     names = set()
     for key in CONTAINER_LISTS:
@@ -273,7 +276,7 @@ def image_names(spec: Any, namespace: str, port: int) -> set[str]:  # Any: a pod
 def referenced(
     watched: Watched, obj: Mapping[str, Any], port: int
 ) -> tuple[str, tuple[str, ...], Owner] | None:  # Any: JSON from the API
-    """The namespace and names of the StorePaths resources *obj* names, through `PATHS_ANNOTATION` or through the
+    """The namespace and names of the NixKubeBundles *obj* names, through `PATHS_ANNOTATION` or through the
     images of its containers on the registry at *port*, and *obj* as their owner; None when it names none, or when it
     is a Pod that a controller owns."""
     metadata: Mapping[str, Any] = obj.get("metadata") or {}  # Any: JSON

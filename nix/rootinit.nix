@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 /**
-  One system's root init for a StorePaths resource's `init` (RFC-009
+  One system's root init for a NixKubeBundle's `init` (RFC-009
   Proposal 7), rendered by dinix's `rootinit.nix`, the module dinix-init's
   spec comes from too. Modules reach it as `nixkubeLib.rootInit`.
 
@@ -16,7 +16,7 @@
 
   # Output
 
-  The value for `init.<system>` in `nixkubeLib.storePaths`.
+  The value for `init.<system>` in `nixkubeLib.bundle`.
 */
 { lib, dinix }:
 {

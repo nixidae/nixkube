@@ -1,16 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 
 /*
-  StorePaths (RFC-009 Proposal 6, a prototype): store paths for each system,
+  NixKubeBundle (RFC-009 Proposal 6, a prototype): store paths for each system,
   named by key. A pod names its resource with the annotation
   `nixkube.nixidae.org/paths`, and NRI replaces `nixkube.nixidae.org/KEY` in
-  its argv and env with the node's own value (`src/nri/storepaths.py`).
+  its argv and env with the node's own value (`src/nri/bundle.py`).
   `spec.init.<system>` is the root init NRI applies to the container's root
   filesystem (RFC-009 Proposal 7, `src/nri/rootinit.py`).
 
   The controller adds each object whose pod template names a resource to its
   ownerReferences, so the garbage collector deletes the resource with the last
-  of them (`src/storepaths_controller.py`).
+  of them (`src/bundle_controller.py`).
 */
 {
   config,
@@ -22,12 +22,12 @@
 let
   cfg = config.nixkube;
   group = "nixkube.nixidae.org";
-  name = "nixkube-storepaths";
+  name = "nixkube-bundles";
   labels = cfg.labels // {
-    "app.kubernetes.io/component" = "storepaths";
+    "app.kubernetes.io/component" = "bundles";
   };
   matchLabels = cfg.matchLabels // {
-    "app.kubernetes.io/component" = "storepaths";
+    "app.kubernetes.io/component" = "bundles";
   };
   storePathPattern = "^/nix/store/[0-9a-z]{32}-[^/]+(/.*)?$";
   mode = {
@@ -96,7 +96,7 @@ let
     };
   };
   storeVolumeAttributes = lib.mapAttrs (
-    system: pkgs: "${ekn.lib.packageRef "nixkube-storepaths-env-${system}" pkgs.nixkube-storepaths-env}"
+    system: pkgs: "${ekn.lib.packageRef "nixkube-bundles-env-${system}" pkgs.nixkube-bundles-env}"
   ) csiPkgs;
   watch = [
     "get"
@@ -107,18 +107,18 @@ let
     apiVersion = "apiextensions.k8s.io/v1";
     kind = "CustomResourceDefinition";
     metadata = {
-      name = "storepaths.${group}";
+      name = "nixkubebundles.${group}";
       labels = cfg.labels;
     };
     spec = {
       inherit group;
       scope = "Namespaced";
       names = {
-        kind = "StorePaths";
-        listKind = "StorePathsList";
-        plural = "storepaths";
-        singular = "storepaths";
-        shortNames = [ "nsp" ];
+        kind = "NixKubeBundle";
+        listKind = "NixKubeBundleList";
+        plural = "nixkubebundles";
+        singular = "nixkubebundle";
+        shortNames = [ "nkb" ];
       };
       versions = [
         {
@@ -168,7 +168,7 @@ in
         rules = [
           {
             apiGroups = [ group ];
-            resources = [ "storepaths" ];
+            resources = [ "nixkubebundles" ];
             verbs = watch ++ [ "patch" ];
           }
           {
@@ -231,7 +231,7 @@ in
                   command = [
                     "/nix/var/result/bin/tini"
                     "--"
-                    "/nix/var/result/bin/nixkube-storepaths"
+                    "/nix/var/result/bin/nixkube-bundles"
                   ];
                   env = lib.mkNamedList {
                     NAMESPACE.valueFrom.fieldRef.fieldPath = "metadata.namespace";

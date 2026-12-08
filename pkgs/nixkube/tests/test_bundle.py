@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""StorePaths placeholders (`src/nri/storepaths.py`), RFC-009 Proposal 6."""
+"""NixKubeBundle placeholders (`src/nri/bundle.py`), RFC-009 Proposal 6."""
 
 from pathlib import Path
 from typing import Any
 
 import pytest
-from src.nri.storepaths import (
+
+from src.nri.bundle import (
     WATCHED,
     Owner,
     PathsRefused,
@@ -229,10 +230,12 @@ def test_an_object_without_the_annotation_names_nothing() -> None:
 @pytest.mark.parametrize(
     "image",
     [
+        "localhost:13337/nkb/apps/hello-abc",
+        "localhost:13337/nkb/apps/hello-abc:latest",
+        "localhost:13337/nkb/apps/hello-abc@sha256:" + "0" * 64,
+        "localhost:13337/nkb/apps/hello-abc:v1@sha256:" + "0" * 64,
+        # The name before the kind was NixKubeBundle: a running pod keeps it.
         "localhost:13337/storepaths/apps/hello-abc",
-        "localhost:13337/storepaths/apps/hello-abc:latest",
-        "localhost:13337/storepaths/apps/hello-abc@sha256:" + "0" * 64,
-        "localhost:13337/storepaths/apps/hello-abc:v1@sha256:" + "0" * 64,
     ],
 )
 def test_an_image_on_the_registry_names_a_resource(image: str) -> None:
@@ -244,12 +247,12 @@ def test_an_image_on_the_registry_names_a_resource(image: str) -> None:
     [
         "nginx",
         "ghcr.io/nixidae/nixkube/scratch:1.0.2",
-        "localhost:5000/storepaths/apps/hello-abc",
-        "localhost/storepaths/apps/hello-abc",
-        "registry.local:13337/storepaths/apps/hello-abc",
+        "localhost:5000/nkb/apps/hello-abc",
+        "localhost/nkb/apps/hello-abc",
+        "registry.local:13337/nkb/apps/hello-abc",
         # The registry listens on both, and answers only to localhost: the image names one host.
-        "127.0.0.1:13337/storepaths/apps/hello-abc",
-        "[::1]:13337/storepaths/apps/hello-abc",
+        "127.0.0.1:13337/nkb/apps/hello-abc",
+        "[::1]:13337/nkb/apps/hello-abc",
     ],
 )
 def test_an_image_elsewhere_names_nothing(image: str) -> None:
@@ -259,18 +262,18 @@ def test_an_image_elsewhere_names_nothing(image: str) -> None:
 @pytest.mark.parametrize(
     "image",
     [
-        "localhost:13337/storepaths/hello-abc",
-        "localhost:13337/storepaths/apps/hello-abc/extra",
+        "localhost:13337/nkb/hello-abc",
+        "localhost:13337/nkb/apps/hello-abc/extra",
         "localhost:13337/images/apps/hello-abc",
-        "localhost:13337/storepaths/Apps/hello-abc",
+        "localhost:13337/nkb/Apps/hello-abc",
     ],
 )
 def test_an_image_on_the_registry_that_names_no_resource_is_refused(image: str) -> None:
-    with pytest.raises(PathsRefused, match="names no StorePaths"):
+    with pytest.raises(PathsRefused, match="names no NixKubeBundle"):
         image_resource(image, PORT)
 
 
-IMAGE = "localhost:13337/storepaths/apps/hello-abc"
+IMAGE = "localhost:13337/nkb/apps/hello-abc"
 
 
 def test_a_container_takes_its_resource_from_the_annotation_or_the_image() -> None:
@@ -282,7 +285,7 @@ def test_a_container_takes_its_resource_from_the_annotation_or_the_image() -> No
 
 
 def test_a_container_named_two_ways_must_name_one_resource() -> None:
-    with pytest.raises(PathsRefused, match="names StorePaths other-def and"):
+    with pytest.raises(PathsRefused, match="names NixKubeBundle other-def and"):
         container_resource("other-def", "app", IMAGE, "apps", PORT)
 
 
@@ -295,11 +298,11 @@ def test_an_image_names_a_resource_in_the_pods_namespace_only() -> None:
 def test_each_kind_names_a_resource_through_its_containers_images(kind: str) -> None:
     watched = _watched(kind)
     spec = {
-        "initContainers": [{"name": "init", "image": "localhost:13337/storepaths/apps/init-abc:v1"}],
+        "initContainers": [{"name": "init", "image": "localhost:13337/nkb/apps/init-abc:v1"}],
         "containers": [
             {"name": "app", "image": IMAGE},
             {"name": "web", "image": "nginx"},
-            {"name": "away", "image": "localhost:13337/storepaths/web/other-def"},
+            {"name": "away", "image": "localhost:13337/nkb/web/other-def"},
             {"name": "bad", "image": "localhost:13337/elsewhere"},
         ],
     }

@@ -98,7 +98,9 @@ PriorityClass = new_class("PriorityClass", version="scheduling.k8s.io/v1", names
 NixOSRollout = new_class(
     "NixOSRollout", version="nixkube.nixidae.org/v1alpha1", namespaced=False, plural="nixosrollouts"
 )
-StorePaths = new_class("StorePaths", version="nixkube.nixidae.org/v1alpha1", namespaced=True, plural="storepaths")
+NixKubeBundle = new_class(
+    "NixKubeBundle", version="nixkube.nixidae.org/v1alpha1", namespaced=True, plural="nixkubebundles"
+)
 
 # Applied first, in this order: everything else may live in one of them or
 # be one of them.
@@ -556,17 +558,17 @@ async def check_result(api: kr8s.asyncio.Api, cp: Machine, settings: Settings) -
 
 
 async def check_store_paths(api: kr8s.asyncio.Api, cp: Machine, settings: Settings) -> None:
-    """Pods whose spec names placeholders, and StorePaths resources that hold this system's paths (RFC-009
+    """Pods whose spec names placeholders, and NixKubeBundles that hold this system's paths (RFC-009
     Proposal 6 of solid-kubernetes). Each pod prints three hellos: the kubelet's `$(HELLO)`, the shell's `$HELLO`,
     and the result.
 
     The Job comes before its resource: its container is refused until the resource is there, and the kubelet
-    tries again, so an apply needs no order. Then nixkube's StorePaths controller keeps each resource alive
+    tries again, so an apply needs no order. Then nixkube's NixKubeBundle controller keeps each resource alive
     exactly as long as something can start a pod from it.
     """
-    await _check_store_paths_job(api, cp, settings["probeStorePathsJob"])
-    await _check_store_paths_csi(api, cp, settings["probeStorePathsCsi"])
-    await _check_store_paths_rollout(api, cp, settings["probeStorePathsRollout"])
+    await _check_bundle_job(api, cp, settings["probeBundleJob"])
+    await _check_bundle_csi(api, cp, settings["probeBundleCsi"])
+    await _check_bundle_rollout(api, cp, settings["probeBundleRollout"])
     await _check_root_init(api, cp, settings["probeRootInit"])
 
 
@@ -615,7 +617,7 @@ async def _check_root_init(api: kr8s.asyncio.Api, cp: Machine, source: str) -> N
     loopback registry instead of the annotation, and one names a resource that is not there
     (nixidae/nixidae#1878)."""
     probe = cast(Manifest, json.loads(await anyio.Path(source).read_text()))
-    resources = [StorePaths(spec, api=api) for spec in (probe["resource"], probe["refusedResource"])]
+    resources = [NixKubeBundle(spec, api=api) for spec in (probe["resource"], probe["refusedResource"])]
     for resource in resources:
         await resource.create()
     # Every Job before any is deleted: the controller lets the resource go with the last Job that names it.
@@ -624,7 +626,7 @@ async def _check_root_init(api: kr8s.asyncio.Api, cp: Machine, source: str) -> N
         await job.create()
     # The image alone names the resource to the controller too.
     await _until_owned(
-        "the StorePaths controller to own the resource by a Job that names it only through image",
+        "the NixKubeBundle controller to own the resource by a Job that names it only through image",
         resources[0],
         cp,
         lambda owners: f"Job/{jobs['registry'].name}" in owners,
@@ -682,7 +684,7 @@ async def _check_root_init(api: kr8s.asyncio.Api, cp: Machine, source: str) -> N
         "the registry to answer 404 for a resource that is not there",
     )
     await delete(missing, cp)
-    print("[nixkube] the registry answered 404 for a StorePaths that is not there", flush=True)
+    print("[nixkube] the registry answered 404 for a NixKubeBundle that is not there", flush=True)
 
 
 async def _until_pull_fails(
@@ -737,9 +739,9 @@ async def _gone(what: str, resource: APIObject, cp: Machine) -> None:
     await until(what, gone, READY_TIMEOUT, cp)
 
 
-async def _check_store_paths_job(api: kr8s.asyncio.Api, cp: Machine, source: str) -> None:
+async def _check_bundle_job(api: kr8s.asyncio.Api, cp: Machine, source: str) -> None:
     probe = cast(Manifest, json.loads(await anyio.Path(source).read_text()))
-    resource = StorePaths(probe["resource"], api=api)
+    resource = NixKubeBundle(probe["resource"], api=api)
     job = Job(probe["job"], api=api)
     await job.create()
 
@@ -752,7 +754,7 @@ async def _check_store_paths_job(api: kr8s.asyncio.Api, cp: Machine, source: str
         ]
         return any("is not there" in m for m in said), f"{pod_summary(pods)} {said}"
 
-    await until("the pod refused for want of its StorePaths", refused, READY_TIMEOUT, cp)
+    await until("the pod refused for want of its NixKubeBundle", refused, READY_TIMEOUT, cp)
     await resource.create()
 
     async def done() -> tuple[bool, str]:
@@ -760,23 +762,23 @@ async def _check_store_paths_job(api: kr8s.asyncio.Api, cp: Machine, source: str
         status = raw(job).get("status", {})
         pods = await job_pods(api, job.name)
         if status.get("failed"):
-            raise MachineError(f"[cp] the StorePaths Job failed.\n{pod_summary(pods)}")
+            raise MachineError(f"[cp] the NixKubeBundle Job failed.\n{pod_summary(pods)}")
         return bool(status.get("succeeded")), f"{job.name}: {pod_summary(pods)}"
 
-    await until("the StorePaths Job", done, READY_TIMEOUT, cp)
-    said = await job_logs(api, job.name, "storepaths")
+    await until("the NixKubeBundle Job", done, READY_TIMEOUT, cp)
+    said = await job_logs(api, job.name, "bundle")
     if said.count("Hello, world!") != 3:
-        raise MachineError(f"[cp] the StorePaths Job ran, and not three hellos:\n{said}")
-    await _until_owned("the Job to own its StorePaths", resource, cp, lambda owners: f"Job/{job.name}" in owners)
+        raise MachineError(f"[cp] the NixKubeBundle Job ran, and not three hellos:\n{said}")
+    await _until_owned("the Job to own its NixKubeBundle", resource, cp, lambda owners: f"Job/{job.name}" in owners)
     await delete(job, cp)
-    await _gone("the garbage collector to delete the Job's StorePaths", resource, cp)
-    print(f"[nixkube] a Job ran from StorePaths {resource.name}, which went with it", flush=True)
+    await _gone("the garbage collector to delete the Job's NixKubeBundle", resource, cp)
+    print(f"[nixkube] a Job ran from NixKubeBundle {resource.name}, which went with it", flush=True)
 
 
-async def _check_store_paths_csi(api: kr8s.asyncio.Api, cp: Machine, source: str) -> None:
-    """A CSI volume whose package is an entry of the pod's StorePaths: no store path in the pod spec at all."""
+async def _check_bundle_csi(api: kr8s.asyncio.Api, cp: Machine, source: str) -> None:
+    """A CSI volume whose package is an entry of the pod's NixKubeBundle: no store path in the pod spec at all."""
     probe = cast(Manifest, json.loads(await anyio.Path(source).read_text()))
-    resource = StorePaths(probe["resource"], api=api)
+    resource = NixKubeBundle(probe["resource"], api=api)
     await resource.create()
     job = Job(probe["job"], api=api)
     await job.create()
@@ -786,26 +788,26 @@ async def _check_store_paths_csi(api: kr8s.asyncio.Api, cp: Machine, source: str
         status = raw(job).get("status", {})
         pods = await job_pods(api, job.name)
         if status.get("failed"):
-            raise MachineError(f"[cp] the CSI StorePaths Job failed.\n{pod_summary(pods)}")
+            raise MachineError(f"[cp] the CSI NixKubeBundle Job failed.\n{pod_summary(pods)}")
         return bool(status.get("succeeded")), f"{job.name}: {pod_summary(pods)}"
 
-    await until("the CSI StorePaths Job", done, READY_TIMEOUT, cp)
-    said = await job_logs(api, job.name, "storepaths")
+    await until("the CSI NixKubeBundle Job", done, READY_TIMEOUT, cp)
+    said = await job_logs(api, job.name, "bundle")
     if "Hello, world!" not in said:
-        raise MachineError(f"[cp] the CSI StorePaths Job ran, and said no hello:\n{said}")
-    await _until_owned("the CSI Job to own its StorePaths", resource, cp, lambda owners: f"Job/{job.name}" in owners)
+        raise MachineError(f"[cp] the CSI NixKubeBundle Job ran, and said no hello:\n{said}")
+    await _until_owned("the CSI Job to own its NixKubeBundle", resource, cp, lambda owners: f"Job/{job.name}" in owners)
     await delete(job, cp)
-    await _gone("the garbage collector to delete the CSI Job's StorePaths", resource, cp)
-    print(f"[nixkube] a CSI volume held StorePaths {resource.name}'s result", flush=True)
+    await _gone("the garbage collector to delete the CSI Job's NixKubeBundle", resource, cp)
+    print(f"[nixkube] a CSI volume held NixKubeBundle {resource.name}'s result", flush=True)
 
 
-async def _check_store_paths_rollout(api: kr8s.asyncio.Api, cp: Machine, source: str) -> None:
+async def _check_bundle_rollout(api: kr8s.asyncio.Api, cp: Machine, source: str) -> None:
     probe = cast(Manifest, json.loads(await anyio.Path(source).read_text()))
-    a = StorePaths(probe["a"]["resource"], api=api)
-    b = StorePaths(probe["b"]["resource"], api=api)
+    a = NixKubeBundle(probe["a"]["resource"], api=api)
+    b = NixKubeBundle(probe["b"]["resource"], api=api)
 
     async def rolled(want: str) -> tuple[bool, str]:
-        pods = await listed(Pod, api, namespace=NAMESPACE, label_selector={"app": "probe-storepaths-rollout"})
+        pods = await listed(Pod, api, namespace=NAMESPACE, label_selector={"app": "probe-bundle-rollout"})
         ready = [
             p
             for p in pods
@@ -815,22 +817,22 @@ async def _check_store_paths_rollout(api: kr8s.asyncio.Api, cp: Machine, source:
         return len(ready) == 1 and len(pods) == 1, pod_summary(pods)
 
     async def replica_sets() -> dict[str, str]:
-        """Each ReplicaSet's name, by the StorePaths its template names."""
-        found = await listed(ReplicaSet, api, namespace=NAMESPACE, label_selector={"app": "probe-storepaths-rollout"})
+        """Each ReplicaSet's name, by the NixKubeBundle its template names."""
+        found = await listed(ReplicaSet, api, namespace=NAMESPACE, label_selector={"app": "probe-bundle-rollout"})
         return {
             raw(rs)["spec"]["template"]["metadata"]["annotations"]["nixkube.nixidae.org/paths"]: rs.name for rs in found
         }
 
     await a.create()
     deployment = await apply(api, probe["a"]["deployment"])
-    await until("the Deployment on StorePaths a", lambda: rolled(a.name), READY_TIMEOUT, cp)
+    await until("the Deployment on NixKubeBundle a", lambda: rolled(a.name), READY_TIMEOUT, cp)
     first = (await replica_sets())[a.name]
     await _until_owned("a's ReplicaSet to own a", a, cp, lambda owners: f"ReplicaSet/{first}" in owners)
 
     # A package moved: the render names b, and a is no longer in it.
     await b.create()
     await apply(api, probe["b"]["deployment"])
-    await until("the Deployment on StorePaths b", lambda: rolled(b.name), READY_TIMEOUT, cp)
+    await until("the Deployment on NixKubeBundle b", lambda: rolled(b.name), READY_TIMEOUT, cp)
     second = (await replica_sets())[b.name]
     await _until_owned("b's ReplicaSet to own b", b, cp, lambda owners: f"ReplicaSet/{second}" in owners)
     if f"ReplicaSet/{first}" not in await _owners(a):
@@ -847,7 +849,8 @@ async def _check_store_paths_rollout(api: kr8s.asyncio.Api, cp: Machine, source:
     await delete(deployment, cp)
     await _gone("the garbage collector to delete b with the Deployment", b, cp)
     print(
-        f"[nixkube] a rollout from StorePaths {a.name} to {b.name} kept a for its history, then let both go", flush=True
+        f"[nixkube] a rollout from NixKubeBundle {a.name} to {b.name} kept a for its history, then let both go",
+        flush=True,
     )
 
 

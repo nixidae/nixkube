@@ -80,13 +80,13 @@ let
       ''
         cp -r --no-preserve=mode ${image} $out
         umoci config --no-history --image $out:${GOARCH} \
-          --config.label org.nixidae.nixkube.registry=storepaths
+          --config.label org.nixidae.nixkube.registry=nkb
         umoci gc --layout $out
       '';
 
   /**
     What nixkube's loopback registry serves under every
-    `localhost:<port>/storepaths/<namespace>/<name>`: an index of the two
+    `localhost:<port>/nkb/<namespace>/<name>`: an index of the two
     served images and their blobs, in one OCI layout. `src/nri/registry.py`.
   */
   registryLayout =

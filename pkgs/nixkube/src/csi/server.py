@@ -21,6 +21,7 @@ from kr8s.asyncio.objects import Pod
 from csi import csi_grpc, csi_pb2
 
 from .. import presentation
+from ..bundle_controller import read_bundle
 from ..cache import schedule_copy_to_cache
 from ..constants import (
     CSI_COMPOSEFS,
@@ -52,7 +53,7 @@ from ..nix import (
     open_node_store,
 )
 from ..nri.annotations import parse_pod_exclude
-from ..nri.storepaths import (
+from ..nri.bundle import (
     KEY_ATTRIBUTE,
     PATHS_ANNOTATION,
     PathsRefused,
@@ -62,7 +63,6 @@ from ..nri.storepaths import (
 )
 from ..presentation import Presentation
 from ..store_server import wait_for_store_server
-from ..storepaths_controller import read_store_paths
 from ..tracing import annotate, publish_span, step
 from ..volume import (
     bind_store_disk,
@@ -293,8 +293,8 @@ class NodeServicer(csi_grpc.NodeBase):
         self.sweeper = Sweeper()
         tasks.start_soon(self.sweeper.run, name="csi-sweep")
 
-    async def _store_paths_entry(self, pod: Pod, namespace: str, key: str, store_path: str | None) -> str:
-        """The store path the pod's StorePaths resource holds under *key* for this node's system."""
+    async def _bundle_entry(self, pod: Pod, namespace: str, key: str, store_path: str | None) -> str:
+        """The store path the pod's NixKubeBundle holds under *key* for this node's system."""
         if store_path is not None:
             raise MountError(
                 f"the volume names both {self.system} and {KEY_ATTRIBUTE}", logs="", status=Status.INVALID_ARGUMENT
@@ -303,7 +303,7 @@ class NodeServicer(csi_grpc.NodeBase):
         value = annotations.get(PATHS_ANNOTATION)
         if value is None:
             raise MountError(
-                f"the volume names {KEY_ATTRIBUTE}, and the pod names no StorePaths in {PATHS_ANNOTATION}",
+                f"the volume names {KEY_ATTRIBUTE}, and the pod names no NixKubeBundle in {PATHS_ANNOTATION}",
                 logs="",
                 status=Status.INVALID_ARGUMENT,
             )
@@ -314,17 +314,17 @@ class NodeServicer(csi_grpc.NodeBase):
             raise MountError(str(error), logs="", status=Status.INVALID_ARGUMENT) from error
         if len(names) != 1:
             raise MountError(
-                f"the volume names {KEY_ATTRIBUTE}, and the pod names {len(names)} StorePaths resources in"
+                f"the volume names {KEY_ATTRIBUTE}, and the pod names {len(names)} NixKubeBundles in"
                 f" {PATHS_ANNOTATION}: a volume needs one",
                 logs="",
                 status=Status.INVALID_ARGUMENT,
             )
         (name,) = names
         try:
-            resource = await read_store_paths(namespace, name)
+            resource = await read_bundle(namespace, name)
         except NotFoundError as error:
             raise MountError(
-                f"StorePaths {namespace}/{name} is not there", logs="", status=Status.UNAVAILABLE
+                f"NixKubeBundle {namespace}/{name} is not there", logs="", status=Status.UNAVAILABLE
             ) from error
         try:
             return entry_store_path(parse_values(resource.raw, self.system), key)
@@ -510,7 +510,7 @@ class NodeServicer(csi_grpc.NodeBase):
             try:
                 store_path = request.volume_context.get(self.system)
                 if (key := request.volume_context.get(KEY_ATTRIBUTE)) is not None:
-                    store_path = await self._store_paths_entry(pod, pod_namespace, key, store_path)
+                    store_path = await self._bundle_entry(pod, pod_namespace, key, store_path)
                 flake_ref = request.volume_context.get("flakeRef")
                 nix_expr = request.volume_context.get("nixExpr")
 

@@ -15,6 +15,7 @@ import anyio
 import anyio.to_thread
 import pytest
 from cryptography import x509
+
 from src.nri.registry import (
     INDEX_TYPE,
     MANIFEST_TYPE,
@@ -84,27 +85,33 @@ async def test_the_api_root_answers(content: Content) -> None:
 
 
 async def test_a_tag_of_a_resource_that_is_there_is_the_index(content: Content) -> None:
-    reply = await answer("GET", "/v2/storepaths/apps/hello-abc/manifests/latest", content, there)
+    reply = await answer("GET", "/v2/nkb/apps/hello-abc/manifests/latest", content, there)
 
     assert (reply.status, reply.body, reply.media_type, reply.digest) == (200, INDEX, INDEX_TYPE, digest_of(INDEX))
 
 
+async def test_the_name_before_the_rename_still_answers(content: Content) -> None:
+    reply = await answer("GET", "/v2/storepaths/apps/hello-abc/manifests/latest", content, there)
+
+    assert (reply.status, reply.body) == (200, INDEX)
+
+
 async def test_a_tag_of_a_resource_that_is_not_there_is_404(content: Content) -> None:
-    reply = await answer("HEAD", "/v2/storepaths/apps/gone-abc/manifests/latest", content, there)
+    reply = await answer("HEAD", "/v2/nkb/apps/gone-abc/manifests/latest", content, there)
 
     assert reply.status == 404
     assert json.loads(reply.body)["errors"][0]["code"] == "MANIFEST_UNKNOWN"
 
 
 async def test_an_api_server_that_does_not_answer_is_503(content: Content) -> None:
-    assert (await answer("GET", "/v2/storepaths/apps/hello-abc/manifests/v1", content, broken)).status == 503
+    assert (await answer("GET", "/v2/nkb/apps/hello-abc/manifests/v1", content, broken)).status == 503
 
 
 async def test_manifests_and_blobs_are_served_by_digest_without_a_lookup(content: Content) -> None:
     by_digest = {
-        f"/v2/storepaths/apps/any/manifests/{digest_of(INDEX)}": (INDEX, INDEX_TYPE),
-        f"/v2/storepaths/apps/any/manifests/{digest_of(MANIFEST)}": (MANIFEST, MANIFEST_TYPE),
-        f"/v2/storepaths/apps/any/blobs/{digest_of(LAYER)}": (LAYER, "application/octet-stream"),
+        f"/v2/nkb/apps/any/manifests/{digest_of(INDEX)}": (INDEX, INDEX_TYPE),
+        f"/v2/nkb/apps/any/manifests/{digest_of(MANIFEST)}": (MANIFEST, MANIFEST_TYPE),
+        f"/v2/nkb/apps/any/blobs/{digest_of(LAYER)}": (LAYER, "application/octet-stream"),
     }
     for target, (body, media_type) in by_digest.items():
         reply = await answer("GET", target, content, broken)
@@ -115,9 +122,9 @@ async def test_manifests_and_blobs_are_served_by_digest_without_a_lookup(content
     "target",
     [
         "/v2/images/apps/hello-abc/manifests/latest",
-        "/v2/storepaths/hello-abc/manifests/latest",
-        f"/v2/storepaths/apps/hello-abc/blobs/{digest_of(b'nothing')}",
-        f"/v2/storepaths/apps/hello-abc/manifests/{digest_of(b'nothing')}",
+        "/v2/nkb/hello-abc/manifests/latest",
+        f"/v2/nkb/apps/hello-abc/blobs/{digest_of(b'nothing')}",
+        f"/v2/nkb/apps/hello-abc/manifests/{digest_of(b'nothing')}",
         "/v1/_ping",
     ],
 )
@@ -126,7 +133,7 @@ async def test_anything_else_is_404(content: Content, target: str) -> None:
 
 
 async def test_the_registry_is_read_only(content: Content) -> None:
-    assert (await answer("PUT", "/v2/storepaths/apps/hello-abc/manifests/v1", content, there)).status == 405
+    assert (await answer("PUT", "/v2/nkb/apps/hello-abc/manifests/v1", content, there)).status == 405
 
 
 def test_the_ca_goes_where_the_host_has_etc_containers(tmp_path: Path) -> None:
@@ -203,10 +210,10 @@ async def test_the_registry_serves_https_with_the_ca_it_installs(layout: Path, t
         )
         ca = (host_root / "etc" / "containers" / "certs.d" / f"localhost:{port}" / "ca.crt").read_bytes()
         status, headers, body = await anyio.to_thread.run_sync(
-            _get, port, ca, "localhost", "/v2/storepaths/apps/hello-abc/manifests/latest"
+            _get, port, ca, "localhost", "/v2/nkb/apps/hello-abc/manifests/latest"
         )
         missing, _, _ = await anyio.to_thread.run_sync(
-            _get, port, ca, "localhost", "/v2/storepaths/apps/gone-abc/manifests/latest"
+            _get, port, ca, "localhost", "/v2/nkb/apps/gone-abc/manifests/latest"
         )
         tasks.cancel_scope.cancel()
 

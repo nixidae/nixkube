@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Keeps each StorePaths resource alive while something can still start a pod from it.
+"""Keeps each NixKubeBundle alive while something can still start a pod from it.
 
-A content-hashed StorePaths drops out of the render when its paths change, and the deploy would prune it. A pod
+A content-hashed NixKubeBundle drops out of the render when its paths change, and the deploy would prune it. A pod
 that restarts, a rollback to an old ReplicaSet or ControllerRevision, or a CronJob's next Job would then find no
-resource. So this controller adds every object whose pod template names a resource (`storepaths.WATCHED`) to the
+resource. So this controller adds every object whose pod template names a resource (`bundle.WATCHED`) to the
 resource's ownerReferences. The garbage collector deletes the resource when the last of them is gone, and the
 deploy keeps any object that has an owner (kappy's `_owner`).
 
@@ -26,14 +26,14 @@ from kr8s import ALL, NotFoundError, ServerError
 from kr8s.asyncio.objects import APIObject, new_class
 
 from .constants import NIXKUBE_REGISTRY_PORT
-from .nri.storepaths import GROUP, KIND, PLURAL, VERSION, WATCHED, Owner, Watched, owner_patch, referenced
+from .nri.bundle import GROUP, KIND, PLURAL, VERSION, WATCHED, Owner, Watched, owner_patch, referenced
 
 if TYPE_CHECKING:
     from kr8s.asyncio import Api
 
-logger = structlog.get_logger("nixkube.storepaths")
+logger = structlog.get_logger("nixkube.bundles")
 
-StorePaths = new_class(KIND, version=VERSION, namespaced=True, plural=PLURAL)
+NixKubeBundle = new_class(KIND, version=VERSION, namespaced=True, plural=PLURAL)
 
 # A watch that ends with an error starts again after this long, doubling to the cap.
 RETRY_FIRST: Final = 1.0
@@ -41,13 +41,13 @@ RETRY_CAP: Final = 30.0
 CONFLICT_RETRIES: Final = 5
 
 
-async def read_store_paths(namespace: str, name: str, api: Api | None = None) -> APIObject:
-    """One GET by name. Not `StorePaths.get`: kr8s retries a missing object for two seconds, and containerd gives
+async def read_bundle(namespace: str, name: str, api: Api | None = None) -> APIObject:
+    """One GET by name. Not `NixKubeBundle.get`: kr8s retries a missing object for two seconds, and containerd gives
     an NRI plugin two seconds to answer, so the pod would see a timeout and not the reason."""
     api = api or await kr8s.asyncio.api()
     try:
         async with api.call_api("GET", version=VERSION, namespace=namespace, url=f"{PLURAL}/{name}") as response:
-            return StorePaths(response.json(), api=api)
+            return NixKubeBundle(response.json(), api=api)
     except ServerError as error:
         if error.response is not None and error.response.status_code == 404:
             raise NotFoundError(f"{KIND} {namespace}/{name}") from error
@@ -58,7 +58,7 @@ async def adopt(api: Api, namespace: str, name: str, owner: Owner) -> bool:
     """Add *owner* to the resource's owners. False when the resource is not there yet."""
     for _ in range(CONFLICT_RETRIES):
         try:
-            resource = await read_store_paths(namespace, name, api)
+            resource = await read_bundle(namespace, name, api)
         except NotFoundError:
             return False
         patch = owner_patch(resource.raw, owner)
@@ -132,7 +132,7 @@ class Controller:
 
 async def run() -> None:
     api = await kr8s.asyncio.api()
-    logger.info("storepaths_controller_started", namespace=os.environ.get("NAMESPACE"))
+    logger.info("bundle_controller_started", namespace=os.environ.get("NAMESPACE"))
     await Controller(api).run()
 
 

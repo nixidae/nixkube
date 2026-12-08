@@ -564,9 +564,9 @@ vivarium.mkTest (
           settings.probeRo
           settings.probeRw
           settings.probeResult
-          settings.probeStorePathsJob
-          settings.probeStorePathsCsi
-          settings.probeStorePathsRollout
+          settings.probeBundleJob
+          settings.probeBundleCsi
+          settings.probeBundleRollout
           settings.probeRootInit
           settings.residentCat
           settings.workloadStorePath
@@ -586,12 +586,12 @@ vivarium.mkTest (
       probeRw = "${probes.rw}";
       # A pod whose command is under /nix/var/result alone.
       probeResult = "${probes.result}";
-      # StorePaths resources: a Job's, and a Deployment's across a rollout.
-      probeStorePathsJob = "${probes.storePaths.job}";
-      probeStorePathsCsi = "${probes.storePaths.csi}";
-      probeStorePathsRollout = "${probes.storePaths.rollout}";
-      # A scratch container's root init from its StorePaths (RFC-009 Proposal 7).
-      probeRootInit = "${probes.storePaths.rootInit}";
+      # NixKubeBundles: a Job's, and a Deployment's across a rollout.
+      probeBundleJob = "${probes.bundle.job}";
+      probeBundleCsi = "${probes.bundle.csi}";
+      probeBundleRollout = "${probes.bundle.rollout}";
+      # A scratch container's root init from its NixKubeBundle (RFC-009 Proposal 7).
+      probeRootInit = "${probes.bundle.rootInit}";
 
       # What to run inside the resident pod to ask whether it still has what
       # it was given. The first only resolves through the CSI volume; the

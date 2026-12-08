@@ -185,10 +185,10 @@ in
     ];
   };
 
-  # The StorePaths controller (`src/storepaths_controller.py`), mounted through
+  # The NixKubeBundle controller (`src/bundle_controller.py`), mounted through
   # the node's CSI driver as the rollout controller is.
-  nixkube-storepaths-env = self.buildEnv {
-    name = "nixkube-storepaths-env";
+  nixkube-bundles-env = self.buildEnv {
+    name = "nixkube-bundles-env";
     paths = [
       self.nixkube
       self.tini

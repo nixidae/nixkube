@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 /**
-  A StorePaths resource named by the hash of its spec, and the annotation a
-  pod names it with (RFC-009 Proposal 6, a prototype; `kubenix/storepaths.nix`).
-  Modules reach it as the module argument `nixkubeLib.storePaths`.
+  A NixKubeBundle named by the hash of its spec, and the annotation a
+  pod names it with (RFC-009 Proposal 6, a prototype; `kubenix/bundle.nix`).
+  Modules reach it as the module argument `nixkubeLib.bundle`.
 
   A change to any path changes the name, so the pod template changes with it
-  and the workload rolls. nixkube's StorePaths controller makes each
+  and the workload rolls. nixkube's NixKubeBundle controller makes each
   ReplicaSet, ControllerRevision, Job, CronJob and bare Pod that names the
   resource one of its owners, so the old resource stays while a rollback can
   still need it, and the deploy does not prune it.
@@ -55,7 +55,7 @@ in
   name = fullName;
   resource = {
     apiVersion = "${group}/v1alpha1";
-    kind = "StorePaths";
+    kind = "NixKubeBundle";
     metadata = {
       name = fullName;
       inherit namespace;

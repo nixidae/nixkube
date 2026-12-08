@@ -22,10 +22,10 @@ in
               "list"
             ];
           }
-          # StorePaths (RFC-009 Proposal 6): NRI reads a pod's resource.
+          # NixKubeBundle (RFC-009 Proposal 6): NRI reads a pod's resource.
           {
             apiGroups = [ "nixkube.nixidae.org" ];
-            resources = [ "storepaths" ];
+            resources = [ "nixkubebundles" ];
             verbs = [ "get" ];
           }
           # Kubelet configz via API server proxy for CRI socket discovery

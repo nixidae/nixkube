@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A loopback OCI registry on each node, so a pod names its StorePaths resource through `image`.
+"""A loopback OCI registry on each node, so a pod names its NixKubeBundle through `image`.
 
-`localhost:<port>/storepaths/<namespace>/<name>[:tag]` is one image under every name: scratch's layer of empty mount
-points, with a config of its own (`scratchimage.nix` `registryLayout`). The runtime pulls it like any image, and NRI reads the name from the container (`storepaths.image_resource`). A name whose resource is not there
+`localhost:<port>/nkb/<namespace>/<name>[:tag]` is one image under every name: scratch's layer of empty mount
+points, with a config of its own (`scratchimage.nix` `registryLayout`). The runtime pulls it like any image, and NRI reads the name from the container (`bundle.image_resource`). A name whose resource is not there
 answers 404, so the kubelet reports `ErrImagePull` and tries again. nixidae/nixidae#1878.
 
 Measured on containerd 2.4.1 and CRI-O 1.37.2:
@@ -41,7 +41,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from .storepaths import KIND, NAME_RE, REGISTRY_HOST, REGISTRY_REPOSITORY
+from .bundle import KIND, NAME_RE, REGISTRY_HOST, REGISTRY_REPOSITORIES, REGISTRY_REPOSITORY
 
 if TYPE_CHECKING:
     from anyio.abc import AnyByteStream, ByteStream
@@ -58,7 +58,7 @@ CERTS_D: Final = Path("etc/containers/certs.d")
 NAME_OPTION: Final = "NIXKUBE_REGISTRY_PORT"
 
 Exists = Callable[[str, str], Awaitable[bool]]
-"""Whether the StorePaths resource *namespace*/*name* is there. Raises when it cannot tell."""
+"""Whether the NixKubeBundle *namespace*/*name* is there. Raises when it cannot tell."""
 
 
 class RegistryError(RuntimeError):
@@ -118,7 +118,7 @@ async def answer(method: str, target: str, content: Content, exists: Exists) -> 
     repository, kind, reference = parts[1:-2], parts[-2], parts[-1]
     match repository:
         case [first, namespace, name] if (
-            first == REGISTRY_REPOSITORY and NAME_RE.fullmatch(namespace) and NAME_RE.fullmatch(name)
+            first in REGISTRY_REPOSITORIES and NAME_RE.fullmatch(namespace) and NAME_RE.fullmatch(name)
         ):
             pass
         case _:

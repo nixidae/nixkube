@@ -187,7 +187,7 @@ in
       }
     );
 
-  # StorePaths (RFC-009 Proposal 6): the spec names no store path, only
+  # NixKubeBundle (RFC-009 Proposal 6): the spec names no store path, only
   # placeholders, and NRI replaces them with this system's entries. `$(HELLO)`
   # is the kubelet's expansion of the env value, which reaches NRI as the
   # placeholder; `$HELLO` is the shell's, of the env NRI replaced. The other
@@ -195,13 +195,13 @@ in
   #
   # `job`: one resource and a Job. `rollout`: a Deployment moved from
   # resource `a` to `b`, as a change to a package moves its hash.
-  storePaths =
+  bundle =
     let
       other = if system == "x86_64-linux" then "aarch64-linux" else "x86_64-linux";
       missing = "/nix/store/00000000000000000000000000000000-not-on-this-node";
-      storePaths =
+      mkBundle =
         name: extra:
-        import ../storepaths.nix { inherit lib; } {
+        import ../bundle.nix { inherit lib; } {
           inherit name;
           namespace = "nixkube";
           systems = {
@@ -221,7 +221,7 @@ in
           };
         };
       container = paths: then': {
-        name = "storepaths";
+        name = "bundle";
         image = scratch;
         imagePullPolicy = "Never";
         env =
@@ -240,25 +240,25 @@ in
           "$(HELLO) && \"$HELLO\" && /nix/var/result/bin/hello${then'}"
         ];
       };
-      job = storePaths "probe-job" { };
-      csi = storePaths "probe-csi" { };
-      a = storePaths "probe-rollout" { };
-      b = storePaths "probe-rollout" { VARIANT = pkgs.writeText "nixkube-probe-variant-b" "b"; };
+      job = mkBundle "probe-job" { };
+      csi = mkBundle "probe-csi" { };
+      a = mkBundle "probe-rollout" { };
+      b = mkBundle "probe-rollout" { VARIANT = pkgs.writeText "nixkube-probe-variant-b" "b"; };
       deployment = paths: {
         apiVersion = "apps/v1";
         kind = "Deployment";
         metadata = {
-          name = "probe-storepaths-rollout";
+          name = "probe-bundle-rollout";
           namespace = "nixkube";
           labels."app.kubernetes.io/component" = "uml-probe";
         };
         spec = {
           replicas = 1;
           revisionHistoryLimit = 1;
-          selector.matchLabels.app = "probe-storepaths-rollout";
+          selector.matchLabels.app = "probe-bundle-rollout";
           template = {
             metadata = {
-              labels.app = "probe-storepaths-rollout";
+              labels.app = "probe-bundle-rollout";
               inherit (paths) annotations;
             };
             spec = {
@@ -270,14 +270,14 @@ in
       };
     in
     {
-      job = pkgs.writeText "nixkube-probe-storepaths-job.json" (
+      job = pkgs.writeText "nixkube-probe-bundle-job.json" (
         builtins.toJSON {
           inherit (job) resource;
           job = {
             apiVersion = "batch/v1";
             kind = "Job";
             metadata = {
-              generateName = "probe-storepaths-job-";
+              generateName = "probe-bundle-job-";
               namespace = "nixkube";
               labels."app.kubernetes.io/component" = "uml-probe";
             };
@@ -295,16 +295,16 @@ in
         }
       );
       # CSI: the volume is the container's /nix, and holds the entry
-      # `storePathsKey` names, linked at /nix/var/result. NRI leaves a
+      # `bundleKey` names, linked at /nix/var/result. NRI leaves a
       # container whose /nix is mounted alone, so nothing is replaced here.
-      csi = pkgs.writeText "nixkube-probe-storepaths-csi.json" (
+      csi = pkgs.writeText "nixkube-probe-bundle-csi.json" (
         builtins.toJSON {
           inherit (csi) resource;
           job = {
             apiVersion = "batch/v1";
             kind = "Job";
             metadata = {
-              generateName = "probe-storepaths-csi-";
+              generateName = "probe-bundle-csi-";
               namespace = "nixkube";
               labels."app.kubernetes.io/component" = "uml-probe";
             };
@@ -316,7 +316,7 @@ in
                   restartPolicy = "Never";
                   containers = [
                     {
-                      name = "storepaths";
+                      name = "bundle";
                       image = scratch;
                       imagePullPolicy = "Never";
                       command = [ "/nix/var/result/bin/hello" ];
@@ -335,7 +335,7 @@ in
                       csi = {
                         driver = "nixkube";
                         readOnly = true;
-                        volumeAttributes.storePathsKey = "result";
+                        volumeAttributes.bundleKey = "result";
                       };
                     }
                   ];
@@ -360,7 +360,7 @@ in
           rootInit = import ../rootinit.nix { inherit lib dinix; };
           resource =
             name: modules:
-            import ../storepaths.nix { inherit lib; } {
+            import ../bundle.nix { inherit lib; } {
               inherit name;
               namespace = "nixkube";
               systems.${system} = {
@@ -434,7 +434,7 @@ in
                     containers = [
                       {
                         name = "app";
-                        image = if byImage then "localhost:13337/storepaths/nixkube/${res.name}" else scratch;
+                        image = if byImage then "localhost:13337/nkb/nixkube/${res.name}" else scratch;
                         imagePullPolicy = if byImage then "Always" else "Never";
                         securityContext = {
                           runAsUser = 1000;
@@ -498,7 +498,7 @@ in
             };
           }
         );
-      rollout = pkgs.writeText "nixkube-probe-storepaths-rollout.json" (
+      rollout = pkgs.writeText "nixkube-probe-bundle-rollout.json" (
         builtins.toJSON {
           a = {
             inherit (a) resource;

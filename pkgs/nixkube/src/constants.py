@@ -175,8 +175,8 @@ NRI_VM_RUNTIME_HANDLERS = frozenset(h for h in os.environ.get("NRI_VM_RUNTIME_HA
 # the build. Empty where the node does not set it; a VM pod is then refused.
 NRI_VM_BUSYBOX = os.environ.get("NRI_VM_BUSYBOX", "")
 
-# The loopback registry that serves `localhost:<port>/storepaths/<namespace>/<name>` (`nri/registry.py`). The
-# StorePaths controller reads the port too: an image on it names a resource. nixidae/nixidae#1878.
+# The loopback registry that serves `localhost:<port>/nkb/<namespace>/<name>` (`nri/registry.py`). The
+# NixKubeBundle controller reads the port too: an image on it names a resource. nixidae/nixidae#1878.
 NIXKUBE_REGISTRY_PORT = int(os.environ.get("NIXKUBE_REGISTRY_PORT", "13337"))
 NRI_REGISTRY_ENABLED = os.environ.get("NRI_REGISTRY_ENABLED", "true") == "true"
 # The OCI layout it serves: the scratch index and both systems' blobs. Set by the package.

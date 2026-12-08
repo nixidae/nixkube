@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Root init: the files and directories a scratch container wants in its root filesystem (RFC-009 Proposal 7).
 
-A StorePaths resource holds a system's init in `spec.init.<system>`, in the shape dinix-init's spec has: `mustExist`,
+A NixKubeBundle holds a system's init in `spec.init.<system>`, in the shape dinix-init's spec has: `mustExist`,
 `dirs`, `copies` and `links`. The mount worker applies it after it attaches /nix, as the node's root, before
 pivot_root: the root filesystem is still writable then, under `readOnlyRootFilesystem` too.
 

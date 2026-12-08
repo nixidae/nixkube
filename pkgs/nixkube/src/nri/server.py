@@ -24,6 +24,7 @@ from kr8s.asyncio.objects import Node, Pod, new_class
 from nri import nri_pb2
 
 from .. import mountattr, presentation
+from ..bundle_controller import read_bundle
 from ..cache import schedule_copy_to_cache
 from ..constants import (
     HOST_PROC_PATH,
@@ -61,7 +62,6 @@ from ..nix import fetch_packages, get_closure_paths, get_current_system, node_st
 from ..presentation import Presentation
 from ..store import RESULT_ANNOTATION, extract_store_paths
 from ..store_server import wait_for_store_server
-from ..storepaths_controller import read_store_paths
 from ..supervision import detach
 from ..volume import prepare_volume
 from . import workers
@@ -77,6 +77,19 @@ from .annotations import (
     pod_store_result,
 )
 from .builds import BuildRegistry
+from .bundle import (
+    CONTAINER_LISTS,
+    KIND,
+    PATHS_ANNOTATION,
+    PLURAL,
+    VERSION,
+    PathsRefused,
+    Substituted,
+    Values,
+    container_resource,
+    parse_values,
+    substitute_container,
+)
 from .cleanup import garbage_collect_stale_volumes, schedule_garbage_collection
 from .mount import OciConfig, kernel_supports_ro, kernel_supports_rw, mount_in_container, rootfs_of
 from .pod_store import (
@@ -103,19 +116,6 @@ from .sandbox import (
     store_path_of,
     unprepared,
 )
-from .storepaths import (
-    CONTAINER_LISTS,
-    KIND,
-    PATHS_ANNOTATION,
-    PLURAL,
-    VERSION,
-    PathsRefused,
-    Substituted,
-    Values,
-    container_resource,
-    parse_values,
-    substitute_container,
-)
 from .vm import (
     ALIVE,
     FAILED,
@@ -129,7 +129,7 @@ from .vm import (
 )
 from .zmq import ZeroMQServer
 
-StorePaths = new_class(KIND, version=VERSION, namespaced=True, plural=PLURAL)
+NixKubeBundle = new_class(KIND, version=VERSION, namespaced=True, plural=PLURAL)
 
 # ============================================================================
 # NRI POD CREATION LIFECYCLE
@@ -474,7 +474,7 @@ class NriPlugin(NriPluginBase):
         except PathsRefused as error:
             raise GRPCError(Status.FAILED_PRECONDITION, str(error)) from error
         if paths_name is not None and not sandbox_binds:
-            values = await store_paths_for(req.pod, paths_name, system)
+            values = await bundle_values_for(req.pod, paths_name, system)
             try:
                 substituted = substitute_container(req.container.args, req.container.env, values)
             except PathsRefused as error:
@@ -1124,20 +1124,20 @@ async def container_image(pod: nri_pb2.PodSandbox, container: nri_pb2.Container)
     raise GRPCError(Status.FAILED_PRECONDITION, f"the pod spec has no container {container.name}")
 
 
-async def store_paths_exist(namespace: str, name: str) -> bool:
+async def bundle_exists(namespace: str, name: str) -> bool:
     try:
-        await read_store_paths(namespace, name)
+        await read_bundle(namespace, name)
     except NotFoundError:
         return False
     return True
 
 
-async def store_paths_for(pod: nri_pb2.PodSandbox, name: str, system: str) -> Values:
-    """The pod's StorePaths resource, read from the API server and not from a cache: a cache that lags the apply
+async def bundle_values_for(pod: nri_pb2.PodSandbox, name: str, system: str) -> Values:
+    """The pod's NixKubeBundle, read from the API server and not from a cache: a cache that lags the apply
     would fail the first container of a rollout. A resource not there yet fails the container, and the kubelet
     tries again."""
     try:
-        resource = await read_store_paths(pod.namespace, name)
+        resource = await read_bundle(pod.namespace, name)
     except NotFoundError as error:
         raise GRPCError(Status.FAILED_PRECONDITION, f"{KIND} {pod.namespace}/{name} is not there") from error
     try:
@@ -1305,7 +1305,7 @@ async def nri_serve() -> None:
                     netns=Path(HOST_PROC_PATH) / "1/ns/net",
                     host_root=HOST_ROOT,
                     content_root=Path(NIXKUBE_REGISTRY_CONTENT),
-                    exists=store_paths_exist,
+                    exists=bundle_exists,
                 ),
                 name="nri-registry",
             )
