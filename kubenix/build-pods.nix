@@ -750,7 +750,9 @@ in
     kubernetes.resources.${cfg.namespace} = lib.mkMerge [
       {
         StatefulSet.pynixd.spec.template.spec.containers = lib.mkIf pods.builds (
-          lib.mkNamedList { pynixd.ports = lib.mkNamedList { reverse.containerPort = reverseContainerPort; }; }
+          lib.mkNamedList {
+            pynixd.ports = lib.mkNamedList { reverse.containerPort = reverseContainerPort; };
+          }
         );
         Service.pynixd.spec.ports = lib.mkIf pods.builds (
           lib.mkNamedList {
