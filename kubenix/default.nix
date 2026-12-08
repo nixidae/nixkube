@@ -12,7 +12,7 @@
   # unconditionally. `bundle`: ../nix/bundle.nix; `rootInit`:
   # ../nix/rootinit.nix.
   _module.args.nixkubeLib = {
-    bundle = import ../nix/bundle.nix { inherit lib; };
+    bundle = import ../nix/bundle.nix { inherit lib sources; };
     rootInit = import ../nix/rootinit.nix {
       inherit lib;
       inherit (sources) dinix;

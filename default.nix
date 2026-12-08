@@ -849,6 +849,69 @@ let
       assert !((driversOf off) ? "nixkube");
       pkgs.runCommand "node-enable-takes-the-node-objects-out" { } "echo ok > $out";
 
+    # A NixKubeBundle's `config` gives an OCI image config per system, with its
+    # placeholders replaced, and the pod fields with them kept for NRI
+    # (nixidae/nixidae#1883). Strings stand in for store paths: nothing builds.
+    bundleConfigShape =
+      let
+        x86 = "/nix/store/00000000000000000000000000000000-hello";
+        arm = "/nix/store/11111111111111111111111111111111-hello";
+        bundle = import ./nix/bundle.nix { inherit lib; };
+        b = bundle {
+          name = "shape";
+          namespace = "apps";
+          systems = {
+            x86_64-linux = {
+              result = x86;
+              HELLO = "${x86}/bin/hello";
+              HELLO_2 = "${x86}/bin/other";
+            };
+            aarch64-linux = {
+              result = arm;
+              HELLO = "${arm}/bin/hello";
+              HELLO_2 = "${arm}/bin/other";
+            };
+          };
+          config = {
+            entrypoint = [ (b.placeholder "HELLO_2") ];
+            cmd = [ "--greeting=${b.placeholder "HELLO"}" ];
+            env.GREETER = b.placeholder "HELLO";
+            user = {
+              uid = 1000;
+              gid = 100;
+            };
+            workingDir = "/home/app";
+          };
+        };
+        arm' = b.ociConfig "aarch64-linux";
+      in
+      # The longer key is replaced whole, not as HELLO followed by "_2".
+      assert arm'.Entrypoint == [ "${arm}/bin/other" ];
+      assert arm'.Cmd == [ "--greeting=${arm}/bin/hello" ];
+      assert
+        arm'.Env == [
+          "GREETER=${arm}/bin/hello"
+          "PATH=/nix/var/result/bin"
+        ];
+      assert arm'.User == "1000:100";
+      assert arm'.WorkingDir == "/home/app";
+      assert (b.ociConfig "x86_64-linux").Entrypoint == [ "${x86}/bin/other" ];
+      assert b.container.command == [ "nixkube.nixidae.org/HELLO_2" ];
+      assert
+        b.container.env == [
+          {
+            name = "GREETER";
+            value = "nixkube.nixidae.org/HELLO";
+          }
+        ];
+      assert
+        b.container.securityContext == {
+          runAsUser = 1000;
+          runAsGroup = 100;
+        };
+      assert b.resource.spec.config.user.uid == 1000;
+      pkgs.runCommand "bundle-config-shape" { } "echo ok > $out";
+
     assertionsNullShape =
       let
         instance = kubenixInstance {
@@ -1824,6 +1887,7 @@ let
           ;
       };
       inherit
+        bundleConfigShape
         assertionsNullShape
         assertionsNeighbourScope
         assertionsOwnRefused

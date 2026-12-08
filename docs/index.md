@@ -9,6 +9,7 @@ store-presentation
 preview-rendering
 build-pods
 node-store
+bundles
 compatibility
 options
 ```

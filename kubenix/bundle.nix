@@ -30,6 +30,10 @@ let
     "app.kubernetes.io/component" = "bundles";
   };
   storePathPattern = "^/nix/store/[0-9a-z]{32}-[^/]+(/.*)?$";
+  strings = {
+    type = "array";
+    items.type = "string";
+  };
   mode = {
     type = "string";
     pattern = "^[0-7]{3,4}$";
@@ -149,6 +153,34 @@ let
                 init = {
                   type = "object";
                   additionalProperties = init;
+                };
+                # What the container runs, as an OCI image config holds it
+                # (nixidae/nixidae#1883). Strings may hold placeholders.
+                config = {
+                  type = "object";
+                  properties = {
+                    entrypoint = strings;
+                    cmd = strings;
+                    env = {
+                      type = "object";
+                      additionalProperties.type = "string";
+                    };
+                    user = {
+                      type = "object";
+                      required = [
+                        "uid"
+                        "gid"
+                      ];
+                      properties = {
+                        uid = id;
+                        gid = id;
+                      };
+                    };
+                    workingDir = {
+                      type = "string";
+                      pattern = "^/";
+                    };
+                  };
                 };
               };
             };
