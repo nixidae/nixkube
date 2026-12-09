@@ -76,11 +76,11 @@ in
         answers. nixidae/nixidae#1661; `docs/node-store.md`.
 
         - `nix-daemon`: `nix daemon`.
-        - `pynixd`: pynixd, with a private Nix daemon under it for what
-          pynixd does not answer.
         - `pynixd-daemonless`: pynixd answers every operation and writes the
           store itself (pynixd `docs/design/daemonless.md`). An operation
           only a Nix daemon answers fails with "runs no Nix daemon".
+        - `pynixd`: refused. It ran a Nix daemon under pynixd, which wrote
+          the store. pynixd runs none now (nixidae/nixidae#1855).
       '';
       type = lib.types.enum [
         "nix-daemon"
@@ -694,6 +694,10 @@ in
     lib.mkIf (cfg.enable && cfg.node.enable) {
       assertions = [
         {
+          assertion = cfg.node.storeServer != "pynixd";
+          message = "nixkube.node.storeServer = \"pynixd\" ran a Nix daemon under pynixd, and that daemon wrote the node store. pynixd runs no Nix daemon now (nixidae/nixidae#1855): set \"pynixd-daemonless\", and pynixd writes the store itself, or \"nix-daemon\" to keep Nix as its writer.";
+        }
+        {
           assertion =
             !cfg.hostStore.gc.enable || (cfg.hostStore.enable && cfg.node.storeServer == "pynixd-daemonless");
           message = "nixkube.hostStore.gc.enable needs hostStore.enable and node.storeServer = \"pynixd-daemonless\": only a daemonless pynixd collects the host's store.";
@@ -705,20 +709,12 @@ in
         # host store the host's, or this pynixd's with `hostStore.gc.enable`
         # (`pynixd-host.json`). nixkube never sweeps a host store (`store_loops` in cli.py).
         gc_enabled = false;
+        # A store at / reads as the machine's to pynixd, which then relays to
+        # the machine's daemon. The pod has none: pynixd manages the store.
         stores.local = {
           type = "local-socket";
-        }
-        // (
-          if cfg.node.storeServer == "pynixd-daemonless" then
-            {
-              daemon = false;
-              pynixd_writes = true;
-            }
-          else
-            # A store at / reads as the machine's to pynixd, which then dials
-            # the machine's daemon. The pod has none: pynixd manages the store.
-            { managed = true; }
-        );
+          managed = true;
+        };
       };
       kubernetes.resources.${cfg.namespace} = {
         ConfigMap.nix-node.data = lib.mkIf servedByPynixd (

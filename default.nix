@@ -178,6 +178,12 @@ let
               # has to stay answerable under `--pure-eval`, and this file is
               # the impure entry point where `system` is already a parameter.
               nixkube.hostSystem = system;
+              # A builder pod runs no Nix daemon and sandboxes under the build pods' seccomp profile, which
+              # `buildPods.enable` installs. `builds = false` keeps central's build pod stores off.
+              nixkube.buildPods = {
+                enable = lib.mkDefault true;
+                builds = lib.mkDefault false;
+              };
               # Allow easily adding your pubkeys to the cache
               nixkube.pynixd.authorizedKeys = lib.pipe (lib.filesystem.listFilesRecursive ./keys) [
                 (lib.filter (name: lib.hasSuffix ".pub" name))
@@ -396,13 +402,20 @@ let
           (kubenixInstance {
             inherit module;
           }).config;
-        render = enable: (instance { nixkube.buildPods.enable = enable; }).kubernetes.resources;
+        # `builds` stated: `kubenixInstance` defaults it off.
+        builds = enable: {
+          nixkube.buildPods = {
+            inherit enable;
+            builds = true;
+          };
+        };
+        render = enable: (instance (builds enable)).kubernetes.resources;
         settings = module: (instance module).nixkube.pynixd.controller.settings;
         off = render false;
         on = render true;
-        storesOn = (settings { nixkube.buildPods.enable = true; }).stores;
-        templatesOn = (settings { nixkube.buildPods.enable = true; }).provisioning.kubernetes.templates;
-        storesOff = (settings { nixkube.buildPods.enable = false; }).stores or { };
+        storesOn = (settings (builds true)).stores;
+        templatesOn = (settings (builds true)).provisioning.kubernetes.templates;
+        storesOff = (settings (builds false)).stores or { };
         storesNoBuilds =
           (settings {
             nixkube.buildPods = {
@@ -428,7 +441,7 @@ let
         nested = on.none.PriorityClass.pynixd-build-nested;
         builderPod = resources: resources.nixkube.PodTemplate.nixkube-builder.template.spec;
         builderOf = resources: containerNamed "pynixd" (builderPod resources).containers;
-        builderWith = enable: (instance { nixkube.buildPods.enable = enable; }).nixkube.pynixd.builder;
+        builderWith = enable: (instance (builds enable)).nixkube.pynixd.builder;
       in
       assert !(off.none ? PriorityClass);
       assert priority.value == -2;
@@ -436,16 +449,13 @@ let
       # Above the build pods it may wait on, below every ordinary pod.
       assert priority.value < nested.value && nested.value < 0;
       assert nested.preemptionPolicy == "PreemptLowerPriority";
-      # With the build pods' seccomp profile, a builder sandboxes and runs no Nix daemon. Without it, Nix's
-      # daemon builds unsandboxed through its sandbox-fallback.
-      assert (builderWith true).settings.stores.local.daemon == false;
+      # With the build pods' seccomp profile, a builder sandboxes; it runs no Nix daemon.
+      assert !((builderWith true).settings.stores or { }) ? local;
       assert (builderWith true).nixConfig.settings.build-users-group == "nixbld";
       assert
         (builderOf on).securityContext.seccompProfile.localhostProfile == "nixkube/pynixd-builder.json";
       assert (builderPod on).nodeSelector."nixkube/userns" == "true";
       assert !((builderWith false).settings.stores or { } ? local);
-      assert !((builderOf off) ? securityContext);
-      assert !((builderPod off) ? nodeSelector);
       assert (nodeEnv off).BUILD_PODS_ENABLED == "false";
       assert (nodeEnv on).BUILD_PODS_ENABLED == "true";
       # One store and one template per system, and none while off or with builds off.
@@ -512,7 +522,7 @@ let
         let
           tagged =
             (settings {
-              nixkube.buildPods.enable = true;
+              imports = [ (builds true) ];
               nixkube.images.scratch = "ghcr.io/nixidae/nixkube/scratch:main";
             }).provisioning.kubernetes.templates;
         in
@@ -531,6 +541,7 @@ let
             (instance {
               nixkube.buildPods = {
                 enable = true;
+                builds = true;
                 runner = true;
               };
             }).kubernetes.resources.nixkube;
@@ -547,6 +558,7 @@ let
           both = settings {
             nixkube.buildPods = {
               enable = true;
+              builds = true;
               runner = true;
             };
           };
@@ -703,7 +715,7 @@ let
       in
       assert (envOf res.DaemonSet.nix-node-host).PYNIXD_CONFIG == "/etc/nix/pynixd-host.json";
       assert (envOf res.DaemonSet.nix-node-separate).PYNIXD_CONFIG == "/etc/nix/pynixd.json";
-      assert host.gc_enabled && host.stores.local.roots_host_root == "/host" && !host.stores.local.daemon;
+      assert host.gc_enabled && host.stores.local.roots_host_root == "/host" && host.stores.local.managed;
       assert !shared.gc_enabled && !(shared.stores.local ? roots_host_root);
       assert !(offData ? "pynixd-host.json");
       assert lib.any (a: !a.assertion && lib.hasInfix "hostStore.gc.enable" a.message) refused.assertions;
@@ -1659,8 +1671,6 @@ let
               {
                 nixkube.pynixd.controller.settings.stores.local = {
                   type = "local-socket";
-                  daemon = false;
-                  pynixd_writes = true;
                   no_schedule = true;
                 };
               }

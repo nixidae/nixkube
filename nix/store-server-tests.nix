@@ -8,11 +8,6 @@
 # `subnet` is the guest LAN, 10.<subnet>.0.0/24: unique across nixidae's
 # guest tests, because two runs at once share the host.
 {
-  # pynixd over a private Nix daemon, on nixkube's own store.
-  pynixd = {
-    subnet = 110;
-    nixkube.node.storeServer = "pynixd";
-  };
   # pynixd alone, on nixkube's own store.
   pynixd-daemonless = {
     subnet = 112;

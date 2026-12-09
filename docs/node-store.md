@@ -64,8 +64,8 @@ The chain on sg1, and where it is broken:
 | server | what runs | who writes `/nix` |
 | --- | --- | --- |
 | `nix-daemon` | `nix daemon --store local` | Nix |
-| `pynixd` | pynixd, `local-socket` store, `daemon: true` | Nix, through pynixd's private daemon |
-| `pynixd-daemonless` | pynixd, `local-socket` store, `daemon: false`, `pynixd_writes: true` | pynixd |
+| `pynixd-daemonless` | pynixd, `local-socket` store, `managed: true` | pynixd |
+| `pynixd` | refused: it ran a Nix daemon under pynixd (nixidae/nixidae#1855) | |
 
 On a host-store node the host also writes `/nix`: its own nix-daemon, and on
 sg1 the host's pynixd, which collects garbage. Each writer takes Nix's locks

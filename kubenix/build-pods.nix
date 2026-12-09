@@ -58,8 +58,6 @@ let
             type = "local-socket";
             store_path = "/";
             managed = true;
-            daemon = false;
-            pynixd_writes = true;
           }
           // site;
           unix_path = "/build/pynixd.sock";

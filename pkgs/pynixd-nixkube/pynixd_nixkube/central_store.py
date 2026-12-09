@@ -15,9 +15,7 @@ BUILD_DIR = "/nix/var/nix/builds"
 def _laid_over(settings: PynixdSettings, base: dict[str, object]) -> LocalSocketStoreSpec:
     """*base*, the pod's own store, with what `stores.local` in the settings says laid over it.
 
-    Only the keys the settings name: `pynixd_writes` and `daemon`
-    take the store off its Nix daemon step by step (pynixd
-    `docs/design/daemonless.md`), and a key left out keeps the pod's default.
+    Only the keys the settings name: a key left out keeps the pod's default.
     """
     configured = settings.stores.get(str(LOCAL))
     if configured is not None and not isinstance(configured, LocalSocketStoreSpec):
@@ -27,16 +25,16 @@ def _laid_over(settings: PynixdSettings, base: dict[str, object]) -> LocalSocket
 
 
 def central_local_spec(settings: PynixdSettings) -> LocalSocketStoreSpec:
-    """The PVC's store."""
-    return _laid_over(settings, {"store_path": CENTRAL_STORE, "monitor": False})
+    """The PVC's store. pynixd manages it and runs no Nix daemon (nixidae/nixidae#1855)."""
+    return _laid_over(settings, {"store_path": CENTRAL_STORE, "managed": True, "monitor": False})
 
 
 def builder_local_spec(settings: PynixdSettings) -> LocalSocketStoreSpec:
     """A builder pod's store at `/`: a copy-on-write volume of the pod alone.
 
-    `managed`: pynixd otherwise reads a store at `/` as the machine's, protected, and refuses to run a private
-    daemon there; every builder died at ensure_daemon. The volume keeps the node's store prefix and path hashes,
-    which lets a builder share paths with the node and with substituters (nixkube issue #19).
+    `managed`: pynixd otherwise reads a store at `/` as the machine's, and relays to a daemon the pod does not run.
+    The volume keeps the node's store prefix and path hashes, which lets a builder share paths with the node and
+    with substituters (nixkube issue #19).
     """
     return _laid_over(
         settings,

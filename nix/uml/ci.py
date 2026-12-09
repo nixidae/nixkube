@@ -149,24 +149,12 @@ def log_events(text: str) -> list[dict[str, object]]:
     return events
 
 
-def daemon_switches(state: dict[str, object]) -> dict[str, object]:
-    """The local store's daemon experiments in a `pynixd state` report:
-    `daemon` and `pynixd_writes`, each only when the store turned it on."""
-    experiments = state.get("experiments")
-    assert isinstance(experiments, list), f"pynixd state has no experiments section: {state}"
-    return {
-        str(e["switch"]): e["value"]
-        for e in experiments
-        if isinstance(e, dict) and e.get("store") == "local" and e.get("switch") in ("daemon", "pynixd_writes")
-    }
-
-
 async def check_store_server(api: kr8s.asyncio.Api, server: str) -> None:
     """The server `nixkube.node.storeServer` names is the one that answers.
 
     Two witnesses. nixkube's supervisor logs the server it started. pynixd
     itself answers its own operation (`PynixdState`) on the node's socket,
-    which a Nix daemon refuses, and says whether a Nix daemon runs under it.
+    which a Nix daemon refuses.
     """
     pods = await listed(Pod, api, namespace=NAMESPACE, label_selector={"app.kubernetes.io/component": "node"})
     serving = [p for p in pods if pod_state(raw(p)) == "Running"]
@@ -185,7 +173,7 @@ async def check_store_server(api: kr8s.asyncio.Api, server: str) -> None:
         }
         socket = env["PYNIXD_UNIX_PATH"]
         done = await pod.exec(
-            ["pynixd", "state", "--section", "stores", "--section", "experiments", "--json", "--socket", socket],
+            ["pynixd", "state", "--section", "stores", "--json", "--socket", socket],
             container="nix-node",
         )
         state = json.loads(done.stdout.decode())
@@ -194,9 +182,6 @@ async def check_store_server(api: kr8s.asyncio.Api, server: str) -> None:
         assert isinstance(local, dict) and local.get("healthy"), (
             f"pynixd on {socket} has no healthy local store: {stores}"
         )
-        want = {"daemon": False, "pynixd_writes": True} if server == "pynixd-daemonless" else {}
-        switches = daemon_switches(state)
-        assert switches == want, f"pynixd on {socket} runs its local store with {switches}, not {want}"
     print(f"[test] {server} serves the node's store, in {pod.name}")
 
 
