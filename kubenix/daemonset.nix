@@ -716,7 +716,7 @@ in
             }
           else
             # A store at / reads as the machine's to pynixd, which then dials
-            # the machine's daemon. The pod has none: pynixd starts its own.
+            # the machine's daemon. The pod has none: pynixd manages the store.
             { managed = true; }
         );
       };
