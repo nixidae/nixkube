@@ -22,6 +22,7 @@ from pynixd.serde import StoreId
 from pynixd.store import SSHSubprocessStore, Store
 
 if TYPE_CHECKING:
+    from pynixd.builders import Builder
     from pynixd.instance import Server
 
 log = structlog.get_logger(__name__)
@@ -1354,11 +1355,18 @@ class BuilderManager:
             return False
         return any(build.assigned_store_id == store.store_id and not build.is_done for build in scheduler.queue.queue)
 
+    def _builder(self, store_id: StoreId) -> Builder | None:
+        """The scheduler's builder of *store_id*: it holds the drain (`pynixd.builders.Builder.draining`)."""
+        scheduler = self.server.scheduler
+        return None if scheduler is None else scheduler.stores.get(store_id)
+
+    def _draining(self, store_id: StoreId) -> bool:
+        builder = self._builder(store_id)
+        return builder is not None and builder.draining
+
     async def _recycle_aged(self) -> None:
         """Drain each aged builder once its replacement is Ready, then retire it."""
         views: list[RecycleView] = []
-        # Only SSHSubprocessStore carries `draining`, and every builder store is one.
-        stores: dict[str, SSHSubprocessStore] = {}
         for store_id, system in self._store_systems.items():
             store = self.server.stores.get(StoreId(store_id))
             job_name = self._job_names.get(store_id)
@@ -1367,21 +1375,24 @@ class BuilderManager:
             if not isinstance(store, SSHSubprocessStore):
                 log.warning("builder_store_not_ssh", store_id=store_id, store_type=type(store).__name__)
                 continue
-            stores[store_id] = store
             views.append(
                 RecycleView(
                     store_id=store_id,
                     system=system,
                     aged=job_name in self._aged,
                     ready=job_name in self._ever_ready and store.is_healthy,
-                    draining=store.draining,
+                    draining=self._draining(store.store_id),
                     busy=self._is_busy(store),
                 )
             )
         drain, retire = plan_recycle(views, self.min_builders)
 
         for store_id in drain:
-            stores[store_id].draining = True
+            builder = self._builder(StoreId(store_id))
+            if builder is None:
+                # The scheduler makes a builder for each store it sees; none yet means no build goes there either.
+                continue
+            builder.draining = True
             log.info("builder_max_age_draining", store_id=store_id)
         if drain and self.server.scheduler is not None:
             self.server.scheduler.trigger()
@@ -1494,7 +1505,7 @@ class BuilderManager:
                     if not isinstance(s, SSHSubprocessStore):
                         log.warning("builder_store_not_ssh", store_id=s.store_id, store_type=type(s).__name__)
                         continue
-                    if s.is_healthy and not s.draining and not s.no_schedule:
+                    if s.is_healthy and not self._draining(s.store_id) and not s.no_schedule:
                         fm = s.feature_matrix
                         if fm:
                             for system in fm:

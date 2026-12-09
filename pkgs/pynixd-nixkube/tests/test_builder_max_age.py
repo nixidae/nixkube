@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, cast
 import anyio
 import pytest
 from kr8s.asyncio.objects import Job
+from pynixd.builders import Builder
 from pynixd.store import SSHSubprocessStore
 
 from pynixd_nixkube.builder_manager import (
@@ -91,9 +92,20 @@ class FakeStore(SSHSubprocessStore):
 
 
 class FakeScheduler:
-    def __init__(self) -> None:
+    """The queue, and a builder per store of the server: the builder holds the drain."""
+
+    def __init__(self, stores: dict[str, FakeStore]) -> None:
         self.queue = SimpleNamespace(queue=[])
         self.triggered = 0
+        self._stores = stores
+        self._builders: dict[str, Builder] = {}
+
+    @property
+    def stores(self) -> dict[str, Builder]:
+        for store_id, store in self._stores.items():
+            if store_id not in self._builders or self._builders[store_id].store is not store:
+                self._builders[store_id] = Builder(store, store)
+        return {store_id: self._builders[store_id] for store_id in self._stores}
 
     def trigger(self) -> None:
         self.triggered += 1
@@ -102,7 +114,7 @@ class FakeScheduler:
 class FakeServer:
     def __init__(self) -> None:
         self.stores: dict[str, FakeStore] = {}
-        self.scheduler = FakeScheduler()
+        self.scheduler = FakeScheduler(self.stores)
 
     async def remove_store(self, store_id: str, drain_timeout: float = 300.0) -> None:
         self.stores.pop(store_id, None)
@@ -164,6 +176,9 @@ class Cluster:
     def store(self, name: str) -> FakeStore:
         return self.server.stores[f"builder-{name}"]
 
+    def draining(self, name: str) -> bool:
+        return self.server.scheduler.stores[f"builder-{name}"].draining
+
     async def tick(self) -> None:
         """One `_periodic_reconcile` pass."""
         for j in list(self.jobs.values()):
@@ -199,18 +214,18 @@ async def test_the_last_builder_is_replaced_first_and_retired_when_idle(monkeypa
     # The old builder is past its age: a replacement starts, even at the
     # maximum, and the old one still takes builds while it does.
     assert cluster.created == ["job-1"]
-    assert not cluster.store("old").draining
+    assert not cluster.draining("old")
 
     cluster.add("job-1", age=10, ready=False)
     await cluster.tick()
-    assert not cluster.store("old").draining
+    assert not cluster.draining("old")
     assert cluster.created == ["job-1"]
 
     # The replacement is Ready: the old one takes no new builds, and keeps
     # the one it has.
     cluster.pods["job-1"].ready = True
     await cluster.tick()
-    assert cluster.store("old").draining
+    assert cluster.draining("old")
     assert cluster.server.scheduler.triggered == 1
     assert cluster.deleted == []
 
@@ -218,7 +233,7 @@ async def test_the_last_builder_is_replaced_first_and_retired_when_idle(monkeypa
     await cluster.tick()
     assert cluster.deleted == ["old"]
     assert "builder-old" not in cluster.server.stores
-    assert not cluster.store("job-1").draining
+    assert not cluster.draining("job-1")
     assert cluster.created == ["job-1"]
 
 
@@ -230,7 +245,7 @@ async def test_an_assigned_build_keeps_a_draining_builder(monkeypatch: pytest.Mo
     cluster.add("old", age=7 * HOUR)
     cluster.add("new", age=60)
     await cluster.tick()
-    assert cluster.store("old").draining
+    assert cluster.draining("old")
 
     build = SimpleNamespace(assigned_store_id="builder-old", is_done=False)
     cluster.server.scheduler.queue.queue.append(build)
@@ -250,7 +265,7 @@ async def test_a_queued_build_replaces_a_draining_builder_at_the_maximum(monkeyp
     cluster = Cluster(monkeypatch, m)
     cluster.add("old", age=7 * HOUR)
     await cluster.tick()
-    assert cluster.store("old").draining
+    assert cluster.draining("old")
 
     await m._maybe_create_builder(SYSTEM)
     assert cluster.created == ["job-1"]
@@ -269,7 +284,7 @@ async def test_a_young_builder_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
     await cluster.tick()
     assert cluster.created == []
     assert cluster.deleted == []
-    assert not cluster.store("young").draining
+    assert not cluster.draining("young")
 
 
 @pytest.mark.asyncio
@@ -279,7 +294,7 @@ async def test_zero_means_never(monkeypatch: pytest.MonkeyPatch) -> None:
     cluster.add("old", age=100 * HOUR)
     await cluster.tick()
     assert cluster.created == []
-    assert not cluster.store("old").draining
+    assert not cluster.draining("old")
 
 
 @pytest.mark.asyncio
