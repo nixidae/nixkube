@@ -15,7 +15,7 @@ BUILD_DIR = "/nix/var/nix/builds"
 def _laid_over(settings: PynixdSettings, base: dict[str, object]) -> LocalSocketStoreSpec:
     """*base*, the pod's own store, with what `stores.local` in the settings says laid over it.
 
-    Only the keys the settings name: `op_routes`, `pynixd_writes` and `daemon`
+    Only the keys the settings name: `pynixd_writes` and `daemon`
     take the store off its Nix daemon step by step (pynixd
     `docs/design/daemonless.md`), and a key left out keeps the pod's default.
     """

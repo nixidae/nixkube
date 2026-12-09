@@ -60,7 +60,6 @@ let
             managed = true;
             daemon = false;
             pynixd_writes = true;
-            op_routes.BuildDerivation = "pynixd";
           }
           // site;
           unix_path = "/build/pynixd.sock";
