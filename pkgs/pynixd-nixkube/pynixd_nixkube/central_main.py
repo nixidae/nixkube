@@ -27,7 +27,7 @@ async def _main() -> None:
 
     # `to_stores` and so `spec.to_store`, never `LocalSocketStore(spec)`. That
     # name is a legacy re-export of `LocalStore`: it picks the store without
-    # the SQLite fast paths and makes `use_db` inert. Every pod logged
+    # the SQLite fast paths and serves the store as a relay. Every pod logged
     # `local_store_db_disabled` and answered every QueryValidPaths over the
     # daemon socket.
     pynixd_settings.stores[str(LOCAL)] = central_local_spec(pynixd_settings)

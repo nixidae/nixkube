@@ -23,7 +23,7 @@ def test_no_local_store_in_the_settings_serves_the_pvc_with_no_daemon() -> None:
     assert spec.store_path == CENTRAL_STORE
     assert spec.monitor is False
     assert spec.managed is True
-    assert not spec.mode.has_daemon
+    assert spec.owned
 
 
 def test_a_key_the_settings_leave_out_keeps_the_pvcs_default() -> None:
@@ -46,5 +46,5 @@ def test_a_local_store_of_another_type_is_refused() -> None:
 def test_a_builder_s_store_is_its_volume_with_no_daemon() -> None:
     stock = builder_local_spec(_settings(None))
     assert (stock.store_path, stock.managed) == (Path("/"), True)
-    assert not stock.mode.has_daemon
+    assert stock.owned
     assert stock.extra_args == ["--option", "build-dir", BUILD_DIR]
