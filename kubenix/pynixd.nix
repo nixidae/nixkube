@@ -294,6 +294,45 @@ in
         }
       '';
     };
+    bootSubstituters = lib.mkOption {
+      description = ''
+        Substituters the central pod's init container reads `cacheEnv`
+        from, after its own store and before pynixd. pynixd is not
+        running yet, so plain Nix reads them.
+
+        A bucket central (`stores.local.bucket`) keeps no file of a path
+        on disk, so the default names its bucket: a Nix binary cache that
+        holds what `ekn deploy` pushed. `trusted=1`, because the bucket is
+        the store this pod is about to serve, and the key that signs it is
+        a Secret made at run time. An `s3-binary-cache` reads the bucket's
+        keys from the init container's environment: add them there.
+      '';
+      type = lib.types.listOf lib.types.str;
+      default =
+        let
+          bucket = cfg.pynixd.controller.settings.stores.local.bucket or null;
+          query =
+            params: lib.concatStringsSep "&" (lib.mapAttrsToList (k: v: "${k}=${lib.escapeURL v}") params);
+        in
+        if bucket == null then
+          [ ]
+        else if bucket.type == "local-binary-cache" then
+          [ "file://${bucket.path}?trusted=1" ]
+        else if bucket.type == "s3-binary-cache" then
+          [
+            "s3://${bucket.bucket}?${
+              query (
+                { trusted = "1"; }
+                // lib.optionalAttrs (bucket ? endpoint) { inherit (bucket) endpoint; }
+                // lib.optionalAttrs (bucket ? region) { inherit (bucket) region; }
+                // lib.optionalAttrs (bucket ? addressing_style) { addressing-style = bucket.addressing_style; }
+              )
+            }"
+          ]
+        else
+          throw "nixkube.pynixd.bootSubstituters: no default for a ${bucket.type} bucket; set it";
+      defaultText = lib.literalMD "central's bucket, when `stores.local` names one";
+    };
   };
   config = lib.mkIf (cfg.enable && cfg.pynixd.enable) {
     # shared settings -> controller settings
@@ -525,23 +564,38 @@ in
                     "appstarter"
                     "init"
                   ];
-                  env = lib.mkNamedList {
-                    APPSTARTER_WANTED.value = builtins.toJSON (
-                      lib.mapAttrs (
-                        system: sysPkgs: "${packageRef "nixkube-pynixd-env-${system}" sysPkgs.nixkube-pynixd-env}"
-                      ) csiPkgs
-                    );
-                    APPSTARTER_ROLE.value = "cache";
-                    PYNIXD_ENABLED.value = "false";
-                  };
-                  volumeMounts = lib.mkNamedList {
-                    nix-store.mountPath = "/nix-volume";
-                    nix-config.mountPath = "/etc/nix";
+                  env = lib.mkNamedList (
+                    {
+                      APPSTARTER_WANTED.value = builtins.toJSON (
+                        lib.mapAttrs (
+                          system: sysPkgs: "${packageRef "nixkube-pynixd-env-${system}" sysPkgs.nixkube-pynixd-env}"
+                        ) csiPkgs
+                      );
+                      APPSTARTER_ROLE.value = "cache";
+                      PYNIXD_ENABLED.value = "false";
+                    }
+                    // lib.optionalAttrs (cfg.pynixd.bootSubstituters != [ ]) {
+                      APPSTARTER_SUBSTITUTERS.value = lib.concatStringsSep " " cfg.pynixd.bootSubstituters;
+                    }
+                  );
+                  # A plain list: the claim is mounted twice, as in the pynixd
+                  # container. At /data too, so a `file://` bucket on the claim
+                  # has the path it has for pynixd.
+                  volumeMounts =
+                    lib.mapAttrsToList (name: mount: mount // { inherit name; }) {
+                      nix-store.mountPath = "/nix-volume";
+                      nix-config.mountPath = "/etc/nix";
 
-                    ssh-config.mountPath = "/etc/ssh";
-                    ssh-key.mountPath = "/etc/ssh-key";
-                    ssh-dynauth.mountPath = "/etc/ssh-dynauth";
-                  };
+                      ssh-config.mountPath = "/etc/ssh";
+                      ssh-key.mountPath = "/etc/ssh-key";
+                      ssh-dynauth.mountPath = "/etc/ssh-dynauth";
+                    }
+                    ++ [
+                      {
+                        name = "nix-store";
+                        mountPath = "/data";
+                      }
+                    ];
                   resources = {
                     requests = {
                       memory = "128Mi";
