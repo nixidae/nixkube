@@ -34,11 +34,14 @@ def _substituters() -> tuple[list[str], str]:
     did not have the path. Those are three different problems with one
     sentence between them, and two of them happened on nixlab2 in one day.
     """
+    # The deployment's own, such as a bucket central's bucket: pynixd is not
+    # running yet, so plain Nix reads the bucket as the binary cache it is.
+    named = os.environ.get("APPSTARTER_SUBSTITUTERS", "").split()
     if os.environ.get("PYNIXD_ENABLED", "false") != "true":
-        return [_LOCAL], "disabled"
+        return [_LOCAL, *named], "disabled"
     if store.ping(_PYNIXD_STORE):
-        return [_LOCAL, f"{_PYNIXD_STORE}?trusted=true"], "answered"
-    return [_LOCAL], "unreachable"
+        return [_LOCAL, *named, f"{_PYNIXD_STORE}?trusted=true"], "answered"
+    return [_LOCAL, *named], "unreachable"
 
 
 def _fetch(wanted: str, into: Path, out_link: Path) -> None:

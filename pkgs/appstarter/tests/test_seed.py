@@ -170,3 +170,19 @@ def test_a_retry_that_succeeds_stops_retrying(tmp_path: Path, monkeypatch: pytes
     state = config.State.read(tmp_path)
     assert state is not None
     assert state.running == "/nix/store/wanted"
+
+
+@pytest.mark.parametrize("pynixd", ["false", "true"])
+def test_the_deployment_s_substituters_come_after_the_image_and_before_pynixd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pynixd: str
+) -> None:
+    """A bucket central's own bucket: plain Nix reads it before pynixd serves."""
+    monkeypatch.setenv("PYNIXD_ENABLED", pynixd)
+    monkeypatch.setenv("APPSTARTER_SUBSTITUTERS", "file:///data/bucket?trusted=1 s3://b?trusted=1")
+    monkeypatch.setattr(store, "ping", lambda *_args, **_kwargs: True)
+    asked: list[list[str]] = []
+    monkeypatch.setattr(store, "build", lambda _target, _into, substituters, _link: asked.append(substituters))
+
+    assert seed.run("/nix/store/wanted", "/nix/store/image", tmp_path) == 0
+    named = [seed._LOCAL, "file:///data/bucket?trusted=1", "s3://b?trusted=1"]
+    assert asked == [named + (["ssh-ng://nix@pynixd?trusted=true"] if pynixd == "true" else [])]
