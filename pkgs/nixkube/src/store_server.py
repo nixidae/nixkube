@@ -32,6 +32,7 @@ import structlog
 
 from .constants import DEFAULT_DAEMON_SOCKET, HOST_STORE, NIX_BUILD_TIMEOUT, STORE_SERVER, StoreServer
 from .errors import BuildError
+from .metrics import STORE_SERVER_MEMORY
 from .nix.node_store import node_store_uri, open_node_store
 from .subprocessing import iter_lines, run_captured
 from .supervision import CrashLoopTracker
@@ -291,6 +292,7 @@ async def supervise_store_server() -> None:
                     env=env,
                 ) as proc:
                     assert proc.stdout is not None and proc.stderr is not None
+                    STORE_SERVER_MEMORY.pid = proc.pid
                     async with anyio.create_task_group() as tg:
                         tg.start_soon(_pipe_nix_logs, proc.stdout)
                         tg.start_soon(_pipe_nix_logs, proc.stderr)
@@ -299,7 +301,9 @@ async def supervise_store_server() -> None:
                 async with await anyio.open_process(
                     server_command(STORE_SERVER), stdout=None, stderr=None, env=env
                 ) as proc:
+                    STORE_SERVER_MEMORY.pid = proc.pid
                     rc = await proc.wait()
+            STORE_SERVER_MEMORY.pid = None
             watch.cancel_scope.cancel()
         withdraw_answering()
 

@@ -9,6 +9,7 @@ that reads the status alone.
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 
@@ -329,3 +330,24 @@ class TestAppstarterDegraded:
         monkeypatch.setattr(metrics, "APPSTARTER_STATE", path)
 
         assert list(metrics.AppstarterCollector().collect()) == []
+
+
+class TestStoreServerMemory:
+    """`StoreServerMemoryCollector`: the store server's own memory, which cAdvisor cannot tell apart."""
+
+    def test_parses_status(self) -> None:
+        status = "Name:\tpynixd\nVmRSS:\t  181608 kB\nRssAnon:\t  143004 kB\nRssFile:\t   38604 kB\nRssShmem:\t       0 kB\n"
+        assert metrics.resident_bytes(status) == {"anon": 143004 * 1024, "file": 38604 * 1024, "shmem": 0}
+
+    def test_absent_without_a_server(self) -> None:
+        collector = metrics.StoreServerMemoryCollector()
+        assert list(collector.collect()) == []
+
+    def test_reads_a_live_process(self) -> None:
+        """This test's own process stands in for the server: a real `/proc` file, not a fixture."""
+        collector = metrics.StoreServerMemoryCollector()
+        collector.pid = os.getpid()
+        (family,) = collector.collect()
+        values = {sample.labels["kind"]: sample.value for sample in family.samples}
+        assert values["anon"] > 0
+        assert set(values) == {"anon", "file", "shmem"}

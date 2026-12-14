@@ -29,6 +29,8 @@ import os
 import time
 from collections.abc import Iterator
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+from typing import Final
 
 import anyio
 import structlog
@@ -573,6 +575,61 @@ class AppstarterCollector:
 
 
 REGISTRY.register(AppstarterCollector())
+
+
+# --- The store server's memory ---
+
+_RESIDENT_KINDS: Final = {"RssAnon": "anon", "RssFile": "file", "RssShmem": "shmem"}
+
+
+def resident_bytes(status: str) -> dict[str, int]:
+    """The resident bytes of each kind in `_RESIDENT_KINDS`, from the text of `/proc/<pid>/status`."""
+    found: dict[str, int] = {}
+    for line in status.splitlines():
+        key, _, rest = line.partition(":")
+        kind = _RESIDENT_KINDS.get(key)
+        fields = rest.split()
+        if kind is not None and len(fields) == 2 and fields[1] == "kB":
+            found[kind] = int(fields[0]) * 1024
+    return found
+
+
+class StoreServerMemoryCollector:
+    """The resident memory of the store server (`pynixd daemon` or `nix daemon`), by kind.
+
+    cAdvisor sees the container, which the store server shares with this
+    daemon and the builder's zygote. The node's pynixd opens no HTTP port, so
+    it serves no `/metrics`: it grew by about 15 MiB a day and no series showed
+    it (nixidae/nixidae#1931). `anon` is the part that is the process's own.
+
+    `supervise_store_server` sets `pid` while the server runs. Absent
+    otherwise, as `AppstarterCollector` says why.
+    """
+
+    def __init__(self) -> None:
+        self.pid: int | None = None
+
+    def collect(self) -> Iterator[Metric]:
+        """Yield the server's resident bytes by kind, or nothing while none runs."""
+        pid = self.pid
+        if pid is None:
+            return
+        try:
+            found = resident_bytes(Path(f"/proc/{pid}/status").read_text())
+        except OSError:
+            return
+        family = GaugeMetricFamily(
+            "nixkube_store_server_resident_bytes",
+            "Resident memory of the store server process, by kind: anon, file, shmem",
+            labels=["kind"],
+        )
+        for kind, value in sorted(found.items()):
+            family.add_metric([kind], float(value))
+        yield family
+
+
+STORE_SERVER_MEMORY = StoreServerMemoryCollector()
+REGISTRY.register(STORE_SERVER_MEMORY)
 
 
 IPV6_ANY = "::"
