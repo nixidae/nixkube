@@ -17,11 +17,13 @@ what it deploys comes from ghcr.io:
 """
 
 import base64
+import contextlib
 import json
 import os
 import shlex
 import subprocess
 import tempfile
+import time
 from datetime import UTC, datetime
 
 import kr8s.asyncio
@@ -223,28 +225,34 @@ async def scheduled(api: kr8s.asyncio.Api) -> list[Event]:
     return await listed(Event, api, namespace=NAMESPACE, field_selector={"reason": "Scheduled"})
 
 
-async def check_central_builds(api: kr8s.asyncio.Api, cp: Machine, settings: Manifest) -> None:
-    """A client builds through central over `ssh-ng`, and central runs the build on a build pod.
-
-    sg1's `solid deploy` builds this way. The client is the cluster key, which `trustClusterKey` trusts.
-    """
+async def central_client(api: kr8s.asyncio.Api, cp: Machine) -> tuple[str, str]:
+    """The `nix-command` CLI on *cp* with `NIX_SSHOPTS` for central, and central's store URI, as the cluster key,
+    which `trustClusterKey` trusts."""
     service = await Service.get("pynixd", namespace=NAMESPACE, api=api)
     secret = await Secret.get("ssh-key", namespace=NAMESPACE, api=api)
     key = base64.b64decode(raw(secret)["data"]["id_ed25519"]).decode()
+    await cp.succeed(f"install -m 600 /dev/stdin /root/central-key <<'EOF'\n{key}EOF")
+    store = shlex.quote(f"ssh-ng://nix@{raw(service)['spec']['clusterIP']}?ssh-key=/root/central-key")
+    ssh = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+    return f"NIX_SSHOPTS={shlex.quote(ssh)} nix --extra-experimental-features nix-command", store
+
+
+async def check_central_builds(api: kr8s.asyncio.Api, cp: Machine, settings: Manifest) -> str:
+    """A client builds through central over `ssh-ng`, and central runs the build on a build pod: the output.
+
+    sg1's `solid deploy` builds this way.
+    """
+    nix, store = await central_client(api, cp)
     nix_key = await Secret.get("nix-key", namespace=NAMESPACE, api=api)
     signing_key = base64.b64decode(raw(nix_key)["data"]["nix_ed25519"]).decode().strip()
-    await cp.succeed(f"install -m 600 /dev/stdin /root/central-key <<'EOF'\n{key}EOF")
 
-    name = f"central-build-{int(datetime.now(UTC).timestamp())}"
+    name = f"central-build-{time.time_ns()}"
     expression = (
         f'let bb = builtins.storePath "{settings["busybox"]}"; in derivation {{'
         f' name = "{name}"; system = "{settings["system"]}"; builder = "${{bb}}/bin/sh";'
         ' args = [ "-c" "echo built > $out" ];'
         f" requiredSystemFeatures = [ {' '.join(json.dumps(f) for f in settings['buildPodFeatures'])} ]; }}"
     )
-    store = shlex.quote(f"ssh-ng://nix@{raw(service)['spec']['clusterIP']}?ssh-key=/root/central-key")
-    ssh = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
-    nix = f"NIX_SSHOPTS={shlex.quote(ssh)} nix --extra-experimental-features nix-command"
     drv = (await cp.succeed(f"nix-instantiate --expr {shlex.quote(expression)}")).stdout.strip()
     # A node substitutes a build pod's inputs from central only if signed by a key it trusts: sg1's deploy signs
     # with one. And a build's own copy asks central to check signatures, so `solid deploy` copies first.
@@ -263,6 +271,52 @@ async def check_central_builds(api: kr8s.asyncio.Api, cp: Machine, settings: Man
     pods = {raw(e)["involvedObject"]["name"] for e in await scheduled(api)} - before
     assert pods, f"central built {out}, and no pod was scheduled for it"
     print(f"[test] central built {out} on {', '.join(sorted(pods))}")
+    return out
+
+
+async def check_central_migration(api: kr8s.asyncio.Api, cp: Machine, settings: Manifest, kubeconfig: str) -> None:
+    """sg1's move: a filesystem central built *before*; the redeployed bucket central serves it and builds on a pod.
+
+    The bucket central holds *before* only in its seed, the old store at /data. A node mounts it as sg1's builder
+    pods mounted their `cacheEnv` (2026-12-14): its pynixd takes central for a substituter, so it asks whether
+    central holds the path, and never asks central to realise it.
+    """
+    before = await check_central_builds(api, cp, settings)
+    selector = {"app.kubernetes.io/component": "pynixd"}
+    old = {raw(p)["metadata"]["uid"] for p in await listed(Pod, api, namespace=NAMESPACE, label_selector=selector)}
+    run(settings["deployMigration"], kubeconfig, "--yes")
+    # The new pod has the old one's name. The deploy may restart it, or not: a changed ConfigMap alone does not.
+    for pod in await listed(Pod, api, namespace=NAMESPACE, label_selector=selector):
+        if raw(pod)["metadata"]["uid"] in old:
+            with contextlib.suppress(kr8s.NotFoundError):
+                await pod.delete()
+
+    async def replaced() -> tuple[bool, str]:
+        pods = await listed(Pod, api, namespace=NAMESPACE, label_selector=selector)
+        return bool(pods) and not old & {raw(p)["metadata"]["uid"] for p in pods}, pod_summary(pods)
+
+    await until("a new pynixd pod", replaced, 300, cp)
+    await wait_for_pods(api, cp, selector)
+    print("[test] central redeployed as a bucket store")
+
+    template = raw(await Job.get("path-hello", namespace=NAMESPACE, api=api))["spec"]["template"]
+    template["metadata"] = {"name": "mount-from-seed", "namespace": NAMESPACE}
+    for volume in template["spec"]["volumes"]:
+        if "csi" in volume:
+            volume["csi"]["volumeAttributes"] = {settings["system"]: before}
+    pod = Pod(template, api=api)
+    await pod.create()
+
+    async def mounted() -> tuple[bool, str]:
+        await pod.refresh()
+        events = await listed(Event, api, namespace=NAMESPACE, field_selector={"involvedObject.name": pod.name})
+        said = "; ".join(f"{raw(e)['reason']}: {raw(e).get('message', '')[:300]}" for e in events)
+        return raw(pod)["status"].get("phase") == "Succeeded", f"{raw(pod)['status'].get('phase')} {said}"
+
+    await until(f"a pod that mounts {before}", mounted, 180, cp)
+    await delete(pod, cp)
+    print(f"[test] a node mounted {before}, which only the old store held")
+    await check_central_builds(api, cp, settings)
 
 
 async def check_store_outage(
@@ -799,7 +853,9 @@ async def test(vms: Machines) -> None:
         await check_store_server(api, settings["storeServer"])
         if settings["pynixd"]:
             await check_copied_to_pynixd(api, cp)
-        if settings["centralBuilds"]:
+        if settings["deployMigration"]:
+            await check_central_migration(api, cp, settings, kubeconfig)
+        elif settings["centralBuilds"]:
             await check_central_builds(api, cp, settings)
 
         # And the ones that must not finish -- see ci/test-jobs.nix.

@@ -1779,6 +1779,26 @@ let
           systemFeatures = [ "nixkube-build-pod" ];
           mandatoryFeatures = [ "nixkube-build-pod" ];
         };
+        centralBucket = {
+          buildPods = centralBuildPods;
+          pynixd.trustClusterKey = true;
+          pynixd.controller.settings.stores.local = {
+            type = "local-socket";
+            store_path = "/data/central";
+            managed = true;
+            no_schedule = true;
+            bucket = {
+              type = "local-binary-cache";
+              path = "/data/bucket";
+              secret_key = "/etc/nix-key/nix_ed25519";
+            };
+          };
+          # Over ./nix/uml/ci-guest.nix's `mkForce` to the run's cache alone, which would drop the seed.
+          pynixd.controller.nixConfig.settings.substituters = lib.mkOverride 40 [
+            (import sources.vivarium { inherit pkgs sources; }).lib.cacheFacts.url
+            "local?root=/data&trusted=1&priority=10"
+          ];
+        };
         onCrio =
           test:
           test.extend {
@@ -1824,22 +1844,18 @@ let
         central-bucket = {
           cache = true;
           subnet = 110;
+          nixkube = centralBucket;
+        };
+        # sg1's move: a filesystem central takes a build, then a redeploy makes it the bucket central above, which
+        # must still serve that build's output (from the old store, its seed) and build on a pod.
+        central-migrate = {
+          cache = true;
+          subnet = 111;
           nixkube = {
             buildPods = centralBuildPods;
             pynixd.trustClusterKey = true;
-            pynixd.controller.settings.stores.local = {
-              type = "local-socket";
-              store_path = "/data/central";
-              managed = true;
-              no_schedule = true;
-              bucket = {
-                type = "local-binary-cache";
-                path = "/data/bucket";
-                secret_key = "/etc/nix-key/nix_ed25519";
-              };
-            };
-            pynixd.controller.nixConfig.settings.substituters = [ "local?root=/data&trusted=1&priority=10" ];
           };
+          migrateTo = centralBucket;
         };
       };
 
@@ -1847,7 +1863,7 @@ let
       `ciTest` with one change to the deployment: `nixkube` is a nixkube module
       value, `subnet` the guest LAN (10.<subnet>.0.0/24), `foreignHost` a node
       that is not NixOS, `cache` the pynixd cache deployed (`ciTestCache`'s
-      modules rather than `ciTest`'s).
+      modules rather than `ciTest`'s), `migrateTo` a second nixkube module value the test redeploys with.
     */
     ciVariant =
       name:
@@ -1856,12 +1872,15 @@ let
         cache ? false,
         subnet,
         nixkube,
+        migrateTo ? null,
       }:
+      let
+        modules = if cache then ciModules.one else ciModules.two;
+      in
       ciTest.override {
         name = "nixkube-ci-${name}";
-        instance = kubenixCIGuest (
-          (if cache then ciModules.one else ciModules.two) ++ [ { inherit nixkube; } ]
-        );
+        instance = kubenixCIGuest (modules ++ [ { inherit nixkube; } ]);
+        migration = lib.mapNullable (to: kubenixCIGuest (modules ++ [ { nixkube = to; } ])) migrateTo;
         inherit foreignHost;
         lan = {
           network = "nixkube-ci-${name}";

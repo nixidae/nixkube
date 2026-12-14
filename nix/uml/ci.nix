@@ -49,6 +49,8 @@
   # Remove /etc/NIXOS before the deploy, so that a host-store deployment
   # takes this NixOS guest for any other distribution.
   foreignHost ? false,
+  # A second deployment the test redeploys with, after the first one's checks.
+  migration ? null,
 }:
 let
   vivariumSet = import sources.vivarium { inherit pkgs sources; };
@@ -91,6 +93,9 @@ vivarium.mkTest {
       map toString [
         instance.config.internal.manifestJSONFile
         workloads.config.internal.manifestJSONFile
+      ]
+      ++ lib.optionals (migration != null) [ (toString migration.config.internal.manifestJSONFile) ]
+      ++ map toString [
         # What `flake-hello` substitutes, and what `expr-hello` builds from.
         pinned.hello
         unfree.hello-unfree.inputDerivation
@@ -218,6 +223,7 @@ vivarium.mkTest {
   settings = {
     deploy = "${instance.deploymentScript}";
     deployWorkloads = "${workloads.deploymentScript}";
+    deployMigration = if migration == null then "" else "${migration.deploymentScript}";
     busybox = "${pkgs.busybox}";
     system = pkgs.stdenv.hostPlatform.system;
     inherit
