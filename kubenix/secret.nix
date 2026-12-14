@@ -86,6 +86,11 @@ in
             "kluctl.io/hook" = "pre-deploy";
             "kluctl.io/hook-delete-policy" = "hook-succeeded"; # seems flaky
             "kluctl.io/hook-wait" = "false"; # true fails CI since other resources aren't deployed yet
+            # A Job's template is immutable, and it holds `images.nix`: a new
+            # image fails `ekn kubeapply --converge` with "spec.template:
+            # Invalid value". The script only creates what is missing, so a
+            # re-run is safe.
+            "kappy.dev/recreate" = "true";
           };
           spec = {
             # ttlSecondsAfterFinished = 0; # remove job when it's done
