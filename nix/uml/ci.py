@@ -16,14 +16,16 @@ what it deploys comes from ghcr.io:
     nix run --file . internal.ciTest.driver -- --out ./o
 """
 
+import base64
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 from datetime import UTC, datetime
 
 import kr8s.asyncio
-from kr8s.asyncio.objects import DaemonSet, Event, Job, Node, PersistentVolumeClaim, Pod
+from kr8s.asyncio.objects import DaemonSet, Event, Job, Node, PersistentVolumeClaim, Pod, Secret, Service
 from nixkube_uml import (
     NAMESPACE,
     Manifest,
@@ -215,6 +217,52 @@ async def check_copied_to_pynixd(api: kr8s.asyncio.Api, cp: Machine) -> None:
 
     await until("a copy the node made to pynixd", copied, 300, cp)
     print(f"[test] {pod.name} copied to pynixd")
+
+
+async def scheduled(api: kr8s.asyncio.Api) -> list[Event]:
+    return await listed(Event, api, namespace=NAMESPACE, field_selector={"reason": "Scheduled"})
+
+
+async def check_central_builds(api: kr8s.asyncio.Api, cp: Machine, settings: Manifest) -> None:
+    """A client builds through central over `ssh-ng`, and central runs the build on a build pod.
+
+    sg1's `solid deploy` builds this way. The client is the cluster key, which `trustClusterKey` trusts.
+    """
+    service = await Service.get("pynixd", namespace=NAMESPACE, api=api)
+    secret = await Secret.get("ssh-key", namespace=NAMESPACE, api=api)
+    key = base64.b64decode(raw(secret)["data"]["id_ed25519"]).decode()
+    nix_key = await Secret.get("nix-key", namespace=NAMESPACE, api=api)
+    signing_key = base64.b64decode(raw(nix_key)["data"]["nix_ed25519"]).decode().strip()
+    await cp.succeed(f"install -m 600 /dev/stdin /root/central-key <<'EOF'\n{key}EOF")
+
+    name = f"central-build-{int(datetime.now(UTC).timestamp())}"
+    expression = (
+        f'let bb = builtins.storePath "{settings["busybox"]}"; in derivation {{'
+        f' name = "{name}"; system = "{settings["system"]}"; builder = "${{bb}}/bin/sh";'
+        ' args = [ "-c" "echo built > $out" ];'
+        f" requiredSystemFeatures = [ {' '.join(json.dumps(f) for f in settings['buildPodFeatures'])} ]; }}"
+    )
+    store = shlex.quote(f"ssh-ng://nix@{raw(service)['spec']['clusterIP']}?ssh-key=/root/central-key")
+    ssh = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+    nix = f"NIX_SSHOPTS={shlex.quote(ssh)} nix --extra-experimental-features nix-command"
+    drv = (await cp.succeed(f"nix-instantiate --expr {shlex.quote(expression)}")).stdout.strip()
+    # A node substitutes a build pod's inputs from central only if signed by a key it trusts: sg1's deploy signs
+    # with one. And a build's own copy asks central to check signatures, so `solid deploy` copies first.
+    await cp.succeed(f"install -m 600 /dev/stdin /root/nix-key <<'EOF'\n{signing_key}\nEOF")
+    await cp.succeed(f"{nix} copy --no-check-sigs --to {store} {drv}", timeout=300)
+    await cp.succeed(f"{nix} store sign --store {store} --key-file /root/nix-key --recursive {drv}")
+    before = {raw(e)["involvedObject"]["name"] for e in await scheduled(api)}
+    done = await cp.succeed(
+        f"{nix} build --no-link --print-out-paths --max-jobs 0 --store {store} '{drv}^*'",
+        timeout=600,
+    )
+    out = done.stdout.strip()
+    print(f"[test] central built {out}")
+
+    # The build pod is gone by now; its `Scheduled` event stays. Central logs `build_pod_farm` only at INFO.
+    pods = {raw(e)["involvedObject"]["name"] for e in await scheduled(api)} - before
+    assert pods, f"central built {out}, and no pod was scheduled for it"
+    print(f"[test] central built {out} on {', '.join(sorted(pods))}")
 
 
 async def check_store_outage(
@@ -751,6 +799,8 @@ async def test(vms: Machines) -> None:
         await check_store_server(api, settings["storeServer"])
         if settings["pynixd"]:
             await check_copied_to_pynixd(api, cp)
+        if settings["centralBuilds"]:
+            await check_central_builds(api, cp, settings)
 
         # And the ones that must not finish -- see ci/test-jobs.nix.
         #

@@ -60,6 +60,8 @@ let
   pynixd = instance.config.nixkube.pynixd.enable;
   hostStore = instance.config.nixkube.hostStore.enable;
   storeServer = instance.config.nixkube.node.storeServer;
+  centralBuilds = pynixd && instance.config.nixkube.buildPods.builds;
+  buildPodFeatures = instance.config.nixkube.buildPods.mandatoryFeatures;
 in
 vivarium.mkTest {
   inherit name;
@@ -182,6 +184,9 @@ vivarium.mkTest {
       */
       nix.settings.substituters = lib.mkIf (hostStore && !foreignHost) (lib.mkOverride 40 [ ]);
 
+      # The builder of the derivation a client builds through central.
+      system.extraDependencies = lib.optional centralBuilds pkgs.busybox;
+
       vivarium = {
         memory = "14336M";
         cpus = 4;
@@ -213,7 +218,11 @@ vivarium.mkTest {
   settings = {
     deploy = "${instance.deploymentScript}";
     deployWorkloads = "${workloads.deploymentScript}";
+    busybox = "${pkgs.busybox}";
+    system = pkgs.stdenv.hostPlatform.system;
     inherit
+      centralBuilds
+      buildPodFeatures
       deployedJobs
       assertedJobs
       rejectedJobs

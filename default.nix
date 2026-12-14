@@ -1773,6 +1773,12 @@ let
     */
     ciMatrix =
       let
+        # Only a build pod offers this feature, so the provisioned builder cannot take the test's build.
+        centralBuildPods = {
+          builds = true;
+          systemFeatures = [ "nixkube-build-pod" ];
+          mandatoryFeatures = [ "nixkube-build-pod" ];
+        };
         onCrio =
           test:
           test.extend {
@@ -1800,6 +1806,40 @@ let
           foreignHost = true;
           subnet = 108;
           nixkube.hostStore.enable = true;
+        };
+        # Central builds on build pods: a client builds through central over
+        # `ssh-ng`, as `solid deploy` does on sg1. The cluster key is the client.
+        central-builds = {
+          cache = true;
+          subnet = 109;
+          nixkube = {
+            buildPods = centralBuildPods;
+            pynixd.trustClusterKey = true;
+          };
+        };
+        # And central a bucket store, as sg1 tried on 2026-12-14: its catalog
+        # at /data/central, its NARs in a `file` bucket on the same claim, and
+        # the pod's own store at /data seeding it. `file`, not `s3`: neither
+        # failure sg1 hit depends on where the bucket is.
+        central-bucket = {
+          cache = true;
+          subnet = 110;
+          nixkube = {
+            buildPods = centralBuildPods;
+            pynixd.trustClusterKey = true;
+            pynixd.controller.settings.stores.local = {
+              type = "local-socket";
+              store_path = "/data/central";
+              managed = true;
+              no_schedule = true;
+              bucket = {
+                type = "local-binary-cache";
+                path = "/data/bucket";
+                secret_key = "/etc/nix-key/nix_ed25519";
+              };
+            };
+            pynixd.controller.nixConfig.settings.substituters = [ "local?root=/data&trusted=1&priority=10" ];
+          };
         };
       };
 
