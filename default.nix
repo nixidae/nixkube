@@ -1792,12 +1792,9 @@ let
               path = "/data/bucket";
               secret_key = "/etc/nix-key/nix_ed25519";
             };
+            # The pod's own store: the old central's paths, taken in when a read names one.
+            seed = "local?root=/data";
           };
-          # Over ./nix/uml/ci-guest.nix's `mkForce` to the run's cache alone, which would drop the seed.
-          pynixd.controller.nixConfig.settings.substituters = lib.mkOverride 40 [
-            (import sources.vivarium { inherit pkgs sources; }).lib.cacheFacts.url
-            "local?root=/data&trusted=1&priority=10"
-          ];
         };
         onCrio =
           test:
@@ -1839,8 +1836,8 @@ let
         };
         # And central a bucket store, as sg1 tried on 2026-12-14: its catalog
         # at /data/central, its NARs in a `file` bucket on the same claim, and
-        # the pod's own store at /data seeding it. `file`, not `s3`: neither
-        # failure sg1 hit depends on where the bucket is.
+        # the pod's own store at /data its seed. `file`, not `s3`: no failure
+        # sg1 hit depends on where the bucket is.
         central-bucket = {
           cache = true;
           subnet = 110;

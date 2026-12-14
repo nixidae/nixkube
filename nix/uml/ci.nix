@@ -225,6 +225,8 @@ vivarium.mkTest {
     deployWorkloads = "${workloads.deploymentScript}";
     deployMigration = if migration == null then "" else "${migration.deploymentScript}";
     busybox = "${pkgs.busybox}";
+    # The nix `appstarter` puts on its PATH, which the image carries; the image's own PATH has none.
+    appstarterNix = lib.getExe' pkgs.nix "nix";
     system = pkgs.stdenv.hostPlatform.system;
     inherit
       centralBuilds

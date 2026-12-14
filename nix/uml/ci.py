@@ -27,7 +27,17 @@ import time
 from datetime import UTC, datetime
 
 import kr8s.asyncio
-from kr8s.asyncio.objects import DaemonSet, Event, Job, Node, PersistentVolumeClaim, Pod, Secret, Service
+from kr8s.asyncio.objects import (
+    DaemonSet,
+    Event,
+    Job,
+    Node,
+    PersistentVolumeClaim,
+    Pod,
+    Secret,
+    Service,
+    StatefulSet,
+)
 from nixkube_uml import (
     NAMESPACE,
     Manifest,
@@ -307,16 +317,106 @@ async def check_central_migration(api: kr8s.asyncio.Api, cp: Machine, settings: 
     pod = Pod(template, api=api)
     await pod.create()
 
+    # The mount is the answer, not the container: the template runs `hello`, which *before* does not hold.
     async def mounted() -> tuple[bool, str]:
-        await pod.refresh()
         events = await listed(Event, api, namespace=NAMESPACE, field_selector={"involvedObject.name": pod.name})
+        if failed := [e for e in events if raw(e).get("reason") == EventReason.VOLUME_MOUNT_FAILED]:
+            raise AssertionError(f"the node cannot mount {before}: {raw(failed[0]).get('message', '')[:600]}")
         said = "; ".join(f"{raw(e)['reason']}: {raw(e).get('message', '')[:300]}" for e in events)
-        return raw(pod)["status"].get("phase") == "Succeeded", f"{raw(pod)['status'].get('phase')} {said}"
+        return any(raw(e).get("reason") == EventReason.VOLUME_MOUNT for e in events), said
 
     await until(f"a pod that mounts {before}", mounted, 180, cp)
     await delete(pod, cp)
     print(f"[test] a node mounted {before}, which only the old store held")
     await check_central_builds(api, cp, settings)
+    await check_boot_from_bucket(api, cp, settings)
+
+
+async def check_boot_from_bucket(api: kr8s.asyncio.Api, cp: Machine, settings: Manifest) -> None:
+    """The bucket alone boots central: plain Nix fetches `cacheEnv` from the init container's own substituters.
+
+    A bucket central keeps no file of a path on disk, so after `ekn deploy` pushes a new `cacheEnv` only the
+    bucket holds it. Here `cacheEnv` did not change, so only the seed holds it: a query of central takes it in,
+    as the push would write it. Then the init container's image builds it into an empty store, with the bucket as
+    its only substituter and no build allowed: what `appstarter init` reads, without the image's own store, which
+    holds the same path and would hide a bucket that cannot serve it.
+    """
+    spec = raw(await StatefulSet.get("pynixd", namespace=NAMESPACE, api=api))["spec"]["template"]["spec"]
+    [init] = [c for c in spec["initContainers"] if c["name"] == "appstarter-init"]
+    env = {e["name"]: e.get("value") for e in init["env"]}
+    wanted = json.loads(env["APPSTARTER_WANTED"])[settings["system"]]
+    substituters = env.get("APPSTARTER_SUBSTITUTERS") or ""
+    if not substituters:
+        raise AssertionError("the bucket central's init container names no substituter of its own")
+    nix, store = await central_client(api, cp)
+    await cp.succeed(f"{nix} path-info --store {store} {wanted}", timeout=300)
+    [central] = await listed(Pod, api, namespace=NAMESPACE, label_selector={"app.kubernetes.io/component": "pynixd"})
+    [claim] = [
+        v["persistentVolumeClaim"]["claimName"] for v in raw(central)["spec"]["volumes"] if v["name"] == "nix-store"
+    ]
+    pod = Pod(
+        {
+            "apiVersion": "v1",
+            "kind": "Pod",
+            # Exempt from NRI injection, as `appstarter-init` is: injection would fill the store before `nix` runs.
+            "metadata": {
+                "name": "boot-from-bucket",
+                "namespace": NAMESPACE,
+                "annotations": {"nixkube/boot-exclude": "true"},
+            },
+            "spec": {
+                "restartPolicy": "Never",
+                # The claim is ReadWriteOnce: central's node.
+                "nodeName": raw(central)["spec"]["nodeName"],
+                "containers": [
+                    {
+                        "name": "boot",
+                        "image": init["image"],
+                        "imagePullPolicy": init.get("imagePullPolicy", "IfNotPresent"),
+                        "securityContext": {"privileged": True},
+                        "command": [
+                            settings["appstarterNix"],
+                            "--extra-experimental-features",
+                            "nix-command",
+                            "build",
+                            "--store",
+                            "/boot",
+                            "--substituters",
+                            substituters,
+                            "--max-jobs",
+                            "0",
+                            "--option",
+                            "sandbox",
+                            "false",
+                            "--no-link",
+                            wanted,
+                        ],
+                        "volumeMounts": [
+                            {"name": "claim", "mountPath": "/data"},
+                            {"name": "boot", "mountPath": "/boot"},
+                        ],
+                    }
+                ],
+                "volumes": [
+                    {"name": "claim", "persistentVolumeClaim": {"claimName": claim}},
+                    {"name": "boot", "emptyDir": {}},
+                ],
+            },
+        },
+        api=api,
+    )
+    await pod.create()
+
+    async def booted() -> tuple[bool, str]:
+        await pod.refresh()
+        phase = raw(pod)["status"].get("phase")
+        if phase == "Failed":
+            raise AssertionError(f"plain Nix cannot fetch {wanted} from {substituters}:\n{await logs(pod)}")
+        return phase == "Succeeded", str(phase)
+
+    await until(f"{wanted} from the bucket alone", booted, 300, cp)
+    await delete(pod, cp)
+    print(f"[test] plain Nix fetched {wanted} from {substituters} alone")
 
 
 async def check_store_outage(
