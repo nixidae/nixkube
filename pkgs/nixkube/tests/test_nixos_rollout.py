@@ -3,12 +3,17 @@
 import json
 import subprocess
 from pathlib import Path
-from typing import Unpack
+from types import SimpleNamespace
+from typing import Unpack, cast
 
 import pytest
+from anyio.abc import TaskGroup
+from kr8s.asyncio.objects import APIObject, Node
 
 from src.kube_docs import ContainerStatus, NodeEntry, ObjectMeta, PodDoc
 from src.nixos_rollout import (
+    BUILD_RETRY_MAX_SECONDS,
+    BUILD_RETRY_SECONDS,
     GROUP,
     MIRROR,
     REBOOT_MESSAGE,
@@ -21,6 +26,7 @@ from src.nixos_rollout import (
     Phase,
     build_argv,
     build_entries,
+    build_retry_due,
     conflicts_of,
     cordoned_by_halt,
     evictable,
@@ -268,6 +274,47 @@ def test_a_waiting_build_stays_building_with_its_reason() -> None:
     entries = build_entries({}, {}, {"a": Build(waiting="waiting for the store")}, 1)
     assert entries["a"] == {"phase": NodePhase.BUILDING, "message": "waiting for the store"}
     assert rollout_phase(entries) == Phase.PROGRESSING
+
+
+def test_a_failed_build_is_retried_with_a_backoff() -> None:
+    assert not build_retry_due(Build(error="fetch failed"), 1e9)
+    first = Build(error="fetch failed", failed_at=100.0)
+    assert not build_retry_due(first, 100.0 + BUILD_RETRY_SECONDS - 1)
+    assert build_retry_due(first, 100.0 + BUILD_RETRY_SECONDS)
+    later = Build(error="fetch failed", failed_at=100.0, attempts=3)
+    assert not build_retry_due(later, 100.0 + 4 * BUILD_RETRY_SECONDS - 1)
+    assert build_retry_due(Build(error="x", failed_at=0.0, attempts=99), BUILD_RETRY_MAX_SECONDS)
+    assert not build_retry_due(Build(toplevel=A, failed_at=0.0), 1e9)
+
+
+class _Tasks:
+    def __init__(self) -> None:
+        self.started: list[Build] = []
+
+    def start_soon(self, _fn: object, build: Build, *_: object) -> None:
+        self.started.append(build)
+
+
+@pytest.mark.asyncio
+async def test_a_build_failed_node_builds_again_without_a_restart(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1123: a stale token in the source Secret failed the fetch, and the node stayed BuildFailed."""
+    clock = [1000.0]
+    monkeypatch.setattr("src.nixos_rollout.anyio.current_time", lambda: clock[0])
+    controller = Controller("nixkube", 600, 5, "ssh-ng://nix@pynixd", 60, 60)
+    tasks = _Tasks()
+    controller.tasks = cast(TaskGroup, tasks)
+    rollout = cast(
+        APIObject, SimpleNamespace(name="r", raw={"metadata": {"uid": "u"}, "spec": {"source": {"path": A}}})
+    )
+    nodes = {"a": cast(Node, SimpleNamespace(labels={}))}
+
+    _, open_ = controller.systems_from_source(rollout, 1, ["a"], nodes)
+    open_["a"].error = "error: fetching git: authentication failed"
+    controller.systems_from_source(rollout, 1, ["a"], nodes)
+    clock[0] += BUILD_RETRY_SECONDS
+    _, open_ = controller.systems_from_source(rollout, 1, ["a"], nodes)
+    assert len(tasks.started) == 2
+    assert (open_["a"].error, open_["a"].attempts) == (None, 2)
 
 
 UNREACHABLE = b"ssh: connect to host pynixd port 22: No route to host\n"

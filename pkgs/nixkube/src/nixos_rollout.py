@@ -408,6 +408,20 @@ class Build:
     toplevel: str | None = None
     error: str | None = None
     waiting: str | None = None
+    attempts: int = 1
+    failed_at: float | None = None
+
+
+BUILD_RETRY_SECONDS: Final = 60.0
+BUILD_RETRY_MAX_SECONDS: Final = 1800.0
+
+
+def build_retry_due(build: Build, now: float) -> bool:
+    """Whether a failed build is tried again: a git fetch with a stale token fails until the Secret is fixed."""
+    if build.error is None or build.failed_at is None:
+        return False
+    delay = min(BUILD_RETRY_SECONDS * 2.0 ** (build.attempts - 1), BUILD_RETRY_MAX_SECONDS)
+    return now >= build.failed_at + delay
 
 
 def build_entries(
@@ -548,23 +562,32 @@ class Controller:
         for node in selected:
             key = (uid, generation, node)
             build = self.builds.get(key)
+            if build is not None and build.error is not None and build.failed_at is None:
+                build.failed_at = anyio.current_time()
+            if build is not None and build_retry_due(build, anyio.current_time()):
+                logger.info("build_retried", rollout=rollout.name, node=node, attempt=build.attempts + 1)
+                build = self.builds[key] = Build(attempts=build.attempts + 1)
+                self._start_build(build, rollout, node, nodes)
             if build is None:
                 build = self.builds[key] = Build()
-                if self.tasks is None:
-                    raise RuntimeError("systems_from_source needs the task group that run() creates")
-                self.tasks.start_soon(
-                    self.build,
-                    build,
-                    rollout.name,
-                    rollout_doc(rollout)["spec"]["source"],
-                    node,
-                    dict(nodes[node].labels),
-                )
+                self._start_build(build, rollout, node, nodes)
             if build.toplevel:
                 built[node] = build.toplevel
             else:
                 open_[node] = build
         return built, open_
+
+    def _start_build(self, build: Build, rollout: APIObject, node: str, nodes: Mapping[str, Node]) -> None:
+        if self.tasks is None:
+            raise RuntimeError("systems_from_source needs the task group that run() creates")
+        self.tasks.start_soon(
+            self.build,
+            build,
+            rollout.name,
+            rollout_doc(rollout)["spec"]["source"],
+            node,
+            dict(nodes[node].labels),
+        )
 
     async def build(
         self,
