@@ -146,6 +146,16 @@ def _kept(entry: NodeEntry) -> NodeEntry:
     return kept
 
 
+def cordoned_by_halt(entry: NodeEntry, *, unschedulable: bool) -> NodeEntry:
+    """*entry* once a halt cordons its node.
+
+    The cordon is the controller's when the node was schedulable: `drained`
+    then makes the next success uncordon it. A cordon an operator set
+    stays theirs.
+    """
+    return entry if unschedulable else {**entry, "drained": True}
+
+
 def selects(selector: LabelSelector, labels: Mapping[str, str]) -> bool:
     """Whether a Kubernetes LabelSelector matches `labels`. An empty one matches all."""
     for key, value in (selector.get("matchLabels") or {}).items():
@@ -892,7 +902,9 @@ class Controller:
         entry.pop("leaseRenewTime", None)
         logger.warning("node_reverted", rollout=rollout.name, node=node, message=message)
         with contextlib.suppress(NotFoundError):
-            await (await Node.get(node)).cordon()
+            target = await Node.get(node)
+            entry.update(cordoned_by_halt(entry, unschedulable=target.unschedulable))
+            await target.cordon()
         await self.event(rollout, "Reverted", f"{node}: {message}")
 
     async def create_job(

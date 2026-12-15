@@ -21,6 +21,7 @@ from src.nixos_rollout import (
     Phase,
     build_argv,
     build_entries,
+    cordoned_by_halt,
     evictable,
     git_env,
     job_name,
@@ -318,3 +319,10 @@ def test_reboot_steps_are_in_flight() -> None:
     for phase in (NodePhase.DRAINING, NodePhase.BOOTING, NodePhase.REBOOTING):
         entry: NodeEntry = {"phase": phase, "target": A, "generation": 1}
         assert plan({"a": entry}, {"a": B}, ["a"], set(), 2)["a"] == entry
+
+
+def test_a_halt_s_own_cordon_is_undone_by_the_next_success() -> None:
+    # The DISARMING -> DONE path uncordons only a node whose entry says `drained` (nixidae/nixidae#1121).
+    entry: NodeEntry = {"phase": NodePhase.REVERTED}
+    assert cordoned_by_halt(entry, unschedulable=False)["drained"] is True
+    assert "drained" not in cordoned_by_halt(entry, unschedulable=True)
