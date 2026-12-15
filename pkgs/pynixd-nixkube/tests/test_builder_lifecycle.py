@@ -109,3 +109,20 @@ class TestRunning:
             m._detach(boom, name="probe:node-1")
 
         assert [e["event"] for e in logs] == ["builder_task_not_started"]
+
+
+class _RefusingServer:
+    """A server whose `add_store` answers False, as pynixd's does when the store does not start."""
+
+    async def add_store(self, *_args: object, **_kwargs: object) -> bool:
+        return False
+
+
+@pytest.mark.asyncio
+async def test_a_builder_whose_store_did_not_start_is_not_registered() -> None:
+    """Left out of `_registered`, the next resync tries it again (nixidae/nixidae#1106)."""
+    builders = BuilderManager(server=cast("Server", _RefusingServer()), namespace="nixkube")
+    with capture_logs() as logs:
+        await builders._register_builder("builder-x", "10.0.0.1", "x")
+    assert "builder-x" not in builders._registered
+    assert [entry["event"] for entry in logs] == ["builder_register_failed"]

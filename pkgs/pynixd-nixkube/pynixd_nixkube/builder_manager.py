@@ -1147,7 +1147,11 @@ class BuilderManager:
     async def _register_builder(self, store_id: str, pod_ip: str, job_name: str = "", probe: bool = False) -> None:
         store = SSHSubprocessStore(self._builder_store_spec(store_id, pod_ip, probe))
         try:
-            await self.server.add_store(store, dynamic=True)
+            if not await self.server.add_store(store, dynamic=True):
+                # pynixd logged why the store did not start. Left out of `_registered`, the next resync tries again:
+                # recorded as registered, a builder whose SSH came up late was never used.
+                log.warning("builder_register_failed", store_id=store_id, pod_ip=pod_ip)
+                return
             self._registered[store_id] = pod_ip
             self._idle_since[store_id] = time.monotonic()
             if job_name:

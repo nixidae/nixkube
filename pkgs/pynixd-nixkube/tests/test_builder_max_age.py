@@ -119,8 +119,9 @@ class FakeServer:
     async def remove_store(self, store_id: str, drain_timeout: float = 300.0) -> None:
         self.stores.pop(store_id, None)
 
-    async def add_store(self, store: SSHSubprocessStore, dynamic: bool = False) -> None:
+    async def add_store(self, store: SSHSubprocessStore, dynamic: bool = False) -> bool:
         self.stores[str(store.store_id)] = FakeStore(str(store.store_id))
+        return True
 
 
 def job(name: str, age: float, now: datetime, system: str = SYSTEM) -> Job:
