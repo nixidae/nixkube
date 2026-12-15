@@ -569,6 +569,7 @@ let
         both.stores.buildpods-x86_64-linux.templates == [
           "buildpods-x86_64-linux-nri-store"
           "buildpods-x86_64-linux"
+          "buildpods-x86_64-linux-nri-runner"
           "buildpods-x86_64-linux-nri"
         ]
         && pod.metadata.annotations."nixkube.nixidae.org/build-sandbox" == "runner"
