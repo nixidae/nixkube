@@ -239,6 +239,23 @@ def plan(
     return out
 
 
+def conflicts_of(
+    selected: Mapping[str, list[str]],
+    statuses: Mapping[str, Mapping[str, NodeEntry]],
+) -> set[str]:
+    """The nodes more than one rollout owns: by its selector, or by a node it has in flight.
+
+    `plan` keeps a node in flight after the selector drops it, so a selector
+    alone would let a second rollout start its own switch there.
+    """
+    owners: dict[str, int] = {}
+    for rollout in selected.keys() | statuses.keys():
+        in_flight = {n for n, e in (statuses.get(rollout) or {}).items() if e.get("phase") in IN_FLIGHT}
+        for node in set(selected.get(rollout) or []) | in_flight:
+            owners[node] = owners.get(node, 0) + 1
+    return {node for node, n in owners.items() if n > 1}
+
+
 def rollout_phase(entries: Mapping[str, NodeEntry]) -> Phase:
     phases = {e.get("phase") for e in entries.values()}
     if phases & HALTING:
@@ -637,11 +654,10 @@ class Controller:
             )
             for r in rollouts
         }
-        owners: dict[str, int] = {}
-        for names in selected.values():
-            for name in names:
-                owners[name] = owners.get(name, 0) + 1
-        conflicts = {name for name, n in owners.items() if n > 1}
+        conflicts = conflicts_of(
+            selected,
+            {r.name: (rollout_doc(r).get("status") or {}).get("nodes") or {} for r in rollouts},
+        )
         for rollout in rollouts:
             log = logger.bind(rollout=rollout.name)
             try:

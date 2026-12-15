@@ -21,6 +21,7 @@ from src.nixos_rollout import (
     Phase,
     build_argv,
     build_entries,
+    conflicts_of,
     cordoned_by_halt,
     evictable,
     git_env,
@@ -100,6 +101,18 @@ def test_plan_reverted_resumes_on_a_new_generation() -> None:
 def test_plan_conflict() -> None:
     out = plan({}, {"n1": A}, ["n1"], {"n1"}, 1)
     assert out["n1"]["phase"] == NodePhase.CONFLICT
+
+
+def test_a_node_in_flight_in_one_rollout_conflicts_in_another() -> None:
+    switching: dict[str, NodeEntry] = {"n1": {"phase": NodePhase.SWITCHING, "target": A, "generation": 1}}
+    # rollout a switches n1, then its selector drops n1 and b's takes it.
+    conflicts = conflicts_of({"a": [], "b": ["n1"]}, {"a": switching, "b": {}})
+    assert conflicts == {"n1"}
+    assert plan({}, {"n1": B}, ["n1"], conflicts, 1)["n1"]["phase"] == NodePhase.CONFLICT
+    assert plan(switching, {}, [], conflicts, 1) == switching
+    done: dict[str, NodeEntry] = {"n1": {"phase": NodePhase.DONE, "target": A}}
+    assert conflicts_of({"a": [], "b": ["n1"]}, {"a": done, "b": {}}) == set()
+    assert conflicts_of({"a": ["n1"], "b": ["n1"]}, {}) == {"n1"}
 
 
 def test_rollout_phase() -> None:
