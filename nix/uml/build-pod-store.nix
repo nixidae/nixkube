@@ -13,6 +13,8 @@
 {
   nixkube.pynixd.controller.settings.log_level = "INFO";
   nixkube.buildPods = {
+    # `kubenixInstance` defaults this to false; the farm builds need central's build pod stores.
+    builds = true;
     systemFeatures = [ "nixkube-podfarm" ];
     mandatoryFeatures = [ "nixkube-podfarm" ];
     deadlineSeconds = 600;
