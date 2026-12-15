@@ -368,9 +368,14 @@ in
     };
 
     verifyStorePaths = lib.mkOption {
-      description = "Verify Nix store paths after building or fetching, before mounting into pods.";
+      description = ''
+        Verify Nix store paths (`nix store verify --recursive`) before mounting
+        them into a pod. Off by default: it runs on the container-create path,
+        and a large closure took about 130 s there, past the kubelet's deadline
+        (nixidae/nixidae#515).
+      '';
       type = lib.types.bool;
-      default = true;
+      default = false;
     };
     tracing = {
       endpoint = lib.mkOption {
