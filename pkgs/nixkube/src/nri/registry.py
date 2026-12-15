@@ -336,7 +336,12 @@ async def run_registry(
     exists: Exists,
     task_status: anyio.abc.TaskStatus[None] = anyio.TASK_STATUS_IGNORED,
 ) -> None:
-    """Serve the registry on the host's loopbacks until cancelled. Raises when neither loopback takes *port*."""
+    """Serve the registry on the host's loopbacks until cancelled. Raises when neither loopback takes *port*.
+
+    It also listens on *port* of the pod's own loopbacks, where `/readyz` asks it (`readiness.probe_registry`).
+    One `MultiListener` serves every socket, so an answer there is the same serving loop the runtime pulls from;
+    the host's bind is checked here, at start. nixidae/nixidae#1798 follow-up: the node daemons roll with
+    `RollingUpdate`, and a node whose registry does not answer stops the roll."""
     content = await anyio.to_thread.run_sync(load_content, content_root)
     bound = await anyio.to_thread.run_sync(bind_loopbacks, netns, port)
     for address, failure in bound.failures.items():
@@ -346,16 +351,22 @@ async def run_registry(
             f"the registry took no loopback on port {port} ({'; '.join(f'{a}: {f}' for a, f in bound.failures.items())});"
             f" free the port or set {NAME_OPTION}"
         )
+    # `None`: this process's own namespace, the pod's. A failure here leaves `/readyz` reporting the registry.
+    # With no *netns* the host's loopbacks are this namespace's already, and serve `/readyz` as they are.
+    own = await anyio.to_thread.run_sync(bind_loopbacks, None, port) if netns is not None else Bound((), {})
+    for address, failure in own.failures.items():
+        logger.warning("registry_bind_failed", address=address, port=port, error=failure, namespace="pod")
     tls = await anyio.to_thread.run_sync(make_tls, datetime.datetime.now(datetime.UTC))
     written = await anyio.to_thread.run_sync(install_ca, host_root, port, tls.ca_pem)
     listeners = [
         _TLSListener(await anyio.abc.SocketListener.from_socket(sock), tls.context, standard_compatible=False)
-        for sock in bound.sockets
+        for sock in (*bound.sockets, *own.sockets)
     ]
     logger.info(
         "registry_listening",
         port=port,
         addresses=[sock.getsockname()[0] for sock in bound.sockets],
+        pod_addresses=[sock.getsockname()[0] for sock in own.sockets],
         index=content.index_digest,
         ca=str(written) if written else None,
     )

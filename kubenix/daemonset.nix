@@ -184,6 +184,11 @@ in
               type = "RollingUpdate";
               rollingUpdate.maxUnavailable = 1;
             };
+            # A node counts as rolled only after a minute of Ready, so one
+            # whose mount, store or registry fails soon after start stops the
+            # roll at itself instead of the next node going down too. sg1 held
+            # its nodes on OnDelete for want of this (nixidae/nixidae#1798).
+            minReadySeconds = 60;
             selector.matchLabels = matchLabels';
             template = {
               metadata.labels = labels';

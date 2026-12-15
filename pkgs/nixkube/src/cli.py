@@ -25,11 +25,13 @@ from .constants import (
     METRICS_PORT,
     NAMESPACE,
     NIX_BUILD_TIMEOUT,
+    NIXKUBE_REGISTRY_PORT,
     NODE_STORE_BUILDS,
     NODE_STORE_THREADS,
     NRI_ENABLED,
     NRI_PLUGIN_IDX,
     NRI_PLUGIN_NAME,
+    NRI_REGISTRY_ENABLED,
     PYNIXD_ENABLED,
     READINESS_PORT,
     VERIFY_STORE_PATHS,
@@ -249,7 +251,11 @@ async def async_main() -> None:
         # Not supervised: it returns only when it cannot bind, and a restart
         # loop around that would end the process the driver runs in.
         # `None`: the node's own store. `start_soon`'s typing takes every positional argument.
-        tg.start_soon(readiness.serve, node_env, READINESS_PORT, readiness.CSI_SOCKET, None, name="readiness")
+        # The registry runs in this process with the NRI plugin; `/readyz` asks it when it serves.
+        registry_port = NIXKUBE_REGISTRY_PORT if NRI_ENABLED and NRI_REGISTRY_ENABLED else None
+        tg.start_soon(
+            readiness.serve, node_env, READINESS_PORT, readiness.CSI_SOCKET, None, registry_port, name="readiness"
+        )
         # Not supervised. It has nothing to crash on, and a restart loop
         # around a sampler would report on itself.
         tg.start_soon(metrics.LoopLagMonitor().run, name="loop-lag")

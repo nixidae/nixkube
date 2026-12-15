@@ -16,6 +16,7 @@ import anyio.to_thread
 import pytest
 from cryptography import x509
 
+from src import readiness
 from src.nri.registry import (
     INDEX_TYPE,
     MANIFEST_TYPE,
@@ -221,3 +222,29 @@ async def test_the_registry_serves_https_with_the_ca_it_installs(layout: Path, t
     assert headers["docker-content-digest"] == digest_of(INDEX)
     assert headers["content-type"] == INDEX_TYPE
     assert missing == 404
+
+
+async def test_readyz_asks_the_registry_and_names_one_that_does_not_answer(layout: Path, tmp_path: Path) -> None:
+    """`/readyz` asks `GET /v2/` of the registry, so a node whose registry is down stops a rolling update."""
+    host_root = tmp_path / "host"
+    (host_root / "etc" / "containers").mkdir(parents=True)
+    port = _free_port()
+
+    assert (await readiness.probe_registry(port)) is not None, "nothing listens yet"
+    async with anyio.create_task_group() as tasks:
+        await tasks.start(
+            lambda task_status: run_registry(
+                port=port,
+                netns=None,
+                host_root=host_root,
+                content_root=layout,
+                exists=there,
+                task_status=task_status,
+            )
+        )
+        up = await readiness.probe_registry(port)
+        tasks.cancel_scope.cancel()
+
+    assert up is None
+    result = readiness.answer(readiness.NodeEnv(None, None), None, None, "ConnectionRefusedError: refused")
+    assert (result.status, result.body) == (503, "registry: ConnectionRefusedError: refused\n")

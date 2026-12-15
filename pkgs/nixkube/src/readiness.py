@@ -24,6 +24,7 @@ from __future__ import annotations
 import functools
 import json
 import os
+import ssl
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -135,7 +136,9 @@ class Answer:
     body: str
 
 
-def answer(env: NodeEnv, driver_error: str | None, store_error: str | None = None) -> Answer:
+def answer(
+    env: NodeEnv, driver_error: str | None, store_error: str | None = None, registry_error: str | None = None
+) -> Answer:
     """What `/readyz` says, with every reason it is not ready in the body.
 
     The kubelet's event says only "statuscode: 503". The body is for a
@@ -148,6 +151,8 @@ def answer(env: NodeEnv, driver_error: str | None, store_error: str | None = Non
         reasons.append(f"driver: {driver_error}")
     if store_error is not None:
         reasons.append(f"store: {store_error}")
+    if registry_error is not None:
+        reasons.append(f"registry: {registry_error}")
     if reasons:
         return Answer(503, "".join(f"{reason}\n" for reason in reasons))
     return Answer(200, "ok\n")
@@ -199,6 +204,36 @@ async def probe_store(store: AsyncStore, timeout: float = PROBE_TIMEOUT) -> str 
     return None
 
 
+async def probe_registry(port: int, timeout: float = PROBE_TIMEOUT) -> str | None:
+    """Whether the loopback registry answers `GET /v2/`, the request a pull starts with, on the pod's loopback.
+
+    `run_registry` listens there beside the host's loopbacks, in one listener group, so this is the loop the
+    runtime pulls from. Its certificate is the registry's own, which containerd does not verify either.
+
+    Returns `None` when it answers 200, and the reason when it does not.
+    """
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    try:
+        with anyio.fail_after(timeout):
+            async with await anyio.connect_tcp(
+                "127.0.0.1", port, ssl_context=context, tls_standard_compatible=False
+            ) as stream:
+                await stream.send(b"GET /v2/ HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                head = b""
+                while b"\r\n" not in head:
+                    head += await stream.receive()
+    except TimeoutError:
+        return f"no answer within {timeout:.0f}s"
+    except (OSError, ssl.SSLError, anyio.EndOfStream, anyio.BrokenResourceError) as error:
+        return f"{type(error).__name__}: {error}"
+    status = head.split(b"\r\n", 1)[0].decode("latin-1")
+    if status.split(" ")[1:2] != ["200"]:
+        return f"GET /v2/ answered {status!r}"
+    return None
+
+
 async def _probe_fresh_store(store_uri: str) -> str | None:
     """`probe_store` on a store of its own: a probe that fails must not
     leave the next one a store Nix refuses ("previously failed")."""
@@ -206,9 +241,13 @@ async def _probe_fresh_store(store_uri: str) -> str | None:
         return await probe_store(store)
 
 
-async def _probes(socket: Path, store_uri: str) -> tuple[str | None, str | None]:
-    """Both probes at once: each may take PROBE_TIMEOUT, and a request has REQUEST_TIMEOUT."""
-    found: dict[str, str | None] = {}
+async def _probes(
+    socket: Path, store_uri: str, registry_port: int | None = None
+) -> tuple[str | None, str | None, str | None]:
+    """Every probe at once: each may take PROBE_TIMEOUT, and a request has REQUEST_TIMEOUT.
+
+    *registry_port* `None`: this node serves no registry, and nothing is asked."""
+    found: dict[str, str | None] = {"registry": None}
 
     async def run(key: str, probe: Callable[[], Awaitable[str | None]]) -> None:
         found[key] = await probe()
@@ -216,7 +255,9 @@ async def _probes(socket: Path, store_uri: str) -> tuple[str | None, str | None]
     async with anyio.create_task_group() as tg:
         tg.start_soon(run, "driver", functools.partial(probe_driver, socket))
         tg.start_soon(run, "store", functools.partial(_probe_fresh_store, store_uri))
-    return found["driver"], found["store"]
+        if registry_port is not None:
+            tg.start_soon(run, "registry", functools.partial(probe_registry, registry_port))
+    return found["driver"], found["store"], found["registry"]
 
 
 def request_path(head: bytes) -> str | None:
@@ -247,14 +288,16 @@ async def _read_head(stream: SocketStream) -> bytes:
     return head
 
 
-async def handle(stream: SocketStream, *, env: NodeEnv, socket: Path, store_uri: str) -> None:
+async def handle(
+    stream: SocketStream, *, env: NodeEnv, socket: Path, store_uri: str, registry_port: int | None = None
+) -> None:
     """Answer one request on `stream`, then close it."""
     async with stream:
         try:
             with anyio.fail_after(REQUEST_TIMEOUT):
                 path = request_path(await _read_head(stream))
                 if path == PATH:
-                    result = answer(env, *(await _probes(socket, store_uri)))
+                    result = answer(env, *(await _probes(socket, store_uri, registry_port)))
                 else:
                     result = Answer(404, "not found\n")
                 await stream.send(encode(result))
@@ -264,7 +307,13 @@ async def handle(stream: SocketStream, *, env: NodeEnv, socket: Path, store_uri:
             logger.debug("readiness_request_dropped", exc_info=True)
 
 
-async def serve(env: NodeEnv, port: int, socket: Path = CSI_SOCKET, store_uri: str | None = None) -> None:
+async def serve(
+    env: NodeEnv,
+    port: int,
+    socket: Path = CSI_SOCKET,
+    store_uri: str | None = None,
+    registry_port: int | None = None,
+) -> None:
     """Serve `/readyz` on every interface until cancelled.
 
     No address: anyio then binds one dual-stack socket, or one per family on
@@ -279,4 +328,8 @@ async def serve(env: NodeEnv, port: int, socket: Path = CSI_SOCKET, store_uri: s
         logger.warning("readiness_server_failed", port=port, exc_info=True)
         return
     logger.info("readiness_serving", port=port, path=PATH)
-    await listener.serve(functools.partial(handle, env=env, socket=socket, store_uri=store_uri or node_store_uri()))
+    await listener.serve(
+        functools.partial(
+            handle, env=env, socket=socket, store_uri=store_uri or node_store_uri(), registry_port=registry_port
+        )
+    )
