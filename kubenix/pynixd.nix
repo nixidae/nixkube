@@ -322,7 +322,9 @@ in
           [
             "s3://${bucket.bucket}?${
               query (
-                { trusted = "1"; }
+                {
+                  trusted = "1";
+                }
                 // lib.optionalAttrs (bucket ? endpoint) { inherit (bucket) endpoint; }
                 // lib.optionalAttrs (bucket ? region) { inherit (bucket) region; }
                 // lib.optionalAttrs (bucket ? addressing_style) { addressing-style = bucket.addressing_style; }

@@ -336,7 +336,9 @@ class TestStoreServerMemory:
     """`StoreServerMemoryCollector`: the store server's own memory, which cAdvisor cannot tell apart."""
 
     def test_parses_status(self) -> None:
-        status = "Name:\tpynixd\nVmRSS:\t  181608 kB\nRssAnon:\t  143004 kB\nRssFile:\t   38604 kB\nRssShmem:\t       0 kB\n"
+        status = (
+            "Name:\tpynixd\nVmRSS:\t  181608 kB\nRssAnon:\t  143004 kB\nRssFile:\t   38604 kB\nRssShmem:\t       0 kB\n"
+        )
         assert metrics.resident_bytes(status) == {"anon": 143004 * 1024, "file": 38604 * 1024, "shmem": 0}
 
     def test_absent_without_a_server(self) -> None:
