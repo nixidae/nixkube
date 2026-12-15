@@ -246,6 +246,11 @@ in
       ServiceAccount.${name}.metadata.labels = labels;
       Deployment.${name} = {
         metadata.labels = labels;
+        # Name the store paths, do not depend on them: its `nix-store` volume
+        # carries a `nixkube-bundles-env` per enabled system, and keeping
+        # their context makes a render on x86_64 build the aarch64 one, which
+        # `buildEnv` refuses to fetch. See the pynixd builder template.
+        metadata.annotations."nixkube/discard" = "true";
         spec = {
           # Two would add the same owners twice over; one that restarts reads
           # every object again from its watches.

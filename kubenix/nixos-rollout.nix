@@ -411,6 +411,9 @@ in
 
       Deployment.${name} = {
         metadata.labels = labels;
+        # Name the store paths, do not depend on them: a `nixkube-rollout-env`
+        # per enabled system. See the pynixd builder template.
+        metadata.annotations."nixkube/discard" = "true";
         spec = {
           # One controller, and never two during a rollout of this
           # Deployment: two would race on the same node's Jobs.

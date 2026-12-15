@@ -37,6 +37,10 @@ in
   config = lib.mkIf (cfg.enable && cfg.nixosHost.enable) {
     kubernetes.resources.${cfg.namespace}.PodTemplate.nixkube-nixos-host = {
       metadata.labels = labels;
+      # Name the store paths, do not depend on them: a
+      # `nixkube-nixos-switch-env` per enabled system. See the pynixd builder
+      # template.
+      metadata.annotations."nixkube/discard" = "true";
       template = {
         metadata.labels = labels;
         # `TOPLEVEL` is a store path in the environment. Without this, the
