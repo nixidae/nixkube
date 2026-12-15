@@ -534,6 +534,20 @@ let
           "pynixd.nixidae.org/build" = "true";
         };
       assert podStores storesNoBuilds == { };
+      # Without pynixd and its build pod stores, no part of central's StatefulSet or Service is left behind:
+      # kluctl refused the empty ones the CI deployment carried.
+      assert
+        let
+          ns =
+            (instance {
+              nixkube.pynixd.enable = false;
+              nixkube.buildPods = {
+                enable = true;
+                builds = false;
+              };
+            }).kubernetes.resources.nixkube;
+        in
+        !(ns.StatefulSet or { } ? pynixd) && !(ns.Service or { } ? pynixd);
       # The runner's RBAC and policy come beside central's, not in their place.
       assert
         let

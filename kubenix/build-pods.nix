@@ -746,19 +746,21 @@ in
     # already lets it watch and delete pods, and create the pod's job Secret.
     kubernetes.resources.${cfg.namespace} = lib.mkMerge [
       {
-        StatefulSet.pynixd.spec.template.spec.containers = lib.mkIf pods.builds (
-          lib.mkNamedList {
+        # The condition sits on the object: on a leaf, the parents would still define an empty pynixd
+        # StatefulSet and Service when pynixd is off.
+        StatefulSet.pynixd = lib.mkIf pods.builds {
+          spec.template.spec.containers = lib.mkNamedList {
             pynixd.ports = lib.mkNamedList { reverse.containerPort = reverseContainerPort; };
-          }
-        );
-        Service.pynixd.spec.ports = lib.mkIf pods.builds (
-          lib.mkNamedList {
+          };
+        };
+        Service.pynixd = lib.mkIf pods.builds {
+          spec.ports = lib.mkNamedList {
             reverse = {
               port = reverseContainerPort;
               targetPort = "reverse";
             };
-          }
-        );
+          };
+        };
         # A build pod dials central's reverse acceptor, and for a recursive-nix build central's SSH port; after
         # their name, the cluster DNS. Nothing dials a build pod: central builds over the connection the pod
         # opened. Only a CNI that enforces policies holds it.
