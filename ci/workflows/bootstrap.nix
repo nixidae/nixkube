@@ -79,6 +79,10 @@ rec {
     {
       userNamespaces.enable = true;
       openKvm.enable = true;
+      # virtiofsd serves each guest's store with one descriptor per inode
+      # the guest knows, and the runner's hard `nofile` ran out in `host`
+      # (nixidae/nixidae#1798).
+      limits.enable = true;
     }
   ];
 }
