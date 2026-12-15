@@ -112,7 +112,7 @@ let
     kind = "CustomResourceDefinition";
     metadata = {
       name = "nixkubebundles.${group}";
-      labels = cfg.labels;
+      inherit (cfg) labels;
     };
     spec = {
       inherit group;
