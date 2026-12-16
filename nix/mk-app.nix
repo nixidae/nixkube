@@ -2,7 +2,7 @@
 
 # One of this repository's applications, as a release build.
 #
-# nanopynix' `mkApp` builds the venv and projects it, and wraps exactly one
+# nixvenv's `mkApp` builds the venv and projects it, and wraps exactly one
 # program, `$out/bin/${name}`. Neither is enough here: `pynixd-nixkube`
 # installs three programs and the manifests exec `-central`, and both
 # applications need variables set rather than only a PATH. So the wrapping

@@ -30,7 +30,7 @@ in
   };
 
   mkApp = self.callPackage ../nix/mk-app.nix {
-    inherit ((import sources.nanopynix { inherit pkgs sources; }).lib) mkApp;
+    inherit ((import sources.nixvenv { inherit pkgs sources; }).lib) mkApp;
   };
 
   nixkube = self.mkApp {
