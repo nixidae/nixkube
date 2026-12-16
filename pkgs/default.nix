@@ -112,7 +112,10 @@ in
   # build of one beside its venv build would be a second package that nothing
   # keeps in step.
   python-jsonpath = pkgs.python3Packages.callPackage ./python-jsonpath.nix { };
-  kr8s = pkgs.python3Packages.callPackage ./kr8s.nix { inherit (self) python-jsonpath; };
+  kr8s = pkgs.python3Packages.callPackage "${sources.kappy}/nix/kr8s.nix" {
+    src = sources.kr8s;
+    inherit (self) python-jsonpath;
+  };
 
   # NRI wait Python application for OCI hooks
   # Runs inside chroot(/var/lib/nix-csi), uses pyzmq for communication
