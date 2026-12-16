@@ -374,7 +374,7 @@ vivarium.mkTest (
     # `tls-server-name`, which names the API server behind the host's forward.
     ++ map (module: "${module}/${pkgs.python3.sitePackages}") (
       pkgs.python3.pkgs.requiredPythonModules [
-        (pkgs.python3Packages.callPackage "${sources.nanopynix}/nix/kr8s.nix" { src = sources.kr8s; })
+        (pkgs.python3Packages.callPackage "${sources.kappy}/nix/kr8s.nix" { src = sources.kr8s; })
       ]
     );
 
