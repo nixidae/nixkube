@@ -16,6 +16,7 @@ import ctypes
 import errno
 import fcntl
 import os
+import stat
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Final
 
@@ -64,6 +65,27 @@ class LoopConfig(ctypes.Structure):
     )
 
 
+def node(number: int, dev: str = "/dev", sysfs: str = "/sys/block") -> str:
+    """The path of loop device `number`, its node made when `dev` lacks it.
+
+    The kernel makes a new loop device's node on the host's devtmpfs. A
+    pod's /dev is its own tmpfs, copied when the container started, so a
+    device LOOP_CTL_GET_FREE made later is missing there (nixidae#1963).
+    The numbers come from sysfs, not from `7:number`: `max_part` shifts the
+    minor."""
+    device = f"{dev}/loop{number}"
+    if os.path.exists(device):
+        return device
+    with open(f"{sysfs}/loop{number}/dev") as numbers:
+        major, minor = (int(n) for n in numbers.read().strip().split(":"))
+    try:
+        os.mknod(device, stat.S_IFBLK | 0o600, os.makedev(major, minor))
+    except FileExistsError:
+        # Another mount made it between the check and here.
+        pass
+    return device
+
+
 def config_for(backing_fd: int, name: bytes) -> LoopConfig:
     config = LoopConfig(fd=backing_fd)
     config.info.lo_flags = LO_FLAGS_READ_ONLY | LO_FLAGS_AUTOCLEAR
@@ -84,7 +106,7 @@ def attached(image: Path, control: str = "/dev/loop-control") -> Iterator[str]:
         try:
             for _ in range(ATTEMPTS):
                 number = fcntl.ioctl(ctl, LOOP_CTL_GET_FREE)
-                device = f"/dev/loop{number}"
+                device = node(number)
                 fd = os.open(device, os.O_RDONLY | os.O_CLOEXEC)
                 try:
                     fcntl.ioctl(fd, LOOP_CONFIGURE, config)

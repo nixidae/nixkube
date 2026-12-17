@@ -4,6 +4,7 @@ import ctypes
 import errno
 import fcntl
 import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -60,7 +61,59 @@ def kernel(monkeypatch: pytest.MonkeyPatch) -> FakeKernel:
     monkeypatch.setattr(os, "open", fake.open)
     monkeypatch.setattr(os, "close", fake.close)
     monkeypatch.setattr(fcntl, "ioctl", fake.ioctl)
+    monkeypatch.setattr(loop, "node", lambda number: f"/dev/loop{number}")
     return fake
+
+
+@pytest.fixture
+def made(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[tuple[str, int, int]]:
+    """os.mknod recorded, not run: a test may not make a block device."""
+    calls: list[tuple[str, int, int]] = []
+
+    def mknod(path: str, mode: int, device: int) -> None:
+        calls.append((path, mode, device))
+        Path(path).touch()
+
+    monkeypatch.setattr(os, "mknod", mknod)
+    return calls
+
+
+def sysfs(root: Path, number: int, numbers: str) -> str:
+    (root / f"loop{number}").mkdir(parents=True)
+    (root / f"loop{number}" / "dev").write_text(numbers + "\n")
+    return str(root)
+
+
+def test_a_node_the_pod_has_is_used_as_it_is(tmp_path: Path, made: list[tuple[str, int, int]]) -> None:
+    (tmp_path / "loop3").touch()
+    assert loop.node(3, dev=str(tmp_path), sysfs=str(tmp_path / "none")) == f"{tmp_path}/loop3"
+    assert made == []
+
+
+def test_a_node_made_after_the_pod_started_is_made_from_sysfs(tmp_path: Path, made: list[tuple[str, int, int]]) -> None:
+    """The kernel made loop8 on the host after the pod copied /dev (nixidae#1963)."""
+    dev = tmp_path / "dev"
+    dev.mkdir()
+    # max_part shifts the minor, so it comes from sysfs, never from 7:8.
+    blocks = sysfs(tmp_path / "sys", 8, "7:128")
+    assert loop.node(8, dev=str(dev), sysfs=blocks) == f"{dev}/loop8"
+    [(path, mode, device)] = made
+    assert path == f"{dev}/loop8"
+    assert stat.S_ISBLK(mode)
+    assert (os.major(device), os.minor(device)) == (7, 128)
+
+
+def test_a_node_another_mount_just_made_is_fine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dev = tmp_path / "dev"
+    dev.mkdir()
+
+    def raced(path: str, _mode: int, _device: int) -> None:
+        raise FileExistsError(path)
+
+    monkeypatch.setattr(os, "mknod", raced)
+    assert loop.node(2, dev=str(dev), sysfs=sysfs(tmp_path / "sys", 2, "7:2")) == f"{dev}/loop2"
 
 
 def test_a_device_taken_first_is_skipped(kernel: FakeKernel) -> None:
