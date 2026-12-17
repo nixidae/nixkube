@@ -2,7 +2,8 @@
 #
 # nixidae renders it to `.github/workflows/nixkube-tests.yml`, with nixkube as
 # the working directory of every step. Tests run only in nixidae; nixkube's
-# own repository runs ci/workflows/pages.nix. nixidae/nixidae#4.
+# own repository runs no workflow. nixidae/nixidae#4. nixidae's own Pages
+# workflow serves the docs at https://nixidae.org/nixkube/.
 #
 # ghanix is the schema. It takes `lib` and nothing else, which is what lets
 # this repository use it while pinning its own nixpkgs. See issue #13.

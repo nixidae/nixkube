@@ -1988,7 +1988,6 @@ let
         onlyTheNodeNamesAStore
         pynixdProbesSurviveAPush
         sourcesAreLocked
-        ciWorkflowCheck
         presentationChartIsCurrent
         builderPresentsPinnedHostKey
         switchStoreIsReadOnly
@@ -2010,19 +2009,8 @@ let
       } "printf '%s\\n' $checks > $out";
     };
 
-    # Every GitHub Actions workflow as a value, beside the file it renders to.
-    # ci/workflows/*.nix hold them and say why.
+    # ghanix is the schema of the workflows below: ci/workflows/*.nix.
     ghanix = (import sources.ghanix { inherit lib; }).lib;
-
-    ciWorkflows = {
-      pages = {
-        committed = ./.github/workflows/pages.yaml;
-        value = import ./ci/workflows/pages.nix {
-          inherit lib;
-          ghalib = ghanix;
-        };
-      };
-    };
 
     # The workflows that run the tests. nixidae renders each one to
     # `.github/workflows/nixkube-<name>.yml`.
@@ -2030,87 +2018,6 @@ let
       inherit lib;
       ghalib = ghanix;
     };
-
-    # Those values as the files GitHub reads.
-    #
-    # `ghanix.toYamlScript` and not `pkgs.formats.yaml`, which is remarshal: remarshal
-    # writes a multi-line string as one escaped double-quoted scalar, so a
-    # ten-line `run:` body arrives as a single 600-column line holding `\n`.
-    # The script writes those as literal blocks, and emits no `%YAML 1.1`
-    # directive and no `---` marker, which is why nothing trims a header here
-    # any more. It quotes `'on'` for the same YAML 1.1 reason the directive
-    # used to appear, which is what a workflow needs: unquoted, `on` is the
-    # boolean `true` to a 1.1 parser.
-    #
-    # Then yamlfmt, because treefmt runs yamlfmt over this file and the `check`
-    # job ends in `git diff --exit-code`. A render in any other style is a
-    # failing job on every run. Running the same formatter here makes the two
-    # agree by construction rather than by taste. yamlfmt keeps the blocks.
-    #
-    # Key order is alphabetical and nothing depends on it: GitHub does not, and
-    # ciWorkflowCheck compares parsed documents rather than text.
-    ciWorkflowFiles = lib.mapAttrs (
-      name: wf:
-      let
-        header = ''
-          # SPDX-License-Identifier: Apache-2.0
-          # GENERATED FILE -- do not edit by hand.
-          # Edit ci/workflows/${name}.nix, then run: nix run --file . internal.ci-workflow-update
-        '';
-      in
-      pkgs.runCommand "${name}.yaml"
-        {
-          nativeBuildInputs = [
-            (nixvenv {
-              python = pkgs.python3;
-              packages = ps: [ ps.pyyaml ];
-              executables = [ "python3" ];
-            })
-            pkgs.yamlfmt
-          ];
-          value = builtins.toJSON wf.value;
-          passAsFile = [ "value" ];
-        }
-        ''
-          {
-            printf '%s\n' ${lib.escapeShellArg header}
-            python3 ${ghanix.toYamlScript} "$valuePath"
-          } > out.yaml
-          HOME=$PWD yamlfmt out.yaml
-          mv out.yaml $out
-        ''
-    ) ciWorkflows;
-
-    # Does each committed workflow still say what its ci/workflows/*.nix says?
-    #
-    # Parsed, not compared as text, so key order and quoting cannot fail this.
-    # yq reads YAML 1.2, where a bare `on:` key is the string "on". A YAML 1.1
-    # parser answers the boolean `true` for it, which would compare a boolean
-    # key against a string one and fail every run.
-    #
-    ciWorkflowCheck =
-      pkgs.runCommand "ci-workflow-check"
-        {
-          nativeBuildInputs = [
-            pkgs.yq-go
-            pkgs.jq
-          ];
-        }
-        (
-          lib.concatStrings (
-            lib.mapAttrsToList (name: wf: ''
-              yq --output-format=json '.' ${wf.committed} | jq --sort-keys . > committed.json
-              jq --sort-keys . < ${pkgs.writeText "${name}-rendered.json" (builtins.toJSON wf.value)} > rendered.json
-              if ! diff --unified committed.json rendered.json; then
-                echo >&2
-                echo ".github/workflows/${name}.yaml and ci/workflows/${name}.nix disagree." >&2
-                echo "Run: nix run --file . internal.ci-workflow-update" >&2
-                exit 1
-              fi
-            '') ciWorkflows
-          )
-          + "touch $out\n"
-        );
 
     # `docs/presentation.dot`, drawn from the functions CSI and NRI decide
     # with. src/presentation.py imports nothing, so two files are enough.
@@ -2134,16 +2041,6 @@ let
     presentation-chart-update = pkgs.writeScriptBin "presentation-chart-update" ''
       #! ${pkgs.runtimeShell}
       cp --no-preserve=mode ${presentationChart} docs/presentation.dot
-    '';
-
-    ci-workflow-update = pkgs.writeScriptBin "ci-workflow-update" ''
-      #! ${pkgs.runtimeShell}
-      set -euo pipefail
-      ${lib.concatStrings (
-        lib.mapAttrsToList (
-          name: file: "cp --no-preserve=mode ${file} .github/workflows/${name}.yaml\n"
-        ) ciWorkflowFiles
-      )}
     '';
 
   };
