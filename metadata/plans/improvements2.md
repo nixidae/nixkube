@@ -301,7 +301,7 @@ Trade-offs:
 ### 7.1 Extract NRI wire protocol from server.py ✅ DONE
 
 Added `NriPlugin` base class to `grpclib_nri/plugin.py` handling Configure/Synchronize/Shutdown
-and all stub handlers. `nixkube/nri/server.py` now only implements `CreateContainer` and
+and all stub handlers. `pkgs/nixkube/src/nri/server.py` now only implements `CreateContainer` and
 `StateChange`, mirroring `csi/server.py` structure.
 
 **Effort**: Medium
