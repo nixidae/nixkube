@@ -1,6 +1,6 @@
 # nixkube / nix + kube / nix-csi / nix-nri
 
-[![Documentation](https://img.shields.io/badge/docs-nixidae.github.io-blue)](https://nixidae.github.io/nixkube/)
+[![Documentation](https://img.shields.io/badge/docs-nixidae.org-blue)](https://nixidae.org/nixkube/)
 
 Mount /nix into Kubernetes pods using the CSI ephemeral volumes or NRI(Node Resource Interface). Volumes
 share lifetime with Pods and are embedded into the Podspec.
@@ -139,7 +139,7 @@ read from the result, so its source is the same on every system:
 
 ### Runtime compatibility
 
-The [compatibility page](https://nixidae.github.io/nixkube/compatibility.html)
+The [compatibility page](https://nixidae.org/nixkube/compatibility.html)
 lists what nixkube needs from a node and a cluster: the kernel, the container
 runtime and OCI runtime, NRI, Kubernetes, and what nixkube does without each.
 
@@ -147,7 +147,7 @@ Examples:
 * [multi-system example](https://github.com/Lillecarl/hetzkube/blob/4ed76ec77bfb104d1c2307b1ba178efa61dd34e2/kubenix/modules/cheapam.nix#L113)
 * [single-system ci example(s)](https://github.com/Lillecarl/nix-csi/blob/3179e5f8383e760bbef313300a224e44f18722c7/kubenix/ci/default.nix)
 
-[Documentation](https://nixidae.github.io/nixkube/)
+[Documentation](https://nixidae.org/nixkube/)
 
 ---
 

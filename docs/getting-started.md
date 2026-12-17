@@ -38,7 +38,7 @@ $ nix shell --file https://github.com/nixidae/easykubenix/archive/main.tar.gz pa
 $ ekn --file deployment.nix render > nixkube.yaml
 ```
 
-The [easykubenix getting-started page](https://nixidae.github.io/easykubenix/getting-started.html)
+The [easykubenix getting-started page](https://nixidae.org/easykubenix/getting-started.html)
 shows how `ekn kubeapply` applies it to a cluster.
 
 ## Give a pod a store
