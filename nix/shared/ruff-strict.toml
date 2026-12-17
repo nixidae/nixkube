@@ -6,7 +6,7 @@
 # replaces that file's list. A source's `ruff-strict.toml` extends this one
 # and adds its own rules with `extend-select` and `ignore`.
 #
-# No TC: nanopynix bans `typing.TYPE_CHECKING`, and TC moves imports into it.
+# No TC: pynix bans `typing.TYPE_CHECKING`, and TC moves imports into it.
 
 extend = "../../ruff.toml"
 
