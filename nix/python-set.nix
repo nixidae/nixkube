@@ -25,8 +25,8 @@
 # reads one prefix.
 #
 # **The machinery is nixvenv's, and this repository only wires it.**
-# `ps.mkPythonSet` and not `nanopynix.lib.pythonSetWith`: nothing here imports a
-# nanopynix project, and `pythonSetWith` composes all of them into the set.
+# `ps.mkPythonSet` and not `pynix.lib.pythonSetWith`: nothing here imports a
+# pynix project, and `pythonSetWith` composes all of them into the set.
 {
   lib,
   pkgs,

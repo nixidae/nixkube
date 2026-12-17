@@ -30,8 +30,8 @@ rec {
     ];
     # nixkube is the cache this repository owns. lillecarl is the one the
     # other nixidae sources push to, and it is here because this
-    # repository's closure contains theirs: without it every job rebuilt
-    # nanopynix from source. A read-only substituter costs nothing when it
+    # repository's closure contains theirs: without it every job builds
+    # huggorm from source. A read-only substituter costs nothing when it
     # misses.
     trusted-public-keys = [
       "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
