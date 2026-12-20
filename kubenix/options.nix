@@ -330,6 +330,32 @@ in
       default = [ "kata" ];
     };
 
+    nri.storeRequests = {
+      namespaces = lib.mkOption {
+        description = ''
+          Namespaces whose pods may ask for store paths while they run. The
+          container that `nixkube.nixidae.org/store-requests` names gets a
+          socket at /run/nixkube-store/sock; it needs a pod store. The plugin
+          substitutes what it asks for and binds it into the container's
+          /nix/store. Issue #1970.
+
+          Empty: no pod may ask.
+        '';
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+      };
+      maxPaths = lib.mkOption {
+        description = "Store paths one asking container may hold mounted, its pod's closure included.";
+        type = lib.types.ints.positive;
+        default = 20000;
+      };
+      maxBytes = lib.mkOption {
+        description = "NAR bytes one asking container may ask for, counted since the plugin started.";
+        type = lib.types.ints.positive;
+        default = 64 * 1024 * 1024 * 1024;
+      };
+    };
+
     nri.registry = {
       enable = lib.mkOption {
         description = ''

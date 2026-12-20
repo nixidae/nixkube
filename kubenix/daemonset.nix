@@ -429,6 +429,8 @@ in
                           ENABLE_COMPAT_DRIVER.value = lib.boolToString cfg.node.compat;
                           NRI_ENABLED.value = "true";
                           NRI_VM_RUNTIME_HANDLERS.value = lib.concatStringsSep "," cfg.nri.vmRuntimeHandlers;
+                          NRI_STORE_REQUEST_MAX_PATHS.value = toString cfg.nri.storeRequests.maxPaths;
+                          NRI_STORE_REQUEST_MAX_BYTES.value = toString cfg.nri.storeRequests.maxBytes;
                           NRI_REGISTRY_ENABLED.value = lib.boolToString cfg.nri.registry.enable;
                           NIXKUBE_REGISTRY_PORT.value = toString cfg.nri.registry.port;
                           NRI_IMAGE_ANNOTATIONS.value = lib.concatStringsSep "," cfg.nri.registry.imageAnnotations;
@@ -448,6 +450,10 @@ in
                           METRICS_PORT.value = toString cfg.metrics.port;
                           NIXPKGS_ALLOW_UNFREE.value = "1";
                           USER.value = "root";
+                        }
+                        # Unset rather than empty: the apiserver drops an empty value.
+                        // lib.optionalAttrs (cfg.nri.storeRequests.namespaces != [ ]) {
+                          NRI_STORE_REQUEST_NAMESPACES.value = lib.concatStringsSep "," cfg.nri.storeRequests.namespaces;
                         }
                         // lib.optionalAttrs (cfg.tracing.endpoint != null) {
                           OTEL_EXPORTER_OTLP_TRACES_ENDPOINT.value = cfg.tracing.endpoint;
