@@ -75,12 +75,12 @@ table.docutils td:first-child code.literal { white-space: nowrap; }
 
 /* An option reference (options_compact.py): a code heading per option, and
    its Type, Default, Example and Declared in as a two-column list. */
-article section > h2:has(> code.literal) {
-  font-size: 1.2em;
-  margin-top: 2.2rem;
-  padding-top: 1.2rem;
+article section:has(> h2 > code.literal) {
+  margin-top: 2rem;
+  padding-top: 0.4rem;
   border-top: 1px solid var(--color-background-border);
 }
+article section > h2:has(> code.literal) { font-size: 1.2em; margin-top: 1rem; }
 article section > h2:has(> code.literal) > code.literal {
   font-size: 1em;
   background: none;
@@ -103,6 +103,27 @@ article section:has(> h2 > code.literal) > dl.myst > dt {
 article section:has(> h2 > code.literal) > dl.myst > dd { margin: 0; min-width: 0; }
 article section:has(> h2 > code.literal) > dl.myst > dd p { margin: 0; }
 article section:has(> h2 > code.literal) > dl.myst > dd div[class*="highlight"] { margin: 0; }
+
+/* The copy button nixidae.js adds to a code block. */
+.nixidae-copyable { position: relative; }
+.nixidae-copy {
+  position: absolute;
+  top: 0.4rem;
+  right: 0.4rem;
+  padding: 0.15rem 0.5rem;
+  font: inherit;
+  font-size: 0.75rem;
+  color: var(--color-foreground-secondary);
+  background: var(--color-background-primary);
+  border: 1px solid var(--color-background-border);
+  border-radius: 0.3rem;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.nixidae-copyable:hover .nixidae-copy,
+.nixidae-copy:focus-visible { opacity: 1; }
+@media (hover: none) { .nixidae-copy { opacity: 0.85; } }
 
 /* furo's mobile breakpoint. A table of three or more columns does not fit a
    phone, so each row becomes a card: the first cell as its heading, the rest
