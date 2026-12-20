@@ -67,7 +67,8 @@ let
   # A feature only the builder Jobs offer, in a deployment that gives it them (`central-builds` in ../../default.nix).
   builderJobFeature = "nixkube-builder-job";
   builderJobs =
-    pynixd && lib.elem builderJobFeature instance.config.nixkube.pynixd.builder.nixConfig.settings.system-features;
+    pynixd
+    && lib.elem builderJobFeature instance.config.nixkube.pynixd.builder.nixConfig.settings.system-features;
 in
 vivarium.mkTest {
   inherit name;
@@ -194,7 +195,8 @@ vivarium.mkTest {
       nix.settings.substituters = lib.mkIf (hostStore && !foreignHost) (lib.mkOverride 40 [ ]);
 
       # The builder of the derivation a client builds through central.
-      system.extraDependencies = lib.optional centralBuilds pkgs.busybox ++ lib.optional builderJobs pkgs.nix;
+      system.extraDependencies =
+        lib.optional centralBuilds pkgs.busybox ++ lib.optional builderJobs pkgs.nix;
 
       vivarium = {
         memory = "14336M";
