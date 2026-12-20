@@ -214,6 +214,8 @@ def _configure(app: Sphinx, config: Config) -> None:
 
 def setup(app: Sphinx) -> dict[str, object]:  # The metadata Sphinx reads: bools and strings.
     _patch_type_aliases()
+    # A site with no API pages, such as dinix's, may not load autodoc itself.
+    app.setup_extension("sphinx.ext.autodoc")
     app.connect("config-inited", _configure)
     app.connect("autodoc-process-docstring", _process_docstring, priority=BEFORE_NAPOLEON)
     return {"parallel_read_safe": True, "parallel_write_safe": True}
