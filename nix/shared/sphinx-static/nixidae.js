@@ -51,8 +51,44 @@ function nixidaeInternalOptions() {
   reveal();
 }
 
+// The other projects' docs, in the sidebar. The list comes from the site at
+// run time, so a docs build does not depend on it; without it, nothing shows.
+async function nixidaeProjects() {
+  const box = document.querySelector(".nixidae-projects");
+  if (!box) return;
+  let data;
+  try {
+    const response = await fetch("/projects.json");
+    if (!response.ok) return;
+    data = await response.json();
+  } catch {
+    return;
+  }
+  const current = location.pathname.split("/")[1];
+  const list = box.querySelector(".nixidae-projects-list");
+  for (const group of data.groups) {
+    const title = document.createElement("p");
+    title.className = "nixidae-projects-group";
+    title.textContent = group.title;
+    const items = document.createElement("ul");
+    for (const project of group.projects) {
+      const link = document.createElement("a");
+      link.href = `/${project.name}/`;
+      link.textContent = project.name;
+      link.title = project.tagline;
+      if (project.name === current) link.setAttribute("aria-current", "page");
+      const item = document.createElement("li");
+      item.append(link);
+      items.append(item);
+    }
+    list.append(title, items);
+  }
+  box.hidden = false;
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   nixidaeInternalOptions();
+  nixidaeProjects();
   for (const block of document.querySelectorAll("article div.highlight")) {
     const pre = block.querySelector("pre");
     if (!pre) continue;

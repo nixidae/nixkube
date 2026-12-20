@@ -12,6 +12,36 @@
 .nixidae-home:hover { color: var(--color-brand-primary); }
 .nixidae-home-all { color: var(--color-foreground-muted); }
 
+/* The project list under it (nixidae.js). */
+.nixidae-projects {
+  font-size: var(--sidebar-item-font-size);
+  border-bottom: 1px solid var(--color-sidebar-search-border);
+}
+.nixidae-projects > summary {
+  padding: 0.5rem var(--sidebar-item-spacing-horizontal);
+  color: var(--color-foreground-secondary);
+  cursor: pointer;
+}
+.nixidae-projects > summary:hover { color: var(--color-brand-primary); }
+.nixidae-projects-list { padding: 0 var(--sidebar-item-spacing-horizontal) 0.6rem; }
+.nixidae-projects-group {
+  margin: 0.6rem 0 0.2rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-foreground-muted);
+}
+.nixidae-projects-list ul { list-style: none; margin: 0; padding: 0; }
+.nixidae-projects-list a {
+  display: block;
+  padding: 0.15rem 0;
+  color: var(--color-sidebar-link-text);
+  text-decoration: none;
+}
+.nixidae-projects-list a:hover { color: var(--color-brand-primary); }
+.nixidae-projects-list a[aria-current="page"] { font-weight: 700; color: var(--color-brand-primary); }
+
 /* The mark beside the project name, not stacked above it. */
 .sidebar-brand { flex-direction: row; align-items: center; gap: 0.65rem; padding-top: 1rem; padding-bottom: 0.6rem; }
 .sidebar-brand .sidebar-logo-container { margin: 0; flex-shrink: 0; }
