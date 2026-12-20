@@ -272,8 +272,7 @@ let
     };
 
     # The options of the first CI instance, for the options page.
-    # nix/shared/options-expr.nix.
-    optionsExpr = import ./nix/shared/options-expr.nix { inherit pkgs sources; } {
+    optionsJson = import ./nix/shared/options-json.nix { inherit pkgs sources; } {
       source = "nixkube";
       options = "self.internal.kubenixCI1.options";
       inherit system;
@@ -1539,12 +1538,7 @@ let
     inherit ((import sources.nixvenv { inherit pkgs; }).lib) nixvenv;
     nixkube-docs = pkgs.python3Packages.callPackage ./nix/docs.nix {
       inherit (pkgs) graphviz;
-      inherit nixvenv optionsExpr;
-      packages = with (import sources.huggorm { inherit pkgs sources; }).packages; [
-        huggorm-bindings
-        huggorm-generated
-        huggorm
-      ];
+      inherit nixvenv optionsJson;
     };
 
     nixImage = pkgs.callPackage ./niximage.nix {

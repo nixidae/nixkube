@@ -40,9 +40,9 @@
   tools ? [ ],
   # Generated pages: each file goes to `docs/<page>` before the build.
   pages ? { },
-  # A Nix file whose options a `nix-options` directive renders, evaluated with
-  # huggorm. nixidae_options.py says what it returns.
-  optionsExpr ? null,
+  # The options a `nix-options` directive renders: an options-json.nix
+  # result, or an attribute set of them that `:source:` picks from.
+  optionsJson ? null,
 }:
 stdenvNoCC.mkDerivation {
   pname = "${name}-docs";
@@ -65,13 +65,20 @@ stdenvNoCC.mkDerivation {
 
   nativeBuildInputs = [ pythonEnv ] ++ tools;
 
+  env = lib.optionalAttrs (optionsJson != null) {
+    NIXIDAE_OPTIONS_JSON = builtins.toJSON (
+      lib.mapAttrs (_: toString) (
+        if lib.isDerivation optionsJson then { default = optionsJson; } else optionsJson
+      )
+    );
+  };
+
   buildPhase = lib.concatLines (
     [ "runHook preBuild" ]
     ++ lib.mapAttrsToList (page: file: "cp ${file} docs/${page}") pages
     ++ [
       (
         "NIXIDAE_DOCS_OFFLINE=1 "
-        + lib.optionalString (optionsExpr != null) "NIXIDAE_OPTIONS_EXPR=${optionsExpr} "
         + "sphinx-build -b html docs \"$out\" -W"
         + lib.optionalString (pages != { }) (
           " -D nixidae_generated="

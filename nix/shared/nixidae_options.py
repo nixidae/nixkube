@@ -6,9 +6,11 @@ nixidae/nixidae#1969. A page writes
     :prefixes: deployment. kubernetes.
     ```
 
-and the build evaluates the Nix file `NIXIDAE_OPTIONS_EXPR` names with huggorm.
-That file returns `{ root, repoPath, options }`: the source tree, its path in
-nixidae/nixidae, and `lib.optionAttrSetToDocList` of the tree's options. Each
+and the build reads the options from JSON that options-json.nix evaluates
+with huggorm: `{ root, repoPath, options }`, the source tree, its path in
+nixidae/nixidae, and `lib.optionAttrSetToDocList` of the tree's options.
+`NIXIDAE_OPTIONS_JSON` maps a source name to that file, and `:source:` picks
+one, `default` unless given. Each
 option becomes a `nix:option` object: an index entry, a page table of
 contents entry, and a target for `{nix:option}` and `{option}`. Its
 description is MyST, and its type, default, example and declarations are
@@ -23,6 +25,7 @@ import json
 import os
 from dataclasses import dataclass
 from functools import cache
+from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Final
 
 from docutils import nodes
@@ -45,7 +48,7 @@ if TYPE_CHECKING:
     from sphinx.environment import BuildEnvironment
 
 REPOSITORY: Final = "https://github.com/nixidae/nixidae/blob/main/"
-EXPR_VARIABLE: Final = "NIXIDAE_OPTIONS_EXPR"
+JSON_VARIABLE: Final = "NIXIDAE_OPTIONS_JSON"
 # The longest colon fence a description could hold is far shorter.
 FENCE: Final = ":" * 12
 
@@ -109,14 +112,15 @@ def parse(document: dict[str, object]) -> list[NixOption]:  # The JSON the Nix f
     ]
 
 
-@cache
-def evaluate(expr_file: str) -> tuple[NixOption, ...]:
-    """Evaluate the Nix file once per build. Nothing is built: `to_json` only reads."""
-    # Imported here: huggorm is in a docs environment only when a page has options.
-    import huggorm  # noqa: PLC0415
+def _sources() -> dict[str, str]:
+    raw = os.environ.get(JSON_VARIABLE)
+    return json.loads(raw) if raw else {}
 
-    state = huggorm.EvalState(huggorm.Store("dummy://?read-only=false"))
-    return tuple(parse(json.loads(state.eval_file(expr_file).to_json())))
+
+@cache
+def load(json_file: str) -> tuple[NixOption, ...]:
+    with Path(json_file).open() as file:
+        return tuple(parse(json.load(file)))
 
 
 class NixOptionDirective(ObjectDescription[str]):
@@ -217,14 +221,18 @@ class NixOptionsDirective(SphinxDirective):
     """Every visible option whose name starts with one of `prefixes`."""
 
     has_content = False
-    option_spec: ClassVar[dict[str, object]] = {"prefixes": directives.unchanged_required}
+    option_spec: ClassVar[dict[str, object]] = {
+        "prefixes": directives.unchanged_required,
+        "source": directives.unchanged,
+    }
 
     def run(self) -> list[Node]:
-        expr = os.environ.get(EXPR_VARIABLE)
-        if not expr:
-            raise self.error(f"{EXPR_VARIABLE} names no Nix file to read the options from")
+        name = self.options.get("source", "default")
+        source = _sources().get(name)
+        if source is None:
+            raise self.error(f"{JSON_VARIABLE} names no options source {name!r}")
         prefixes = tuple(self.options["prefixes"].split())
-        chosen = [option for option in evaluate(expr) if option.name.startswith(prefixes)]
+        chosen = [option for option in load(source) if option.name.startswith(prefixes)]
         NixOptionDirective.known.update((option.name, option) for option in chosen)
         text = "\n".join(f"{FENCE}{{nix:option}} {option.name}\n{option.description}\n{FENCE}\n" for option in chosen)
         hidden = sum(1 for option in chosen if _hidden(option))
