@@ -172,7 +172,11 @@ dl.nix.option dl.field-list > dd > * { margin: 0 !important; }
 }
 .nixidae-copyable:hover .nixidae-copy,
 .nixidae-copy:focus-visible { opacity: 1; }
-@media (hover: none) { .nixidae-copy { opacity: 0.85; } }
+/* Without hover the button stays, so a line's end scrolls clear of it. */
+@media (hover: none) {
+  .nixidae-copy { opacity: 0.85; }
+  .nixidae-copyable pre { padding-right: 4.5rem; }
+}
 
 /* furo's mobile breakpoint. A table of three or more columns does not fit a
    phone, so each row becomes a card: the first cell as its heading, the rest
