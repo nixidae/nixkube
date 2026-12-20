@@ -43,6 +43,9 @@ from ..constants import (
     NRI_PLUGIN_NAME,
     NRI_REGISTRY_ENABLED,
     NRI_RUNTIME_SOCKET,
+    NRI_STORE_REQUEST_MAX_BYTES,
+    NRI_STORE_REQUEST_MAX_PATHS,
+    NRI_STORE_REQUEST_NAMESPACES,
     NRI_SWEEP_INTERVAL_SECONDS,
     NRI_VM_BUSYBOX,
     NRI_VM_RUNTIME_HANDLERS,
@@ -115,6 +118,14 @@ from .sandbox import (
     setup_sources,
     store_path_of,
     unprepared,
+)
+from .store_requests import (
+    SOCKET_DIRECTORY,
+    Limits,
+    RequestRefused,
+    StoreRequests,
+    check_namespace,
+    requested_by,
 )
 from .vm import (
     ALIVE,
@@ -340,6 +351,11 @@ class NriPlugin(NriPluginBase):
         self.cri_socket = cri_socket
         self.tasks = tasks
         self.pod_store_locks: dict[Path, anyio.Lock] = {}
+        self.store_requests = StoreRequests(
+            tasks, Limits(paths=NRI_STORE_REQUEST_MAX_PATHS, nar_bytes=NRI_STORE_REQUEST_MAX_BYTES)
+        )
+        # Pods of a Synchronize that comes in parts, until the last part: a container's pod may be in an earlier one.
+        self.sync_pods: dict[str, nri_pb2.PodSandbox] = {}
         # Find nri-wait binary on PATH (available as nix-csi dependency)
         self.nri_wait_bin = shutil.which("wait")
         logger.debug("nri_wait_resolved", binary=self.nri_wait_bin)
@@ -453,6 +469,14 @@ class NriPlugin(NriPluginBase):
                 raise GRPCError(Status.FAILED_PRECONDITION, "a container that sees another's store needs its own")
             roots = extract_store_closure_paths(req.pod.annotations, seen.container, system, CONTAINER_CLOSURE_PREFIX)
             pod_store = dataclasses.replace(pod_store, sees=dataclasses.replace(seen, roots=frozenset(roots)))
+        requests = requested_by(req.pod.annotations, req.container.name)
+        if requests:
+            if pod_store is None:
+                raise GRPCError(Status.FAILED_PRECONDITION, "a container that asks for store paths needs a pod store")
+            try:
+                check_namespace(req.pod.namespace, NRI_STORE_REQUEST_NAMESPACES)
+            except RequestRefused as error:
+                raise GRPCError(Status.FAILED_PRECONDITION, str(error)) from error
         if sandbox_binds:
             if pod_store is None:
                 raise GRPCError(Status.FAILED_PRECONDITION, "the build sandbox's pod store is not there")
@@ -567,6 +591,18 @@ class NriPlugin(NriPluginBase):
         if substituted.args is not None:
             adjust.args.extend(args)
         adjust.env.extend(nri_pb2.KeyValue(key=key, value=value) for key, value in substituted.env.items())
+        if requests:
+            sockets = await StoreRequests.prepare(req.container.id)
+            adjust.mounts.append(
+                nri_pb2.Mount(
+                    destination=str(SOCKET_DIRECTORY),
+                    type="bind",
+                    source=str(host_source(sockets, NODE_ROOT)),
+                    options=["rbind", "nosuid", "nodev", "noexec"],
+                )
+            )
+            self.store_requests.expect(req.container.id)
+            logger.info("store_requests_offered", socket_directory=str(SOCKET_DIRECTORY))
 
         # Enable NRI build if we have storepaths to inject
         if store_paths:
@@ -710,6 +746,7 @@ class NriPlugin(NriPluginBase):
 
         # Cleanup stale hardlink farm volumes when container is removed
         if event.event == nri_pb2.Event.REMOVE_CONTAINER:
+            self.store_requests.disarm(event.container.id)
             schedule_garbage_collection(
                 self.tasks,
                 self.cri_socket,
@@ -736,10 +773,29 @@ class NriPlugin(NriPluginBase):
         req: nri_pb2.SynchronizeRequest | None = await stream.recv_message()
         logger.info("synchronize", containers=len(req.containers) if req else 0)
         await stream.send_message(nri_pb2.SynchronizeResponse())
+        if req is not None:
+            self.sync_pods.update((pod.id, pod) for pod in req.pods)
+            self._rearm_store_requests(req.containers)
         # A long list comes in parts; `more` marks every part but the last.
         if req is not None and req.more:
             return
+        self.sync_pods.clear()
         schedule_garbage_collection(self.tasks, self.cri_socket, building=self.zmq_server.pending_builds)
+
+    def _rearm_store_requests(self, containers: Any) -> None:
+        """Listen again for the running containers that ask for store paths: a restart of the plugin lost the
+        listeners, and the sockets are in their directories still. Any: protobuf's repeated field."""
+        log = structlog.get_logger("nixkube.nri.synchronize")
+        for container in containers:
+            pod = self.sync_pods.get(container.pod_sandbox_id)
+            if pod is None or container.state != nri_pb2.ContainerState.CONTAINER_RUNNING or not container.pid:
+                continue
+            if not requested_by(pod.annotations, container.name) or not container.HasField("user"):
+                continue
+            if pod.namespace not in NRI_STORE_REQUEST_NAMESPACES:
+                continue
+            self.store_requests.arm(container.id, container.pid, container.user.uid, container.user.gid)
+            log.info("store_requests_rearmed", container_id=container.id, pid=container.pid)
 
     async def _pump_build_progress(self, container_id: str, vm: bool) -> None:
         """Periodically publish build progress heartbeats to reset nri-wait timeout.
@@ -1056,6 +1112,7 @@ class NriPlugin(NriPluginBase):
         await mount_in_container(
             pid, rootfs, store.disk, mounts, True, closure, None, also, list(store.binds), init=init_plan
         )
+        self.store_requests.started(container_id, pid, store.uid, store.gid)
 
     async def _prepare_pod_store(self, log: Any, store: PodStore, closure: list[Path]) -> None:
         lock = self.pod_store_locks.setdefault(store.disk, anyio.Lock())

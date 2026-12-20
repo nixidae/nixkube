@@ -171,6 +171,12 @@ NRI_COMPOSEFS = os.environ.get("NRI_COMPOSEFS", "true") == "true"
 # not as a mount into the container's namespace. See `nri/vm.py`.
 NRI_VM_RUNTIME_HANDLERS = frozenset(h for h in os.environ.get("NRI_VM_RUNTIME_HANDLERS", "kata").split(",") if h)
 
+# Namespaces whose pods may ask for store paths while they run (`nri/store_requests.py`), and how much one
+# container may add: paths and NAR bytes. nixidae/nixidae#1970.
+NRI_STORE_REQUEST_NAMESPACES = frozenset(n for n in os.environ.get("NRI_STORE_REQUEST_NAMESPACES", "").split(",") if n)
+NRI_STORE_REQUEST_MAX_PATHS = int(os.environ.get("NRI_STORE_REQUEST_MAX_PATHS", "20000"))
+NRI_STORE_REQUEST_MAX_BYTES = int(os.environ.get("NRI_STORE_REQUEST_MAX_BYTES", str(64 << 30)))
+
 # A static busybox, which a VM runs from the container's /nix to wait for
 # the build. Empty where the node does not set it; a VM pod is then refused.
 NRI_VM_BUSYBOX = os.environ.get("NRI_VM_BUSYBOX", "")
