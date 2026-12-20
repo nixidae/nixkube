@@ -6,6 +6,7 @@ so autodoc and napoleon read them as they are.
 
 from __future__ import annotations
 
+import re
 import typing
 from typing import TYPE_CHECKING, Final
 
@@ -28,6 +29,9 @@ FRAMEWORK_MEMBERS: Final = frozenset({"model_config"})
 
 # A long signature goes one parameter to a line, and fits a phone.
 SIGNATURE_LENGTH: Final = 60
+
+# Before napoleon, at the default 500, so it never reads the signature as text.
+SIGNATURE_LINE_FIRST: Final = 400
 
 
 class _AliasView:
@@ -88,6 +92,23 @@ def _replace_napoleon(app: Sphinx) -> None:
             app.connect("autodoc-process-docstring", _napoleon_except_inline_types, priority=listener.priority)
 
 
+def _drop_signature_line(
+    _app: Sphinx,
+    _what: str,
+    name: str,
+    _obj: object,
+    _options: object,
+    lines: list[str],
+) -> None:
+    # nanobind starts every docstring with the signature, ``f(x: int) -> int``.
+    # autodoc takes it off the page body, but autosummary shows it as the summary.
+    short = name.rpartition(".")[2]
+    if lines and re.fullmatch(rf"{re.escape(short)}\(.*\)(\s*->.*)?", lines[0].strip()):
+        del lines[0]
+        while lines and not lines[0].strip():
+            del lines[0]
+
+
 def _skip_framework_members(
     _app: Sphinx,
     _what: str,
@@ -121,5 +142,6 @@ def setup(app: Sphinx) -> dict[str, object]:  # The metadata Sphinx reads: bools
     # A site with no API pages, such as dinix's, may not load autodoc itself.
     app.setup_extension("sphinx.ext.autodoc")
     app.connect("config-inited", _configure)
+    app.connect("autodoc-process-docstring", _drop_signature_line, priority=SIGNATURE_LINE_FIRST)
     app.connect("autodoc-skip-member", _skip_framework_members)
     return {"parallel_read_safe": True, "parallel_write_safe": True}
