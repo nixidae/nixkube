@@ -20,9 +20,27 @@
   system ? pkgs.stdenv.hostPlatform.system,
 }:
 let
+  /*
+    Every source as a store path that depends on its content alone, so this
+    derivation is the same in nixidae and in the exported repository. A
+    member's flake.lock goes: the lock commit rewrites it after the nixidae
+    commit it names, so the two trees differ there and nowhere else. The
+    josh export refuses a member whose package differs.
+  */
+  stable = builtins.mapAttrs (
+    _: path:
+    if builtins.pathExists "${path}/flake.lock" then
+      builtins.path {
+        inherit path;
+        name = "source";
+        filter = file: _: file != "${toString path}/flake.lock";
+      }
+    else
+      path
+  ) sources;
   expr = pkgs.writeText "${source}-options.nix" ''
     let
-      sources = builtins.fromJSON ${pkgs.lib.strings.escapeNixString (builtins.toJSON sources)};
+      sources = builtins.fromJSON ${pkgs.lib.strings.escapeNixString (builtins.toJSON stable)};
       system = "${system}";
       self = import sources.${source} { inherit sources system; };
       lib = import "''${sources.nixpkgs}/lib";
