@@ -53,6 +53,7 @@ nixkube-nixos-rollout = "src.nixos_rollout:main"
 nixkube-bundles = "src.bundle_controller:main"
 nixkube-composefs-dump = "src.composefs:main"
 nixkube-composefs-build = "src.composefs:builder"
+nixkube-store-request = "src.store_request:main"
 
 [project.optional-dependencies]
 test = ["pytest", "pytest-asyncio", "hypothesis"]
