@@ -1,0 +1,9 @@
+{#- furo's sidebar/brand.html, with an empty alt: the name beside the mark says it. #}
+<a class="sidebar-brand" href="{{ pathto(master_doc) }}">
+  {%- if logo_url %}
+  <div class="sidebar-logo-container">
+    <img class="sidebar-logo" src="{{ logo_url }}" alt=""/>
+  </div>
+  {%- endif %}
+  <span class="sidebar-brand-text">{{ docstitle if docstitle else project }}</span>
+</a>

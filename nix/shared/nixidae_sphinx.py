@@ -33,7 +33,7 @@ PATHS: Final = {
 
 SIDEBARS: Final = [
     "sidebar/nixidae.html",
-    "sidebar/brand.html",
+    "sidebar/nixidae-brand.html",
     "sidebar/search.html",
     "sidebar/scroll-start.html",
     "sidebar/navigation.html",
