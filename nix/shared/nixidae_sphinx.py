@@ -145,6 +145,7 @@ def setup(app: Sphinx) -> dict[str, object]:  # The metadata Sphinx reads: bools
     # After Sphinx's own copyright-year correction, which runs at priority 800.
     app.connect("config-inited", _configure, priority=900)
     app.connect("html-page-context", _page_context)
+    app.setup_extension("nixidae_options")
     app.add_css_file("nixidae.css")
     app.add_js_file("nixidae.js")
     return {"parallel_read_safe": True, "parallel_write_safe": True}

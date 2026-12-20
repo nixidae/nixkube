@@ -104,6 +104,56 @@ article section:has(> h2 > code.literal) > dl.myst > dd { margin: 0; min-width: 
 article section:has(> h2 > code.literal) > dl.myst > dd p { margin: 0; }
 article section:has(> h2 > code.literal) > dl.myst > dd div[class*="highlight"] { margin: 0; }
 
+/* A Nix option (nixidae_options.py): a divider between options, the name
+   in code, and its fields in two columns. */
+dl.nix.option { margin: 0; padding-top: 1.1rem; border-top: 1px solid var(--color-background-border); }
+dl.nix.option + dl.nix.option, dl.nix.option:first-of-type { margin-top: 0; }
+dl.nix.option > dt .sig-name { color: var(--color-foreground-primary); }
+dl.nix.option dl.field-list {
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1fr);
+  gap: 0.3rem 1rem;
+  margin: 0.6rem 0 1rem;
+  font-size: 0.9em;
+}
+/* furo styles an API object's fields behind a chain of :not() selectors that
+   outranks a plain one, so these few are !important. */
+dl.nix.option dl.field-list > dt {
+  margin: 0 !important;
+  font-size: inherit !important;
+  font-weight: 600;
+  text-transform: none !important;
+  color: var(--color-foreground-muted);
+}
+dl.nix.option dl.field-list .colon { display: none; }
+dl.nix.option dl.field-list > dd { margin: 0 !important; min-width: 0; }
+dl.nix.option dl.field-list > dd > * { margin: 0 !important; }
+.nix-option-badge {
+  margin-left: 0.6rem;
+  padding: 0.05rem 0.45rem;
+  font-family: var(--font-stack);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-foreground-secondary);
+  border: 1px solid var(--color-background-border);
+  border-radius: 999px;
+  vertical-align: middle;
+}
+.nixidae-hide-internal .nix-internal { display: none; }
+.nix-internal-toggle { margin: 0.5rem 0 1rem; }
+.nixidae-internal-button {
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.3rem 0.8rem;
+  color: var(--color-brand-content);
+  background: var(--color-background-secondary);
+  border: 1px solid var(--color-background-border);
+  border-radius: 0.4rem;
+  cursor: pointer;
+}
+
 /* The copy button nixidae.js adds to a code block. */
 .nixidae-copyable { position: relative; }
 .nixidae-copy {

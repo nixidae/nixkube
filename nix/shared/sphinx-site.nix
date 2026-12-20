@@ -40,6 +40,9 @@
   tools ? [ ],
   # Generated pages: each file goes to `docs/<page>` before the build.
   pages ? { },
+  # A Nix file whose options a `nix-options` directive renders, evaluated with
+  # huggorm. nixidae_options.py says what it returns.
+  optionsExpr ? null,
 }:
 stdenvNoCC.mkDerivation {
   pname = "${name}-docs";
@@ -52,6 +55,7 @@ stdenvNoCC.mkDerivation {
         (root + "/docs")
         (root + "/nix/shared/sphinx_shared.py")
         (root + "/nix/shared/nixidae_sphinx.py")
+        (root + "/nix/shared/nixidae_options.py")
         (root + "/nix/shared/sphinx-static")
         (root + "/nix/shared/sphinx-templates")
       ]
@@ -66,7 +70,9 @@ stdenvNoCC.mkDerivation {
     ++ lib.mapAttrsToList (page: file: "cp ${file} docs/${page}") pages
     ++ [
       (
-        "NIXIDAE_DOCS_OFFLINE=1 sphinx-build -b html docs \"$out\" -W"
+        "NIXIDAE_DOCS_OFFLINE=1 "
+        + lib.optionalString (optionsExpr != null) "NIXIDAE_OPTIONS_EXPR=${optionsExpr} "
+        + "sphinx-build -b html docs \"$out\" -W"
         + lib.optionalString (pages != { }) (
           " -D nixidae_generated="
           + lib.concatMapStringsSep "," (lib.removeSuffix ".md") (lib.attrNames pages)
