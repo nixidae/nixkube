@@ -271,15 +271,12 @@ let
       '';
     };
 
-    optionsReference = import ./nix/shared/options-reference.nix { inherit lib pkgs; } {
-      title = "Module options";
-      inherit (kubenixCI1) options;
-      prefixes = [
-        "nix-csi"
-        "nixkube"
-      ];
-      root = ./.;
-      repository = "nixidae/nixkube";
+    # The options of the first CI instance, for the options page.
+    # nix/shared/options-expr.nix.
+    optionsExpr = import ./nix/shared/options-expr.nix { inherit pkgs sources; } {
+      source = "nixkube";
+      options = "self.internal.kubenixCI1.options";
+      inherit system;
     };
 
     # Evaluate the hostPath+subPath check against a container that has no
@@ -1542,7 +1539,12 @@ let
     inherit ((import sources.nixvenv { inherit pkgs; }).lib) nixvenv;
     nixkube-docs = pkgs.python3Packages.callPackage ./nix/docs.nix {
       inherit (pkgs) graphviz;
-      inherit nixvenv optionsReference;
+      inherit nixvenv optionsExpr;
+      packages = with (import sources.huggorm { inherit pkgs sources; }).packages; [
+        huggorm-bindings
+        huggorm-generated
+        huggorm
+      ];
     };
 
     nixImage = pkgs.callPackage ./niximage.nix {
