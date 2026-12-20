@@ -37,6 +37,9 @@ BEFORE_NAPOLEON: Final = 400
 # Single-backtick code that is not part of a role, a ``literal`` or a `link`_.
 # The second group is a letter straight after the span, as in `name`s.
 CODE: Final = re.compile(r"(?<![`:\w\\])`([^`\n]+)`(?![`_])(?=(\w?))")
+# reST nests no markup inside bold, so code in a bold span shows as bold text.
+BOLD: Final = re.compile(r"\*\*[^*]+\*\*")
+CODE_TICKS: Final = re.compile(r"`([^`]+)`")
 # A name Python can look up, `a.b.c`, with an optional call, `f()`.
 NAME: Final = re.compile(r"~?[A-Za-z_][\w.]*")
 CALL_SUFFIX: Final = "()"
@@ -65,7 +68,7 @@ def _inline(text: str) -> str:
             return (f":py:obj:`{code} <{name}>`" if name != code else f":py:obj:`{code}`") + after
         return f"``{code}``{after}"
 
-    return CODE.sub(replace, text)
+    return CODE.sub(replace, BOLD.sub(lambda match: CODE_TICKS.sub(r"\1", match.group(0)), text))
 
 
 def _opens_code(line: str) -> bool:
