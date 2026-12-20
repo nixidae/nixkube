@@ -25,6 +25,9 @@ if TYPE_CHECKING:
 # type comes from the annotation, and the colon is part of the sentence.
 NO_INLINE_TYPE: Final = frozenset({"attribute", "data", "property"})
 
+# Members a framework adds to every class built on it.
+FRAMEWORK_MEMBERS: Final = frozenset({"model_config"})
+
 # A long signature goes one parameter to a line, and fits a phone.
 SIGNATURE_LENGTH: Final = 60
 
@@ -197,6 +200,19 @@ def _replace_napoleon(app: Sphinx) -> None:
             app.connect("autodoc-process-docstring", _napoleon_except_inline_types, priority=listener.priority)
 
 
+def _skip_framework_members(
+    _app: Sphinx,
+    _what: str,
+    name: str,
+    _obj: object,
+    _skip: bool,  # noqa: FBT001 -- Sphinx's own signature
+    _options: object,
+) -> bool | None:
+    # Every pydantic model has one, and its docstring is pydantic's. None
+    # leaves the choice to autodoc.
+    return True if name in FRAMEWORK_MEMBERS else None
+
+
 def _configure(app: Sphinx, config: Config) -> None:
     _replace_napoleon(app)
     # The Markdown code spans that `markdown_docstring` leaves alone, as in a
@@ -218,4 +234,5 @@ def setup(app: Sphinx) -> dict[str, object]:  # The metadata Sphinx reads: bools
     app.setup_extension("sphinx.ext.autodoc")
     app.connect("config-inited", _configure)
     app.connect("autodoc-process-docstring", _process_docstring, priority=BEFORE_NAPOLEON)
+    app.connect("autodoc-skip-member", _skip_framework_members)
     return {"parallel_read_safe": True, "parallel_write_safe": True}
