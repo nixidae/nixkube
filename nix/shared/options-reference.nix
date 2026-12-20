@@ -44,6 +44,6 @@ in
 pkgs.runCommand "options.md" { inherit title; } ''
   {
     printf '# %s\n\n' "$title"
-    cat ${doc.optionsCommonMark}
+    ${pkgs.python3.interpreter} ${./options_compact.py} ${doc.optionsCommonMark}
   } > $out
 ''
