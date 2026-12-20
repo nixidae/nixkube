@@ -479,6 +479,11 @@ vivarium.mkTest (
           script = ./phases/buildpods.py;
           after = [ "workloads" ];
         };
+        # After buildpods, which rolls the node DaemonSet: a roll would end the asking pod.
+        storerequests = {
+          script = ./phases/storerequests.py;
+          after = [ "buildpods" ];
+        };
         # Whether an NRI plugin can make a container into Nix's sandbox.
         # Off `deploy`, so nixkube's own plugin is there as well.
         nriprobe = {
@@ -500,7 +505,11 @@ vivarium.mkTest (
             tests = ./chaos;
             args = scenarioFilter config.resolved.scenarios.value;
           };
-          after = [ "buildpods" ] ++ lib.optional hostStore "hoststore";
+          after = [
+            "buildpods"
+            "storerequests"
+          ]
+          ++ lib.optional hostStore "hoststore";
         };
         report = {
           script = ./phases/report.py;
@@ -574,6 +583,7 @@ vivarium.mkTest (
           settings.busybox
           settings.launcher
           settings.nriProbe
+          settings.storeRequest
         ];
       };
 
@@ -620,6 +630,10 @@ vivarium.mkTest (
       busybox = "${pkgs.busybox}";
       # The build container's first process on the NRI store route (phases/buildpods.py).
       launcher = lib.getExe pkgs.pynixd-launcher;
+      # The requester a container runs to ask for store paths (phases/storerequests.py). Standard library only.
+      storeRequest = "${pkgs.writeScript "nixkube-store-request" (
+        "#!${pkgs.python3}/bin/python3 -I\n" + builtins.readFile ../../pkgs/nixkube/src/store_request.py
+      )}";
       # A second NRI plugin that rewrites one container (phases/nriprobe.py).
       nriProbe = "${pkgs.writeScript "nri-probe" (
         "#!${pkgs.nixkube.venv}/bin/python -I\n" + builtins.readFile ./nri-probe.py

@@ -141,6 +141,8 @@ in
     # The chaos phase waits for the node's state to settle after a runtime
     # restart, and only this sweep sees the containers from before it go.
     nri.sweepInterval = 1;
+    # phases/storerequests.py asks from here, and is refused in `default`.
+    nri.storeRequests.namespaces = [ "nixkube" ];
 
     # The guest's whole disk is 4 GiB (`vivarium.diskSize`), and the node's
     # own store is already on it. `cacheEnv` is about 512 MiB, so this is what
