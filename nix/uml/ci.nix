@@ -64,6 +64,10 @@ let
   storeServer = instance.config.nixkube.node.storeServer;
   centralBuilds = pynixd && instance.config.nixkube.buildPods.builds;
   buildPodFeatures = instance.config.nixkube.buildPods.mandatoryFeatures;
+  # A feature only the builder Jobs offer, in a deployment that gives it them (`central-builds` in ../../default.nix).
+  builderJobFeature = "nixkube-builder-job";
+  builderJobs =
+    pynixd && lib.elem builderJobFeature instance.config.nixkube.pynixd.builder.nixConfig.settings.system-features;
 in
 vivarium.mkTest {
   inherit name;
@@ -190,7 +194,7 @@ vivarium.mkTest {
       nix.settings.substituters = lib.mkIf (hostStore && !foreignHost) (lib.mkOverride 40 [ ]);
 
       # The builder of the derivation a client builds through central.
-      system.extraDependencies = lib.optional centralBuilds pkgs.busybox;
+      system.extraDependencies = lib.optional centralBuilds pkgs.busybox ++ lib.optional builderJobs pkgs.nix;
 
       vivarium = {
         memory = "14336M";
@@ -225,6 +229,9 @@ vivarium.mkTest {
     deployWorkloads = "${workloads.deploymentScript}";
     deployMigration = if migration == null then "" else "${migration.deploymentScript}";
     busybox = "${pkgs.busybox}";
+    # The Nix a planner runs in its recursive-nix build.
+    nix = "${pkgs.nix}";
+    builderJobFeature = if builderJobs then builderJobFeature else "";
     # The nix `appstarter` puts on its PATH, which the image carries; the image's own PATH has none.
     appstarterNix = lib.getExe' pkgs.nix "nix";
     system = pkgs.stdenv.hostPlatform.system;

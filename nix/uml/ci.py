@@ -26,6 +26,7 @@ import tempfile
 import time
 from datetime import UTC, datetime
 
+import anyio
 import kr8s.asyncio
 from kr8s.asyncio.objects import (
     DaemonSet,
@@ -282,6 +283,72 @@ async def check_central_builds(api: kr8s.asyncio.Api, cp: Machine, settings: Man
     assert pods, f"central built {out}, and no pod was scheduled for it"
     print(f"[test] central built {out} on {', '.join(sorted(pods))}")
     return out
+
+
+PLANNER_LENGTH = 200
+"""Derivations in each planner's chain: the size of a small npm graph."""
+PLANNERS = 4
+"""Planners at once on the builder Jobs."""
+
+
+def planner_chain(name: str, busybox: str) -> str:
+    """A chain of *PLANNER_LENGTH* derivations, each naming the one before.
+
+    No `${`: the text sits in a string of the outer expression, which would interpolate it.
+    """
+    return (
+        f'let b = builtins.storePath "{busybox}"; step = prev: i: derivation {{'
+        f' name = "{name}-" + toString i; system = builtins.currentSystem;'
+        ' builder = b + "/bin/sh"; args = [ "-c" ("echo " + toString i + " > $out") ];'
+        ' prev = if prev == null then "" else prev; };'
+        f" in builtins.foldl' step null (builtins.genList (i: i + 1) {PLANNER_LENGTH})"
+    )
+
+
+async def check_builder_job_planners(api: kr8s.asyncio.Api, cp: Machine, settings: Manifest) -> None:
+    """Planners on the builder Jobs: each writes a chain of derivations through recursive Nix, at once.
+
+    sg1's pydd planners run there, and one failed with "path '...drv' is not valid" for a derivation it had added
+    (2026-12-20, nixidae/nixidae#1967). Only a builder Job offers the feature these builds ask for.
+    """
+    nix, store = await central_client(api, cp)
+    nix_key = await Secret.get("nix-key", namespace=NAMESPACE, api=api)
+    signing_key = base64.b64decode(raw(nix_key)["data"]["nix_ed25519"]).decode().strip()
+    await cp.succeed(f"install -m 600 /dev/stdin /root/nix-key <<'EOF'\n{signing_key}\nEOF")
+    feature = settings["builderJobFeature"]
+    tag = time.time_ns()
+
+    async def plan(name: str) -> None:
+        script = (
+            f"export HOME=$TMPDIR; echo {shlex.quote(planner_chain(name, settings['busybox']))} > e.nix;"
+            " d=$(${nix}/bin/nix-instantiate e.nix) || exit 3; echo $d > $out"
+        )
+        expression = (
+            f'let bb = builtins.storePath "{settings["busybox"]}"; nix = builtins.storePath "{settings["nix"]}"; in'
+            f' derivation {{ name = "{name}"; system = "{settings["system"]}"; builder = "${{bb}}/bin/sh";'
+            f' args = [ "-c" {json.dumps(script)} ];'
+            f' requiredSystemFeatures = [ "{feature}" "recursive-nix" ]; }}'
+        )
+        drv = (await cp.succeed(f"nix-instantiate --expr {shlex.quote(expression)}")).stdout.strip()
+        await cp.succeed(f"{nix} copy --no-check-sigs --to {store} {drv}", timeout=300)
+        await cp.succeed(f"{nix} store sign --store {store} --key-file /root/nix-key --recursive {drv}")
+        out = (
+            await cp.succeed(
+                f"{nix} build --no-link --print-out-paths --max-jobs 0 --store {store} '{drv}^*'", timeout=900
+            )
+        ).stdout.strip()
+        last = (await cp.succeed(f"{nix} store cat --store {store} {out}")).stdout.strip()
+        if not last.endswith(f"-{name}-{PLANNER_LENGTH}.drv"):
+            raise AssertionError(f"{name}: the planner's output names {last!r}, not the last derivation of its chain")
+        closure = (await cp.succeed(f"{nix} path-info --recursive --store {store} {last}")).stdout.split()
+        planned = [path for path in closure if f"-{name}-" in path and path.endswith(".drv")]
+        if len(planned) != PLANNER_LENGTH:
+            raise AssertionError(f"{name}: central holds {len(planned)} of the {PLANNER_LENGTH} derivations")
+
+    async with anyio.create_task_group() as tg:
+        for i in range(PLANNERS):
+            tg.start_soon(plan, f"jobplan{tag}-{i}")
+    print(f"[test] {PLANNERS} planners at once on the builder Jobs each added a chain of {PLANNER_LENGTH} derivations")
 
 
 async def check_central_migration(api: kr8s.asyncio.Api, cp: Machine, settings: Manifest, kubeconfig: str) -> None:
@@ -957,6 +1024,8 @@ async def test(vms: Machines) -> None:
             await check_central_migration(api, cp, settings, kubeconfig)
         elif settings["centralBuilds"]:
             await check_central_builds(api, cp, settings)
+        if settings["builderJobFeature"]:
+            await check_builder_job_planners(api, cp, settings)
 
         # And the ones that must not finish -- see ci/test-jobs.nix.
         #

@@ -1841,12 +1841,15 @@ let
         };
         # Central builds on build pods: a client builds through central over
         # `ssh-ng`, as `solid deploy` does on sg1. The cluster key is the client.
+        # And on the builder Jobs beside them, as on sg1: only a Job offers
+        # `nixkube-builder-job` (./nix/uml/ci.nix), so the planner builds go there.
         central-builds = {
           cache = true;
           subnet = 109;
           nixkube = {
             buildPods = centralBuildPods;
             pynixd.trustClusterKey = true;
+            pynixd.builder.nixConfig.settings.system-features = [ "nixkube-builder-job" ];
           };
         };
         # And central a bucket store, as sg1 tried on 2026-12-14: its catalog
