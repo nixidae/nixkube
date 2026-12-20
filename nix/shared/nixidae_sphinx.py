@@ -123,8 +123,21 @@ def _page_context(
         lines.append(f'<meta name="description" content="{html.escape(description)}">')
     context["metatags"] = f"{context.get('metatags', '')}\n" + "\n".join(lines)
 
+    # A page built from another file links to that file. A page the build
+    # writes has no file to edit, so it keeps only the view of its source.
+    if source := app.config.nixidae_sources.get(pagename):
+        context["theme_source_edit_link"] = f"{REPOSITORY}edit/main/{source}"
+        context["theme_source_view_link"] = f"{REPOSITORY}blob/main/{source}"
+    elif pagename in app.config.nixidae_generated:
+        context["theme_top_of_page_buttons"] = ["view"]
+        context["theme_source_repository"] = ""
+
 
 def setup(app: Sphinx) -> dict[str, object]:  # The metadata Sphinx reads: bools and strings.
+    # Pages the build writes, by docname. sphinx-site.nix sets it from `pages`.
+    app.add_config_value("nixidae_generated", [], "html", list)
+    # Pages copied from elsewhere in the repository: docname to repository path.
+    app.add_config_value("nixidae_sources", {}, "html", dict)
     # After Sphinx's own copyright-year correction, which runs at priority 800.
     app.connect("config-inited", _configure, priority=900)
     app.connect("html-page-context", _page_context)

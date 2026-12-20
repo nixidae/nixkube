@@ -65,7 +65,13 @@ stdenvNoCC.mkDerivation {
     [ "runHook preBuild" ]
     ++ lib.mapAttrsToList (page: file: "cp ${file} docs/${page}") pages
     ++ [
-      ''NIXIDAE_DOCS_OFFLINE=1 sphinx-build -b html docs "$out" -W''
+      (
+        "NIXIDAE_DOCS_OFFLINE=1 sphinx-build -b html docs \"$out\" -W"
+        + lib.optionalString (pages != { }) (
+          " -D nixidae_generated="
+          + lib.concatMapStringsSep "," (lib.removeSuffix ".md") (lib.attrNames pages)
+        )
+      )
       "runHook postBuild"
     ]
   );
