@@ -1,0 +1,132 @@
+"""The nixidae look for every docs site, and the tags link previews read.
+
+`sphinx_shared.extensions` names this module, so a site gets it without
+touching its own `conf.py`. It sets what a site leaves unset: the logo, the
+brand colours, links to the page's source on GitHub, a link back to
+nixidae.org, and Open Graph tags with the nixidae.org preview card.
+"""
+
+from __future__ import annotations
+
+import html
+import re
+from pathlib import Path
+from typing import TYPE_CHECKING, Final
+
+from docutils import nodes
+
+if TYPE_CHECKING:
+    from sphinx.application import Sphinx
+    from sphinx.config import Config
+
+HERE: Final = Path(__file__).resolve().parent
+SITE: Final = "https://nixidae.org/"
+REPOSITORY: Final = "https://github.com/nixidae/nixidae/"
+CARD: Final = SITE + "social.png"
+
+# A site's path on nixidae.org and its docs directory in the repository, for
+# the sites that do not live at `<project>/` and `<project>/docs/`.
+PATHS: Final = {
+    "nixidae": ("repo/", "docs/"),
+    "pynix-review": ("pynix-review/", "pynix/pynix-review/docs/"),
+}
+
+SIDEBARS: Final = [
+    "sidebar/nixidae.html",
+    "sidebar/brand.html",
+    "sidebar/search.html",
+    "sidebar/scroll-start.html",
+    "sidebar/navigation.html",
+    "sidebar/scroll-end.html",
+]
+
+BRAND: Final = {
+    "light_css_variables": {
+        "color-brand-primary": "#306998",
+        "color-brand-content": "#2b6095",
+        "color-brand-visited": "#5b4a9a",
+    },
+    "dark_css_variables": {
+        "color-brand-primary": "#7eb6e1",
+        "color-brand-content": "#7eb6e1",
+        "color-brand-visited": "#b7a6e8",
+    },
+}
+
+DESCRIPTION_LENGTH: Final = 200
+
+
+def _configure(app: Sphinx, config: Config) -> None:
+    project = config.project
+    url_path, source = PATHS.get(project, (f"{project}/", f"{project}/docs/"))
+    static = str(HERE / "sphinx-static")
+
+    config.html_title = project
+    config.html_baseurl = config.html_baseurl or SITE + url_path
+    config.html_logo = config.html_logo or str(HERE / "sphinx-static" / "nixidae.svg")
+    config.html_favicon = config.html_favicon or config.html_logo
+    config.html_static_path = [*config.html_static_path, static]
+    config.templates_path = [*config.templates_path, str(HERE / "sphinx-templates")]
+    config.html_sidebars = config.html_sidebars or {"**": SIDEBARS}
+    config.html_theme_options = {
+        **BRAND,
+        "source_repository": REPOSITORY,
+        "source_branch": "main",
+        "source_directory": source,
+        **config.html_theme_options,
+    }
+    # A Nix build sets SOURCE_DATE_EPOCH to 1980, and Sphinx then writes 1980
+    # as the copyright year. The footer names the holder without a year.
+    config.copyright = re.sub(r"^\d{4}(-\d{4})?,\s*", "", config.copyright)
+
+
+def _first_paragraph(doctree: nodes.document) -> str:
+    for paragraph in doctree.findall(nodes.paragraph):
+        # Prose under a heading, not a note, a list item or a table cell.
+        if not isinstance(paragraph.parent, nodes.section):
+            continue
+        text = " ".join(paragraph.astext().split())
+        if len(text) >= 20:
+            if len(text) <= DESCRIPTION_LENGTH:
+                return text
+            return text[:DESCRIPTION_LENGTH].rsplit(" ", 1)[0] + "…"
+    return ""
+
+
+def _page_context(
+    app: Sphinx,
+    pagename: str,
+    templatename: str,
+    context: dict[str, object],  # Sphinx's template context: values of every type.
+    doctree: nodes.document | None,
+) -> None:
+    project = app.config.project
+    title = html.unescape(re.sub(r"<[^>]+>", "", str(context.get("title") or project)))
+    full_title = f"{project} docs · nixidae" if title == project else f"{title} · {project}"
+    description = _first_paragraph(doctree) if doctree is not None else ""
+    url = app.config.html_baseurl + app.builder.get_target_uri(pagename)
+
+    tags = {
+        "og:type": "website",
+        "og:site_name": "nixidae",
+        "og:title": full_title,
+        "og:url": url,
+        "og:image": CARD,
+        "og:image:width": "1200",
+        "og:image:height": "630",
+        "og:image:alt": "The nixidae mark beside the words: Python speaks Nix.",
+    }
+    lines = [f'<meta property="{key}" content="{html.escape(value)}">' for key, value in tags.items()]
+    lines.append('<meta name="twitter:card" content="summary_large_image">')
+    if description:
+        lines.append(f'<meta property="og:description" content="{html.escape(description)}">')
+        lines.append(f'<meta name="description" content="{html.escape(description)}">')
+    context["metatags"] = f"{context.get('metatags', '')}\n" + "\n".join(lines)
+
+
+def setup(app: Sphinx) -> dict[str, object]:  # The metadata Sphinx reads: bools and strings.
+    # After Sphinx's own copyright-year correction, which runs at priority 800.
+    app.connect("config-inited", _configure, priority=900)
+    app.connect("html-page-context", _page_context)
+    app.add_css_file("nixidae.css")
+    return {"parallel_read_safe": True, "parallel_write_safe": True}

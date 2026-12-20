@@ -19,7 +19,7 @@
   name,
   # The source's root directory.
   root,
-  # What Sphinx reads beyond `docs/` and `nix/shared/sphinx_shared.py`.
+  # What Sphinx reads beyond `docs/` and the shared Sphinx files in `nix/shared/`.
   files ? [ ],
   # The packages autodoc imports.
   packages ? [ ],
@@ -51,6 +51,9 @@ stdenvNoCC.mkDerivation {
       [
         (root + "/docs")
         (root + "/nix/shared/sphinx_shared.py")
+        (root + "/nix/shared/nixidae_sphinx.py")
+        (root + "/nix/shared/sphinx-static")
+        (root + "/nix/shared/sphinx-templates")
       ]
       ++ files
     );

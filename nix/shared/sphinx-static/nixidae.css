@@ -1,0 +1,100 @@
+/* The nixidae look on top of furo. nixidae_sphinx.py adds this file. */
+
+/* The link back to nixidae.org, above the brand. */
+.nixidae-home {
+  display: block;
+  padding: 0.6rem var(--sidebar-item-spacing-horizontal);
+  font-size: var(--sidebar-item-font-size);
+  color: var(--color-foreground-secondary);
+  text-decoration: none;
+  border-bottom: 1px solid var(--color-sidebar-search-border);
+}
+.nixidae-home:hover { color: var(--color-brand-primary); }
+.nixidae-home-all { color: var(--color-foreground-muted); }
+
+/* The mark beside the project name, not stacked above it. */
+.sidebar-brand { flex-direction: row; align-items: center; gap: 0.65rem; padding-top: 1rem; padding-bottom: 0.6rem; }
+.sidebar-brand .sidebar-logo-container { margin: 0; flex-shrink: 0; }
+.sidebar-brand .sidebar-logo { width: 2.5rem; height: 2.5rem; max-width: none; }
+.sidebar-brand-text { margin: 0; font-weight: 700; font-size: 1.4rem; letter-spacing: -0.01em; }
+
+/* The mark in the mobile header too. The file sits beside this one in _static. */
+.mobile-header .header-center a { display: inline-flex; align-items: center; gap: 0.5rem; font-weight: 700; }
+.mobile-header .header-center a::before {
+  content: "";
+  width: 1.6rem;
+  height: 1.6rem;
+  background: url("nixidae.svg") center / contain no-repeat;
+}
+
+/* The toctree in a page body, such as an index page: cards, not bullets. */
+article .toctree-wrapper > p.caption {
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-foreground-muted);
+  margin-top: 2rem;
+}
+article .toctree-wrapper > ul {
+  list-style: none;
+  padding: 0;
+  margin: 0.5rem 0 1.5rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: 0.75rem;
+}
+article .toctree-wrapper > ul > li {
+  margin: 0;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--color-background-border);
+  border-radius: 0.5rem;
+  background: var(--color-background-secondary);
+}
+article .toctree-wrapper > ul > li > a { font-weight: 650; text-decoration: none; }
+article .toctree-wrapper > ul > li > ul {
+  list-style: none;
+  padding: 0;
+  margin: 0.45rem 0 0;
+  font-size: 0.875em;
+  line-height: 1.5;
+}
+article .toctree-wrapper > ul > li > ul > li { margin: 0.1rem 0; }
+article .toctree-wrapper > ul > li > ul a { color: var(--color-foreground-secondary); text-decoration: none; }
+article .toctree-wrapper > ul > li > ul a:hover { color: var(--color-brand-content); }
+article .toctree-wrapper ul ul ul { display: none; }
+/* A card is an overview: eight entries at most. The sidebar lists them all. */
+article .toctree-wrapper > ul > li > ul > li:nth-child(n + 9) { display: none; }
+article .toctree-wrapper > ul > li > ul:has(> li:nth-child(9))::after {
+  content: "…";
+  color: var(--color-foreground-muted);
+}
+
+/* An option name in a reference table stays on one line. */
+table.docutils td:first-child code.literal { white-space: nowrap; }
+
+/* furo's mobile breakpoint. A table of three or more columns does not fit a
+   phone, so each row becomes a card: the first cell as its heading, the rest
+   below it. */
+@media (max-width: 46em) {
+  article h1 { font-size: 2em; }
+  article table.docutils:has(th:nth-child(3)) { display: block; border: 0; box-shadow: none; }
+  article table.docutils:has(th:nth-child(3)) thead { display: none; }
+  article table.docutils:has(th:nth-child(3)) tbody { display: block; }
+  article table.docutils:has(th:nth-child(3)) tr {
+    display: block;
+    margin: 0 0 0.75rem;
+    padding: 0.6rem 0.8rem;
+    border: 1px solid var(--color-background-border);
+    border-radius: 0.5rem;
+    background: var(--color-background-primary);
+  }
+  article table.docutils:has(th:nth-child(3)) td {
+    display: block;
+    border: 0;
+    padding: 0.15rem 0;
+    text-align: left;
+  }
+  article table.docutils:has(th:nth-child(3)) td:first-child { font-weight: 650; }
+  .table-wrapper:has(table.docutils th:nth-child(3)) { overflow: visible; }
+}
