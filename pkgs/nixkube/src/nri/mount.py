@@ -660,3 +660,73 @@ async def mount_in_container(
         store_mounts=len(store_mounts),
         pid=container_pid,
     )
+
+
+def _add_worker(
+    container_pid: int,
+    paths: list[Path],
+    result_queue: multiprocessing.Queue[Exception | None],
+    host_proc_path: str,
+) -> None:
+    """Bind *paths* from the node's store into the running container's `/nix/store`, one read-only mount each.
+
+    The container has started, so `/proc/<pid>/root` is its root: no rootfs from a bundle. Its `/nix/store` is
+    the pod store's emptyDir, which the pod writes. Every target is opened beneath the root with `O_NOFOLLOW`,
+    so a link the pod put in a name's place refuses that path instead of redirecting the mount."""
+    try:
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        libc.syscall.restype = ctypes.c_long
+        # Read and cloned here, where the node's store is visible: after setns only the container's is.
+        sources: list[tuple[str, int | None, str]] = []
+        for path in paths:
+            if path.is_symlink():
+                sources.append((path.name, None, os.readlink(path)))
+                continue
+            fd = _open_tree(libc, path)
+            set_readonly_detached(fd)
+            sources.append((path.name, fd, "dir" if path.is_dir() else "file"))
+        root_fd = os.open(f"{host_proc_path}/{container_pid}/root", os.O_PATH | os.O_DIRECTORY)
+        with open(f"{host_proc_path}/{container_pid}/ns/mnt", "rb") as namespace:
+            if libc.setns(namespace.fileno(), CLONE_NEWNS) != 0:
+                err = ctypes.get_errno()
+                raise OSError(err, f"setns({container_pid}): {os.strerror(err)}")
+        os.fchdir(root_fd)
+        os.close(root_fd)
+        os.chroot(".")
+        store = Path("/nix/store")
+        store_fd = open_beneath(Path("/"), store)
+        try:
+            for name, clone, what in sources:
+                if clone is None:
+                    with contextlib.suppress(FileExistsError):
+                        os.symlink(what, name, dir_fd=store_fd)
+                    continue
+                if what == "dir":
+                    _attach_beneath(libc, clone, store / name)
+                else:
+                    _attach_file_beneath(libc, clone, store / name)
+                os.close(clone)
+        finally:
+            os.close(store_fd)
+        result_queue.put(None)
+    except Exception as e:  # noqa: BLE001 -- forwarded to the parent process through the queue, traceback attached
+        e.__notes__ = [traceback.format_exc()]
+        result_queue.put(e)
+
+
+async def add_to_running_container(container_pid: int, paths: list[Path]) -> None:
+    """Bind *paths* into a running container's `/nix/store` (`_add_worker`). A path already there is the
+    caller's to leave out: a second mount over a name would hide the first, and a guest that read the first
+    then sees a stale handle."""
+    ctx = workers.CONTEXT
+    result_queue: multiprocessing.Queue[Exception | None] = ctx.Queue()
+    proc = ctx.Process(target=_add_worker, args=(container_pid, paths, result_queue, HOST_PROC_PATH), daemon=True)
+    proc.start()
+    await anyio.to_thread.run_sync(proc.join, abandon_on_cancel=True)  # type: ignore[call-arg]  # zuban-bug: run_sync counts defaulted parameters
+    try:
+        result = result_queue.get_nowait()
+    except queue.Empty:
+        raise RuntimeError(f"add worker for pid {container_pid} left no result (exit code {proc.exitcode})") from None
+    if isinstance(result, Exception):
+        raise result
+    logger.info("added_to_running_container", pid=container_pid, paths=len(paths))
