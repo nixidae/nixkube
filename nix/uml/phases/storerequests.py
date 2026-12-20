@@ -2,7 +2,8 @@
 """A running container asks nixkube for store paths, and gets them bound into its pod store (nixidae/nixidae#1970).
 
 The container's closure is busybox and the requester. It asks for hello, which its store does not hold, runs it,
-and finds it read-only. A second request adds nothing. The same pod in a namespace the node does not list never
+and finds it read-only. A second request adds nothing, and its registration makes hello valid in the pod store's
+database. The same pod in a namespace the node does not list never
 starts: CreateContainer refuses it with the reason.
 """
 
@@ -23,7 +24,7 @@ REFUSED_NAMESPACE = "default"
 
 
 def _pod(namespace: str, settings: Settings, image: str, node: str) -> dict[str, Any]:  # Any: a pod manifest
-    busybox, request = settings["busybox"], settings["storeRequest"]
+    busybox, request, nix = settings["busybox"], settings["storeRequest"], settings["nix"]
     # A pod store refuses a container whose spec names a path outside its closure, and a container that asks
     # learns the name at run time. So the shell joins the name: nothing in the spec reads as hello's path.
     hello = "$H"
@@ -35,7 +36,10 @@ def _pod(namespace: str, settings: Settings, image: str, node: str) -> dict[str,
         f" echo first=$({request} {hello});"
         f" {hello}/bin/hello && echo hello-ran;"
         f" {bin_}/touch {hello}/written 2>/dev/null || echo hello-read-only;"
-        f" echo second=$({request} {hello});"
+        # Nix wants a home, and uid 1000 has no passwd entry here; the pod store is writable.
+        f" export HOME=/nix/var;"
+        f" echo second=$(PATH={nix}/bin {request} --load-db {hello});"
+        f" {nix}/bin/nix-store --option store local --query --hash {hello} && echo hello-registered;"
         f" echo done; exec {bin_}/sleep 600"
     )
     return {
@@ -44,7 +48,7 @@ def _pod(namespace: str, settings: Settings, image: str, node: str) -> dict[str,
             "namespace": namespace,
             "annotations": {
                 "nixkube.nixidae.org/store-volume": "store",
-                "nixkube/pod": f"{busybox} {request}",
+                "nixkube/pod": f"{busybox} {request} {nix}",
                 "nixkube.nixidae.org/store-requests": "asker",
             },
         },
@@ -96,6 +100,8 @@ async def _check_answered(api: kr8s.asyncio.Api, cp: Machine, settings: Settings
         raise MachineError(f"[cp] the container wrote into {hello}, which is the node's:\n{text}")
     if second.get("added") != [] or hello not in second.get("paths", []):
         raise MachineError(f"[cp] a second request bound again what the container held:\n{text}")
+    if "hello-registered" not in text:
+        raise MachineError(f"[cp] the answer's registration did not make {hello} valid in the pod store:\n{text}")
     print(
         f"[nixkube] a running container asked for {hello}: {len(first['added'])} paths bound read-only,"
         " none on a second request",

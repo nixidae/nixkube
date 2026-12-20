@@ -584,6 +584,7 @@ vivarium.mkTest (
           settings.launcher
           settings.nriProbe
           settings.storeRequest
+          settings.nix
         ];
       };
 
@@ -634,6 +635,9 @@ vivarium.mkTest (
       storeRequest = "${pkgs.writeScript "nixkube-store-request" (
         "#!${pkgs.python3}/bin/python3 -I\n" + builtins.readFile ../../pkgs/nixkube/src/store_request.py
       )}";
+      # The asking container loads the answer's registration into its pod store's database
+      # (phases/storerequests.py), as a nested worker's guest does.
+      nix = "${pkgs.nix}";
       # A second NRI plugin that rewrites one container (phases/nriprobe.py).
       nriProbe = "${pkgs.writeScript "nri-probe" (
         "#!${pkgs.nixkube.venv}/bin/python -I\n" + builtins.readFile ./nri-probe.py

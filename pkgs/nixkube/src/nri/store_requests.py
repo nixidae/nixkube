@@ -41,7 +41,6 @@ from ..nix.build import realise_store_paths
 from ..nix.closure import get_closure_paths
 from ..nix.node_store import node_store, open_node_store
 from ..store import STORE_PATH_RE
-from ..subprocessing import try_console
 from .mount import add_to_running_container
 
 if TYPE_CHECKING:
@@ -236,14 +235,16 @@ class StoreRequests:
             if adding:
                 await add_to_running_container(served.pid, adding)
                 served.held_bytes += sum(sizes.values())
-            registration = await try_console(
-                "nix-store", "--option", "store", "local", "--dump-db", *(str(path) for path in closure)
+            # Verbatim, not through try_console: it strips each line, and the registration's blank deriver
+            # lines carry meaning. Without them `nix-store --load-db` fails with "missing input".
+            registration = await anyio.run_process(
+                ["nix-store", "--option", "store", "local", "--dump-db", *(str(path) for path in closure)]
             )
         log.info("store_request_answered", asked=len(paths), closure=len(closure), added=len(adding))
         return {
             "paths": [str(path) for path in closure],
             "added": [str(path) for path in adding],
-            "registration": registration.stdout,
+            "registration": registration.stdout.decode(),
         }
 
     @staticmethod
