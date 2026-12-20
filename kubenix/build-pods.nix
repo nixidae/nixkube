@@ -579,10 +579,10 @@ in
       };
     };
     builds =
-      lib.mkEnableOption ''
-        central's build pod stores, one per system: builds that fit one go to a pod of their own.
-        Off, the cluster holds the PriorityClasses and the profile, and no build runs in a pod
-      ''
+      lib.mkEnableOption (
+        "central's build pod stores, one per system: builds that fit one go to a pod of their own. "
+        + "Off, the cluster holds the PriorityClasses and the profile, and no build runs in a pod"
+      )
       // {
         default = true;
       };
