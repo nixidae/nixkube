@@ -31,6 +31,8 @@ PATHS: Final = {
     "pynix-review": ("pynix-review/", "pynix/pynix-review/docs/"),
 }
 
+COPYRIGHT: Final = "the nixidae authors"
+
 SIDEBARS: Final = [
     "sidebar/nixidae.html",
     "sidebar/nixidae-brand.html",
@@ -79,9 +81,9 @@ def _configure(app: Sphinx, config: Config) -> None:
         "footer_icons": [{"name": "GitHub", "url": REPOSITORY, "html": GITHUB_ICON, "class": ""}],
         **config.html_theme_options,
     }
-    # A Nix build sets SOURCE_DATE_EPOCH to 1980, and Sphinx then writes 1980
-    # as the copyright year. The footer names the holder without a year.
-    config.copyright = re.sub(r"^\d{4}(-\d{4})?,\s*", "", config.copyright)
+    # No year: a Nix build sets SOURCE_DATE_EPOCH to 1980, and Sphinx would
+    # write 1980.
+    config.copyright = COPYRIGHT
 
 
 def _first_paragraph(doctree: nodes.document) -> str:
@@ -142,7 +144,8 @@ def setup(app: Sphinx) -> dict[str, object]:  # The metadata Sphinx reads: bools
     app.add_config_value("nixidae_generated", [], "html", list)
     # Pages copied from elsewhere in the repository: docname to repository path.
     app.add_config_value("nixidae_sources", {}, "html", dict)
-    # After Sphinx's own copyright-year correction, which runs at priority 800.
+    # After Sphinx's own copyright-year correction, which runs at priority 800
+    # and would put a year back.
     app.connect("config-inited", _configure, priority=900)
     app.connect("html-page-context", _page_context)
     app.setup_extension("nixidae_options")
