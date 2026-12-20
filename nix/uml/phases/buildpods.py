@@ -37,6 +37,8 @@ Through kr8s, from the host, at `<out>/access/kubeconfig`, which the cluster
 phase's `bring_up` writes.
 """
 
+import base64
+import hashlib
 import json
 import re
 import secrets
@@ -812,6 +814,22 @@ async def _sandbox_store(central: Pod, busybox: str, shells: set[str]) -> set[st
     return {path.removeprefix("/nix/store/") for path in closure}
 
 
+FIXED_TEXT = "fixed\n"
+"""A runner pod keeps the pod's network for a fixed-output build; a pod without one refuses it
+(`build_pods.plain_pod_refusal`, nixidae/nixidae#1694, #1967). The build here needs no network: it proves the
+runner takes and builds the shape."""
+
+
+def _fixed(busybox: str) -> str:
+    digest = base64.b64encode(hashlib.sha256(FIXED_TEXT.encode()).digest()).decode()
+    return (
+        f'derivation {{ name = "nixkube-runner-fixed"; system = builtins.currentSystem;'
+        f' builder = "${{builtins.storePath "{busybox}"}}/bin/sh"; args = [ "-c" "echo fixed > $out" ];'
+        f' outputHashMode = "flat"; outputHashAlgo = "sha256"; outputHash = "sha256-{digest}";'
+        f' requiredSystemFeatures = [ "{FARM_FEATURE}" ]; }}'
+    )
+
+
 async def _check_runner_build(api: kr8s.asyncio.Api, settings: Settings) -> None:
     """With every node labelled as one where a user namespace fails, central takes the runner's template.
 
@@ -858,6 +876,7 @@ async def _check_runner_build(api: kr8s.asyncio.Api, settings: Settings) -> None
                 said = await _central(
                     central, "nix-build", "--no-out-link", "--expr", expr("nixkube-runner", f'"{FARM_FEATURE}"')
                 )
+                fixed = await _central(central, "nix-build", "--no-out-link", "--expr", _fixed(busybox))
             watching.cancel_scope.cancel()
     finally:
         await _label_userns(api, "true")
@@ -869,6 +888,10 @@ async def _check_runner_build(api: kr8s.asyncio.Api, settings: Settings) -> None
     if wrong:
         raise MachineError(f"[cp] the runner's build in {sorted(seen)} saw {built}, not {RUNNER_EXPECTED}: {wrong}")
     print(f"[nixkube] the runner built in Nix's sandbox: {built}", flush=True)
+    fixed_out = next(line for line in reversed(fixed.splitlines()) if line.startswith("/nix/store/"))
+    if await _central(central, "cat", fixed_out) != FIXED_TEXT:
+        raise MachineError(f"[cp] the runner's fixed-output build {fixed_out} holds the wrong text")
+    print(f"[nixkube] the runner built a fixed-output derivation: {fixed_out}", flush=True)
     # The shell lists the store before it opens `$out`: the output is not there yet.
     store = set(filter(None, built.get("store", "").split(",")))
     sandbox = await _sandbox_store(central, busybox, shells)
