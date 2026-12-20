@@ -86,8 +86,23 @@ async function nixidaeProjects() {
   box.hidden = false;
 }
 
+// A module page sits under its package in the sidebar, so the entry shows
+// only its own name: `drv_parser`, not `pynixd_store.drv_parser`.
+function nixidaeShortModuleNames() {
+  for (const link of document.querySelectorAll(".sidebar-tree li li > a.reference")) {
+    const parent = link.parentElement.parentElement.closest("li")?.querySelector(":scope > a.reference");
+    // A parent comes first in document order, so its full name is in its title.
+    const prefix = parent ? `${parent.title || parent.textContent}.` : "";
+    if (prefix && link.textContent.startsWith(prefix)) {
+      link.title = link.textContent;
+      link.textContent = link.textContent.slice(prefix.length);
+    }
+  }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   nixidaeInternalOptions();
+  nixidaeShortModuleNames();
   nixidaeProjects();
   for (const block of document.querySelectorAll("article div.highlight")) {
     const pre = block.querySelector("pre");
