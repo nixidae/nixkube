@@ -37,6 +37,12 @@ def test_a_namespace_the_node_does_not_list_is_refused() -> None:
         check_namespace("nested-dev2", {"nested-dev1"})
 
 
+def test_a_namespace_pattern_admits_namespaces_made_later() -> None:
+    check_namespace("nested-dev1", {"nested-*"})
+    with pytest.raises(RequestRefused, match="default"):
+        check_namespace("default", {"nested-*"})
+
+
 def test_a_request_gives_its_paths_sorted_and_once() -> None:
     line = json.dumps({"paths": [HELLO, BASH, HELLO]}).encode()
 

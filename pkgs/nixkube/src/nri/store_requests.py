@@ -2,7 +2,8 @@
 """A running container asks for store paths, and the plugin binds them into its pod store. nixidae/nixidae#1970.
 
 A pod names the container in `REQUEST_ANNOTATION`. That container needs a pod store (`pod_store.py`), and its
-namespace must be in `NRI_STORE_REQUEST_NAMESPACES`. At CreateContainer the plugin mounts a directory of that
+namespace must match a pattern in `NRI_STORE_REQUEST_NAMESPACES` (`fnmatch`, so `nested-*` names
+namespaces made at run time). At CreateContainer the plugin mounts a directory of that
 container's own at `SOCKET_DIRECTORY`; the socket in it answers for that container alone, so a request carries no
 identity.
 
@@ -23,6 +24,7 @@ read from its mountinfo, so it survives a plugin restart and a name the pod wrot
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import json
 import os
 from dataclasses import dataclass, field
@@ -76,7 +78,7 @@ def requested_by(annotations: Mapping[str, str], container: str) -> bool:
 
 
 def check_namespace(namespace: str, allowed: Collection[str]) -> None:
-    if namespace not in allowed:
+    if not any(fnmatch.fnmatchcase(namespace, pattern) for pattern in allowed):
         raise RequestRefused(
             f"{REQUEST_ANNOTATION}: namespace {namespace!r} is not one the node lets ask for store paths"
         )

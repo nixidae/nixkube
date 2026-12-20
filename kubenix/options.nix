@@ -333,7 +333,8 @@ in
     nri.storeRequests = {
       namespaces = lib.mkOption {
         description = ''
-          Namespaces whose pods may ask for store paths while they run. The
+          Namespaces whose pods may ask for store paths while they run, as
+          shell patterns: `nested-*` takes namespaces made later. The
           container that `nixkube.nixidae.org/store-requests` names gets a
           socket at /run/nixkube-store/sock; it needs a pod store. The plugin
           substitutes what it asks for and binds it into the container's
