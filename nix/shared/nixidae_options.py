@@ -218,11 +218,11 @@ def _fields(option: NixOption) -> nodes.field_list:
 
 
 class NixOptionsDirective(SphinxDirective):
-    """Every visible option whose name starts with one of `prefixes`."""
+    """Every option whose name starts with one of `prefixes`, or every option without them."""
 
     has_content = False
     option_spec: ClassVar[dict[str, object]] = {
-        "prefixes": directives.unchanged_required,
+        "prefixes": directives.unchanged,
         "source": directives.unchanged,
     }
 
@@ -231,8 +231,8 @@ class NixOptionsDirective(SphinxDirective):
         source = _sources().get(name)
         if source is None:
             raise self.error(f"{JSON_VARIABLE} names no options source {name!r}")
-        prefixes = tuple(self.options["prefixes"].split())
-        chosen = [option for option in load(source) if option.name.startswith(prefixes)]
+        prefixes = tuple(self.options.get("prefixes", "").split())
+        chosen = [option for option in load(source) if not prefixes or option.name.startswith(prefixes)]
         NixOptionDirective.known.update((option.name, option) for option in chosen)
         text = "\n".join(f"{FENCE}{{nix:option}} {option.name}\n{option.description}\n{FENCE}\n" for option in chosen)
         hidden = sum(1 for option in chosen if _hidden(option))

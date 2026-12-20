@@ -14,7 +14,8 @@
   # The source's name in `sources`, which is also its directory in nixidae.
   source,
   # A Nix expression for the options to document, in terms of `self`, the
-  # source's outputs, and `lib`: `self.internal.someEvaluation.options`.
+  # source's outputs, `lib`, `sources` and `system`:
+  # `self.internal.someEvaluation.options`.
   options,
   system ? pkgs.stdenv.hostPlatform.system,
 }:
@@ -22,10 +23,8 @@ let
   expr = pkgs.writeText "${source}-options.nix" ''
     let
       sources = builtins.fromJSON ${pkgs.lib.strings.escapeNixString (builtins.toJSON sources)};
-      self = import sources.${source} {
-        inherit sources;
-        system = "${system}";
-      };
+      system = "${system}";
+      self = import sources.${source} { inherit sources system; };
       lib = import "''${sources.nixpkgs}/lib";
     in
     {
