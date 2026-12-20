@@ -56,6 +56,7 @@ stdenvNoCC.mkDerivation {
         (root + "/nix/shared/sphinx_shared.py")
         (root + "/nix/shared/nixidae_sphinx.py")
         (root + "/nix/shared/nixidae_options.py")
+        (root + "/nix/shared/nixidae_api.py")
         (root + "/nix/shared/sphinx-static")
         (root + "/nix/shared/sphinx-templates")
       ]
