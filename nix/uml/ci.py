@@ -18,6 +18,7 @@ what it deploys comes from ghcr.io:
 
 import base64
 import contextlib
+import hashlib
 import json
 import os
 import shlex
@@ -349,6 +350,48 @@ async def check_builder_job_planners(api: kr8s.asyncio.Api, cp: Machine, setting
         for i in range(PLANNERS):
             tg.start_soon(plan, f"jobplan{tag}-{i}")
     print(f"[test] {PLANNERS} planners at once on the builder Jobs each added a chain of {PLANNER_LENGTH} derivations")
+
+
+FIXED_TEXT = "fixed\n"
+BUILDER_JOB_SHAPES: dict[str, tuple[str, str]] = {
+    "fixed-output": (
+        'outputHashMode = "flat"; outputHashAlgo = "sha256"; outputHash = "sha256-'
+        + base64.b64encode(hashlib.sha256(FIXED_TEXT.encode()).digest()).decode()
+        + '"; args = [ "-c" "echo fixed > $out" ];',
+        "fixed",
+    ),
+    # Busybox `sh` reads no `declare`: the builder copies the attributes' JSON file out.
+    "structured-attrs": (
+        '__structuredAttrs = true; greeting = "hello"; args = [ "-c" \'\'while IFS= read -r l || [ -n "$l" ];'
+        ' do printf \'%s\\n\' "$l"; done < "$NIX_ATTRS_JSON_FILE" > ${builtins.placeholder "out"}\'\' ];',
+        '"greeting":"hello"',
+    ),
+}
+"""The shapes pynixd's `tests/_conftest/shapes.py` sends its other builder kinds, and text each output holds."""
+
+
+async def check_builder_job_shapes(api: kr8s.asyncio.Api, cp: Machine, settings: Manifest) -> None:
+    """A fixed-output and a structured-attrs build on the builder Jobs, through central (nixidae/nixidae#1967)."""
+    nix, store = await central_client(api, cp)
+    tag = time.time_ns()
+    for shape, (attrs, said) in BUILDER_JOB_SHAPES.items():
+        expression = (
+            f'let bb = builtins.storePath "{settings["busybox"]}"; in derivation {{ name = "job-{shape}-{tag}";'
+            f' system = "{settings["system"]}"; builder = "${{bb}}/bin/sh"; {attrs}'
+            f' requiredSystemFeatures = [ "{settings["builderJobFeature"]}" ]; }}'
+        )
+        drv = (await cp.succeed(f"nix-instantiate --expr {shlex.quote(expression)}")).stdout.strip()
+        await cp.succeed(f"{nix} copy --no-check-sigs --to {store} {drv}", timeout=300)
+        await cp.succeed(f"{nix} store sign --store {store} --key-file /root/nix-key --recursive {drv}")
+        out = (
+            await cp.succeed(
+                f"{nix} build --no-link --print-out-paths --max-jobs 0 --store {store} '{drv}^*'", timeout=600
+            )
+        ).stdout.strip()
+        text = (await cp.succeed(f"{nix} store cat --store {store} {out}")).stdout
+        if said not in text:
+            raise AssertionError(f"the builder Job's {shape} output holds {text!r}")
+        print(f"[test] a {shape} build ran on a builder Job: {out}")
 
 
 async def check_central_migration(api: kr8s.asyncio.Api, cp: Machine, settings: Manifest, kubeconfig: str) -> None:
@@ -1026,6 +1069,7 @@ async def test(vms: Machines) -> None:
             await check_central_builds(api, cp, settings)
         if settings["builderJobFeature"]:
             await check_builder_job_planners(api, cp, settings)
+            await check_builder_job_shapes(api, cp, settings)
 
         # And the ones that must not finish -- see ci/test-jobs.nix.
         #
