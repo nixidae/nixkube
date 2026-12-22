@@ -1,20 +1,27 @@
-"""References read from the code: Nix functions, and command lines.
+"""References read from the code: Nix functions, their arguments, and command lines.
 
 nixidae/nixidae#1982. ``nix-functions`` renders the doc comments (``/** */``)
 of a Nix file, the form nixdoc reads. ``argparse`` renders a parser. Each
 writes one section per function or command, so a page needs a title and
-nothing else::
+nothing else. ``nix-arguments`` renders the doc comment of each argument of a
+function, or of each key of an attribute set, as a definition list::
 
     ```{nix-functions} ../steps.nix
     :prefix: steps.
     :names: checkout installNix
     ```
 
+    ```{nix-arguments} ../lib/rust/default.nix
+    :of: cargo
+    :skip: pkgs
+    ```
+
     ```{argparse} pynixd.__main__:build_parser
     :prog: pynixd
     ```
 
-A name with no doc comment, and a command with no help, fail the build.
+A name or an argument with no doc comment, and a command with no help, fail
+the build.
 """
 
 from __future__ import annotations
@@ -23,6 +30,7 @@ import argparse
 import importlib
 import re
 import textwrap
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Final
 
@@ -41,6 +49,14 @@ FENCE: Final = re.compile(r"^(```.*?^```)", re.MULTILINE | re.DOTALL)
 SUPPRESSED: Final = argparse.SUPPRESS
 #: A longer choice list goes to the help text: a table column does not wrap it.
 LONGEST_CHOICES: Final = 40
+#: A longer default is a computation, and the doc comment says what it gives.
+LONGEST_DEFAULT: Final = 60
+NIX_TOKEN: Final = re.compile(
+    r"""(?P<doc>/\*\*.*?\*/)|(?P<comment>/\*.*?\*/|\#[^\n]*)
+    |(?P<string>"(?:\\.|[^"\\])*"|''.*?''(?![$'\\]))
+    |(?P<open>[{(\[])|(?P<close>[})\]])|(?P<other>.)""",
+    re.DOTALL | re.VERBOSE,
+)
 
 
 def doc_comment(source: str, name: str | None) -> str | None:
@@ -59,6 +75,94 @@ def without_headings(text: str) -> str:
     """The comment's ``# Example`` headings as bold lines: the page has the headings."""
     parts = FENCE.split(text)
     return "".join(part if index % 2 else HEADING.sub(r"**\1**", part) for index, part in enumerate(parts))
+
+
+@dataclass(frozen=True, slots=True)
+class Member:
+    """One argument of a function pattern, or one key of an attribute set."""
+
+    name: str
+    #: The source text of the default, or of the value.
+    value: str | None
+    doc: str | None
+
+
+def members(source: str, of: str | None) -> list[Member]:
+    """The entries of the braces after ``of =``, or of the file's first ones.
+
+    A pattern separates its entries with ``,`` and names a default after
+    ``?``. An attribute set has ``;`` and ``=``.
+    """
+    start = 0
+    if of is not None:
+        found = re.search(rf"^\s*{re.escape(of)}\s*=\s*", source, re.MULTILINE)
+        if found is None:
+            return []
+        start = found.end()
+    entries: list[Member] = []
+    depth = 0
+    text = ""
+    doc: str | None = None
+    # A default may hold `let a = b; in c`, so the first mark decides which braces these are.
+    separator = assignment = ""
+    for token in NIX_TOKEN.finditer(source, start):
+        kind, word = token.lastgroup, token[0]
+        if kind == "close":
+            depth -= 1
+        if depth == 1 and not separator and word in {",", "?", "="}:
+            separator, assignment = (";", "=") if word == "=" else (",", "?")
+        if (depth == 1 and word == separator) or (depth == 0 and kind == "close"):
+            name, _, value = re.sub(r"\s+", " ", text).strip().partition(assignment)
+            if name and name != "...":
+                entries.append(Member(name.strip(), value.strip() or None, doc))
+            text, doc = "", None
+            if depth == 0:
+                break
+        elif depth == 1 and kind == "doc":
+            doc = textwrap.dedent(word[3:-2].strip("\n")).strip()
+        elif depth >= 1 and kind not in {"doc", "comment"}:
+            text += word
+        if kind == "open":
+            depth += 1
+    return entries
+
+
+class NixArgumentsDirective(SphinxDirective):
+    """A definition list of the arguments of a Nix function, from their doc comments."""
+
+    required_arguments = 1
+    option_spec: ClassVar[dict[str, object]] = {
+        # The binding that holds the function or the set; the file's first without it.
+        "of": directives.unchanged_required,
+        # Arguments that a caller does not pass.
+        "skip": directives.unchanged_required,
+        # What precedes the text of a value: `default` for an argument.
+        "value": directives.unchanged_required,
+    }
+
+    def run(self) -> list[Node]:
+        _, absolute = self.env.relfn2path(self.arguments[0])
+        path = Path(absolute)
+        self.env.note_dependency(path)
+        skipped = set(self.options.get("skip", "").split())
+        entries = members(path.read_text(), self.options.get("of"))
+        if not entries:
+            raise self.error(f"{path.name}: no arguments of {self.options.get('of', 'the file')}")
+        if unknown := skipped - {entry.name for entry in entries}:
+            raise self.error(f"{path.name}: `skip` names {sorted(unknown)}, which it does not take")
+        text = ""
+        for entry in entries:
+            if entry.name in skipped:
+                continue
+            if entry.doc is None:
+                raise self.error(f"{path.name}: no doc comment for {entry.name}")
+            value = "required"
+            if entry.value is not None:
+                short = len(entry.value) <= LONGEST_DEFAULT
+                value = f"{self.options.get('value', 'default')} `{entry.value}`" if short else "computed default"
+            body = textwrap.indent(without_headings(entry.doc), "  ").strip()
+            text += f"`{entry.name}` ({value})\n: {body}\n\n"
+        return self.parse_text_to_nodes(text)
 
 
 class NixFunctionsDirective(SphinxDirective):
@@ -166,5 +270,6 @@ class ArgparseDirective(SphinxDirective):
 
 def setup(app: Sphinx) -> dict[str, object]:  # The metadata Sphinx reads: bools and strings.
     app.add_directive("nix-functions", NixFunctionsDirective)
+    app.add_directive("nix-arguments", NixArgumentsDirective)
     app.add_directive("argparse", ArgparseDirective)
     return {"parallel_read_safe": True, "parallel_write_safe": True}
