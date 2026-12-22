@@ -30,7 +30,7 @@ import anyio
 import httpx
 import kr8s
 import kr8s.asyncio
-import yaml
+import vivarium_k8s
 from kr8s.asyncio.objects import (
     APIObject,
     DaemonSet,
@@ -42,15 +42,27 @@ from kr8s.asyncio.objects import (
     Service,
     StatefulSet,
     new_class,
-    object_from_spec,
 )
-from vivarium_k8s import until
+from vivarium_k8s import (
+    CALL_TIMEOUT,
+    Manifest as Manifest,
+    apply as apply,
+    delete as delete,
+    listed as listed,
+    logs as logs,
+    manifests,
+    pod_ready as pod_ready,
+    pod_state as pod_state,
+    pod_summary as pod_summary,
+    raw as raw,
+    rolled_out as rolled_out,
+    until,
+    wait_rolled_out as wait_rolled_out,
+)
 from vivarium_runner import Machine, MachineError, Machines
 
 # The test's settings: JSON from ./default.nix, read by key.
 type Settings = dict[str, Any]
-# An object as the API server returns it: its shape is the kind's.
-type Manifest = dict[str, Any]
 
 NAMESPACE = "nixkube"
 STATEFULSET = "pynixd"
@@ -81,10 +93,6 @@ PROBES = (("ro", "probeRo"), ("rw", "probeRw"))
 # and the pod logs.
 APPLY_TIMEOUT = 5 * 60
 READY_TIMEOUT = 5 * 60
-# One request. A chaos scenario can take the API server down, and a request
-# with no bound then hangs the check that `until` polls, so `until` never
-# gets to report what it saw.
-CALL_TIMEOUT = 30
 
 # What a request to an API server that is not there raises.
 UNREACHABLE_API = (kr8s.ServerError, kr8s.APITimeoutError, httpx.HTTPError, OSError)
@@ -108,61 +116,8 @@ APPLY_FIRST = ("Namespace", "CustomResourceDefinition")
 
 
 async def cluster(vms: Machines) -> kr8s.asyncio.Api:
-    """The API server, from the host."""
-    api = await kr8s.asyncio.api(kubeconfig=str(vms.access / "kubeconfig"), namespace=NAMESPACE)
-    api.timeout = CALL_TIMEOUT
-    return api
-
-
-def raw(obj: APIObject) -> Manifest:
-    # kr8s types `raw` as a Box, whose methods carry no types.
-    return cast(Manifest, obj.raw)
-
-
-async def listed[T: APIObject](kind: type[T], api: kr8s.asyncio.Api, **kwargs: Any) -> list[T]:  # noqa: ANN401 -- kr8s' own `get` keywords
-    return [cast(T, obj) async for obj in kind.list(api=api, **kwargs)]
-
-
-async def as_object(api: kr8s.asyncio.Api, spec: Manifest) -> APIObject:
-    """The object *spec* describes, with the plural and scope the server gives."""
-    try:
-        return object_from_spec(spec, api=api)
-    except KeyError:
-        pass
-    kind, version = spec["kind"], spec["apiVersion"]
-    # The shape `lookup_kind` parses: a group after a dot, a bare version after a slash.
-    _, plural, namespaced = await api.lookup_kind(f"{kind}.{version}" if "/" in version else f"{kind}/{version}")
-    cls = new_class(kind, version=version, namespaced=namespaced, plural=plural)
-    return cls(spec, api=api)
-
-
-async def apply(api: kr8s.asyncio.Api, spec: Manifest) -> APIObject:
-    """Server-side apply, as one field manager.
-
-    Server-side so that a field the next apply leaves out goes: a rollout's
-    `spec.systems` when it moves to `spec.source`. A merge patch keeps it.
-    """
-    obj = await as_object(api, spec)
-    await obj.apply(server_side=True, force_conflicts=True)
-    return obj
-
-
-async def delete(obj: APIObject, cp: Machine, timeout: int = APPLY_TIMEOUT) -> None:
-    """Delete *obj* and wait until the API server no longer has it, as `kubectl delete` does.
-
-    `Background` propagation: the API's default for a Job orphans its pods,
-    and an orphaned pod keeps its volumes mounted.
-    """
-    await obj.delete(propagation_policy="Background")
-
-    async def gone() -> tuple[bool, str]:
-        try:
-            await obj.refresh()
-        except kr8s.NotFoundError:
-            return True, "gone"
-        return False, f"{obj.kind}/{obj.name} is still there"
-
-    await until(f"{obj.kind}/{obj.name} to be deleted", gone, timeout, cp)
+    """The API server, from the host, in nixkube's namespace."""
+    return await vivarium_k8s.cluster(vms, namespace=NAMESPACE)
 
 
 async def created_job(api: kr8s.asyncio.Api, source: str, edit: Callable[[Manifest], None] | None = None) -> Job:
@@ -180,56 +135,12 @@ async def job_pods(api: kr8s.asyncio.Api, name: str) -> list[Pod]:
     return await listed(Pod, api, namespace=NAMESPACE, label_selector={"job-name": name})
 
 
-async def logs(pod: Pod, container: str | None = None, **kwargs: Any) -> str:  # noqa: ANN401 -- `Pod.logs` keywords
-    return "\n".join([line async for line in pod.logs(container=container, **kwargs)])
-
-
 async def job_logs(api: kr8s.asyncio.Api, name: str, container: str | None = None, **kwargs: Any) -> str:  # noqa: ANN401 -- `Pod.logs` keywords
     """The logs of a Job's first pod, as `kubectl logs job/<name>` gives them."""
     pods = await job_pods(api, name)
     if not pods:
         raise MachineError(f"[cp] job {name} has no pod to read logs from")
     return await logs(pods[0], container, **kwargs)
-
-
-def pod_state(pod: Manifest) -> str:
-    """The STATUS column of `kubectl get pods`: a pod being deleted, a reason, or the phase."""
-    if pod["metadata"].get("deletionTimestamp"):
-        return "Terminating"
-    status = pod.get("status", {})
-    for s in status.get("initContainerStatuses", []):
-        state = s.get("state", {})
-        if reason := state.get("waiting", {}).get("reason"):
-            return f"Init:{reason}"
-        if state.get("terminated", {}).get("exitCode", 0) != 0:
-            return f"Init:{state['terminated'].get('reason', 'Error')}"
-    for s in status.get("containerStatuses", []):
-        state = s.get("state", {})
-        if reason := state.get("waiting", {}).get("reason") or state.get("terminated", {}).get("reason"):
-            return str(reason)
-    return str(status.get("phase", "Unknown"))
-
-
-def pod_ready(pod: Manifest) -> str:
-    """The READY column: containers ready, of all of them."""
-    statuses = pod.get("status", {}).get("containerStatuses", [])
-    return f"{sum(1 for s in statuses if s.get('ready'))}/{len(pod['spec']['containers'])}"
-
-
-def pod_summary(pods: list[Pod]) -> str:
-    """The pods as `kubectl get pods` lists them, with the clocks taken out.
-
-    `until` reports how long its evidence has been *unchanged*, and that
-    figure is the one that separates slow from stuck. AGE and RESTARTS both
-    carry a time, so evidence built from them changes every poll and the
-    answer is always "0s unchanged" -- a stuck-detector that cannot detect
-    anything.
-
-    Name, ready count and status. Those change when something happens, and
-    only then.
-    """
-    rows = [raw(p) for p in pods]
-    return " | ".join(f"{p['metadata']['name']}={pod_ready(p)} {pod_state(p)}" for p in rows) or "no pods"
 
 
 def nix_mount(mountinfo: str) -> tuple[str, str] | None:
@@ -273,40 +184,13 @@ def own_user_namespace(mountinfo: str) -> bool:
     return any(m != ["0", "0", "4294967295"] for m in maps if all(f.isdigit() for f in m))
 
 
-def rolled_out(obj: Manifest) -> bool:
-    """`kubectl rollout status` for a Deployment or a DaemonSet: every pod is the new one, and available."""
-    status = obj.get("status", {})
-    if status.get("observedGeneration", 0) < obj["metadata"]["generation"]:
-        return False
-    if obj["kind"] == "DaemonSet":
-        want = status.get("desiredNumberScheduled", 0)
-        return bool(status.get("updatedNumberScheduled", 0) == want and status.get("numberAvailable", 0) == want)
-    want = obj["spec"].get("replicas", 1)
-    updated = status.get("updatedReplicas", 0)
-    return bool(
-        updated == want and status.get("replicas", 0) == updated and status.get("availableReplicas", 0) == updated
-    )
-
-
-async def wait_rolled_out(obj: DaemonSet | Deployment, cp: Machine, timeout: int = READY_TIMEOUT) -> None:
-    async def done() -> tuple[bool, str]:
-        await obj.refresh()
-        return rolled_out(raw(obj)), json.dumps(raw(obj).get("status", {}))
-
-    await until(f"{obj.kind}/{obj.name} to roll out", done, timeout, cp)
-
-
 async def deploy(api: kr8s.asyncio.Api, settings: Settings) -> None:
     """Apply the manifest, server-side.
 
-    One object at a time, in the file's order after `APPLY_FIRST`, as
-    kubectl does. kr8s' own `apply` of a list sends them all at once, and a
-    namespaced object then races its Namespace.
+    One object at a time, in the file's order after `APPLY_FIRST`.
     """
     print("[nixkube] applying the manifest", flush=True)
-    # pyyaml ships no types.
-    load = cast(Callable[[str], Manifest], yaml.safe_load)
-    items: list[Manifest] = load(await anyio.Path(settings["manifest"]).read_text())["items"]
+    items = manifests(await anyio.Path(settings["manifest"]).read_text())
     items.sort(key=lambda o: APPLY_FIRST.index(o["kind"]) if o["kind"] in APPLY_FIRST else len(APPLY_FIRST))
     with anyio.fail_after(APPLY_TIMEOUT):
         for spec in items:

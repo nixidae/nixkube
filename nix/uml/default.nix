@@ -366,17 +366,8 @@ vivarium.mkTest (
 
     # What every phase and the chaos tests import: waits, probes, checks.
     # Not `lib/`, which .gitignore takes for a Python build directory.
-    pythonPath = [
-      ./helpers
-    ]
-    # kr8s for phases that reach the API server from the host, through
-    # `<out>/access/kubeconfig`. The fork: it honours that file's
-    # `tls-server-name`, which names the API server behind the host's forward.
-    ++ map (module: "${module}/${pkgs.python3.sitePackages}") (
-      pkgs.python3.pkgs.requiredPythonModules [
-        (pkgs.python3Packages.callPackage "${sources.kappy}/nix/kr8s.nix" { src = sources.kr8s; })
-      ]
-    );
+    # The kr8s they use comes with vivarium's Kubernetes recipe.
+    pythonPath = [ ./helpers ];
 
     knobs = {
       /*
