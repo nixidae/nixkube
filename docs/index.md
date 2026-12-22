@@ -32,6 +32,7 @@ preview-rendering
 annotations
 options
 compatibility
+changelog
 ```
 
 ```{toctree}
