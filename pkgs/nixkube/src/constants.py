@@ -171,6 +171,15 @@ NRI_COMPOSEFS = os.environ.get("NRI_COMPOSEFS", "true") == "true"
 # not as a mount into the container's namespace. See `nri/vm.py`.
 NRI_VM_RUNTIME_HANDLERS = frozenset(h for h in os.environ.get("NRI_VM_RUNTIME_HANDLERS", "kata").split(",") if h)
 
+# RuntimeClass handlers, as shell globs, whose pods the NRI plugin leaves alone: confidential runtimes. Their
+# pod brings its own store in its image, the node is outside its trust boundary, and a changed mount or argument
+# fails the pod's attestation policy. nixidae/nixidae#2041.
+NRI_EXCLUDE_RUNTIME_HANDLERS = frozenset(
+    h
+    for h in os.environ.get("NRI_EXCLUDE_RUNTIME_HANDLERS", "contrast-*,kata-*snp*,kata-*tdx*,kata-*coco*").split(",")
+    if h
+)
+
 # Namespaces whose pods may ask for store paths while they run (`nri/store_requests.py`), and how much one
 # container may add: paths and NAR bytes. nixidae/nixidae#1970.
 NRI_STORE_REQUEST_NAMESPACES = frozenset(n for n in os.environ.get("NRI_STORE_REQUEST_NAMESPACES", "").split(",") if n)

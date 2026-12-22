@@ -429,6 +429,7 @@ in
                           ENABLE_COMPAT_DRIVER.value = lib.boolToString cfg.node.compat;
                           NRI_ENABLED.value = "true";
                           NRI_VM_RUNTIME_HANDLERS.value = lib.concatStringsSep "," cfg.nri.vmRuntimeHandlers;
+                          NRI_EXCLUDE_RUNTIME_HANDLERS.value = lib.concatStringsSep "," cfg.nri.excludeRuntimeHandlers;
                           NRI_STORE_REQUEST_MAX_PATHS.value = toString cfg.nri.storeRequests.maxPaths;
                           NRI_STORE_REQUEST_MAX_BYTES.value = toString cfg.nri.storeRequests.maxBytes;
                           NRI_REGISTRY_ENABLED.value = lib.boolToString cfg.nri.registry.enable;

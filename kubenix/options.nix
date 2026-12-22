@@ -330,6 +330,23 @@ in
       default = [ "kata" ];
     };
 
+    nri.excludeRuntimeHandlers = lib.mkOption {
+      description = ''
+        RuntimeClass handlers, as shell globs, whose pods the NRI plugin
+        leaves alone: confidential runtimes such as Contrast and Kata's
+        SEV-SNP, TDX and CoCo handlers. Their pods bring their own store in
+        the image, and a mount or argument the node adds fails the pod's
+        attestation policy.
+      '';
+      type = lib.types.listOf lib.types.str;
+      default = [
+        "contrast-*"
+        "kata-*snp*"
+        "kata-*tdx*"
+        "kata-*coco*"
+      ];
+    };
+
     nri.storeRequests = {
       namespaces = lib.mkOption {
         description = ''

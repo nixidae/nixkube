@@ -105,6 +105,51 @@ class TestTheExclusion:
 
         assert called, "the exclusion fired for a container that asked for nothing"
 
+    @pytest.mark.parametrize(
+        "handler",
+        [
+            "contrast-insecure-metal-qemu-9cc1b810",
+            "contrast-cc-metal-qemu-snp-1a2b3c4d",
+            "kata-qemu-snp",
+            "kata-qemu-coco-dev",
+        ],
+    )
+    async def test_a_confidential_runtime_is_never_read(self, monkeypatch: pytest.MonkeyPatch, handler: str) -> None:
+        """A confidential pod's image carries its own store, and the node is
+        outside its trust boundary: anything nixkube adds breaks the pod's
+        attestation policy. nixidae/nixidae#2041."""
+        called: list[object] = []
+        monkeypatch.setattr(
+            nri_server,
+            "extract_container_store_paths",
+            lambda *args: called.append(args) or set(),
+        )
+        request = _request({}, container="nextcloud")
+        request.pod.runtime_handler = handler
+
+        stream = await _create(monkeypatch, request)
+
+        assert called == []
+        assert len(stream.sent) == 1
+        assert not stream.sent[0].adjust.mounts
+        assert not stream.sent[0].adjust.args
+
+    async def test_plain_kata_is_still_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The negative control for the runtime stand-down: Kata without a TEE
+        gets its /nix over virtio-fs, as before."""
+        called: list[object] = []
+        monkeypatch.setattr(
+            nri_server,
+            "extract_container_store_paths",
+            lambda *args: called.append(args) or set(),
+        )
+        request = _request({}, container="pynixd")
+        request.pod.runtime_handler = "kata"
+
+        await _create(monkeypatch, request)
+
+        assert called, "the runtime stand-down fired for plain Kata"
+
     async def test_a_mounted_nix_still_stands_down(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The check that was there first, and that this one had to be placed
         before: a container carrying its own `/nix` is left alone whatever its

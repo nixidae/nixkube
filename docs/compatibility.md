@@ -92,6 +92,12 @@ What each mount path gives a pod. `ro` and `rw` are the NRI modes.
    3.32.0; vivarium carries 4.2.0.
 4. Measured with CRI-O 1.36.5 and runsc 20260406, on a plain busybox pod.
 
+- NRI leaves a confidential pod alone: Contrast, and Kata's SEV-SNP, TDX
+  and CoCo handlers. Such a pod brings its own store in its image, and a
+  changed mount or argument fails its attestation policy. nixkube matches
+  the RuntimeClass handler against `nixkube.nri.excludeRuntimeHandlers`,
+  shell globs, default `[ "contrast-*" "kata-*snp*" "kata-*tdx*"
+  "kata-*coco*" ]`.
 - CRI-O with Kata needs `skip_mount_home = "true"` in containers-storage's
   overlay options. CRI-O refuses a Kata pod on the host network.
 - CRI-O creates a container without the plugin's changes when an NRI plugin
