@@ -39,6 +39,8 @@ HEADING: Final = re.compile(r"^#+ +(.+)$", re.MULTILINE)
 FENCE: Final = re.compile(r"^(```.*?^```)", re.MULTILINE | re.DOTALL)
 # What `--help` prints where the parser suppresses the argument.
 SUPPRESSED: Final = argparse.SUPPRESS
+#: A longer choice list goes to the help text: a table column does not wrap it.
+LONGEST_CHOICES: Final = 40
 
 
 def doc_comment(source: str, name: str | None) -> str | None:
@@ -100,20 +102,27 @@ def _prose(text: str) -> str:
     return "".join(part if part.startswith("`") else re.sub(r"([<*\[])", r"\\\1", part) for part in parts)
 
 
+def _choices(action: argparse.Action) -> str:
+    """``{a,b}``, or nothing for an argument that takes any value."""
+    return "{" + ",".join(map(str, action.choices)) + "}" if action.choices else ""
+
+
 def _spelling(action: argparse.Action) -> str:
     """What a caller types: ``--store URI``, or the positional's name."""
     if not action.option_strings:
         return str(action.metavar or action.dest)
     takes_value = action.nargs != 0
-    value = action.metavar or (
-        "{" + ",".join(map(str, action.choices)) + "}" if action.choices else action.dest.upper()
-    )
+    choices = _choices(action)
+    value = action.metavar or (choices if 0 < len(choices) <= LONGEST_CHOICES else action.dest.upper())
     return ", ".join(action.option_strings) + (f" {value}" if takes_value else "")
 
 
 def _help(action: argparse.Action, parser: argparse.ArgumentParser) -> str:
     formatter = parser._get_formatter()  # noqa: SLF001 -- argparse has no public way to expand %(default)s
-    return formatter._expand_help(action) if action.help else ""  # noqa: SLF001 -- the same
+    text = formatter._expand_help(action) if action.help else ""  # noqa: SLF001 -- the same
+    if action.metavar is None and action.choices and len(_choices(action)) > LONGEST_CHOICES:
+        text = f"{text} One of {', '.join(f'`{choice}`' for choice in action.choices)}."
+    return text
 
 
 def commands(parser: argparse.ArgumentParser, prog: str, about: str | None = None, *, depth: int = 2) -> Iterator[str]:
@@ -123,7 +132,11 @@ def commands(parser: argparse.ArgumentParser, prog: str, about: str | None = Non
     for action in parser._actions:  # noqa: SLF001 -- argparse exposes its arguments nowhere else
         if isinstance(action, argparse._SubParsersAction):  # noqa: SLF001 -- the same
             helps = {choice.dest: choice.help for choice in action._choices_actions}  # noqa: SLF001 -- the same
-            subcommands += [(name, sub, helps.get(name)) for name, sub in action.choices.items()]
+            # A leading underscore names a command that another program runs.
+            # Lookup by name: libpynix builds a subparser on its first lookup.
+            subcommands += [
+                (name, action.choices[name], helps.get(name)) for name in action.choices if not name.startswith("_")
+            ]
         elif not isinstance(action, argparse._HelpAction) and action.help != SUPPRESSED:  # noqa: SLF001 -- the same
             rows.append(f"| `{_cell(_spelling(action))}` | {_cell(_prose(_help(action, parser)))} |")
     text = parser.description or about
