@@ -8,28 +8,17 @@ volume or an NRI annotation, and a cache that the nodes substitute from.
 
 Put this in `deployment.nix`:
 
-```nix
-{ pkgs ? import <nixpkgs> { } }:
-let
-  fetch = repo: builtins.fetchTarball "https://github.com/nixidae/${repo}/archive/main.tar.gz";
-  easykubenix = (import (fetch "easykubenix") { inherit pkgs; }).lib.easykubenix;
-  nixkube = import (fetch "nixkube") { inherit pkgs; };
-in
-easykubenix {
-  modules = [
-    nixkube.easykubenixModules.default
-    {
-      nixkube.enable = true;
-      nixkube.hostSystem = "x86_64-linux";
-      nixkube.node.compat = false;
-    }
-  ];
-}
+```{literalinclude} getting-started/deployment.nix
+:language: nix
 ```
 
 `hostSystem` is the architecture that renders the manifest. `nixkube.systems`
 names the architectures of the nodes. `node.compat` registers the old driver
 name `nix.csi.store`, which a new deployment does not need.
+
+`buildPods.enable` installs the seccomp profile that the builder pods need for
+their sandbox. `builds = false` leaves out the pods that run one build each,
+which [](build-pods.md) describes.
 
 ## Render it
 
