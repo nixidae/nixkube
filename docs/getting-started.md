@@ -20,6 +20,13 @@ name `nix.csi.store`, which a new deployment does not need.
 their sandbox. `builds = false` leaves out the pods that run one build each,
 which [](build-pods.md) describes.
 
+## Choose a version
+
+`main` in the example is the newest commit. Its container images can come some
+minutes later than the commit. The branch `tested` moves when every test of a
+commit passed and its images are there, and each release has a tag. Name one of
+them in place of `main` for a cluster that matters.
+
 ## Render it
 
 ```console
@@ -44,6 +51,5 @@ volumes:
         x86_64-linux: /nix/store/...-hello-2.12.2
 ```
 
-The [README](https://github.com/nixidae/nixkube#deploying-workloads) shows
-the NRI annotation and the other volume attributes. [Module options](options.md)
-lists every `nixkube` option.
+[Give a pod a store](guides/pod-store.md) shows the whole pod, and the other ways.
+[Module options](options.md) lists every `nixkube` option.

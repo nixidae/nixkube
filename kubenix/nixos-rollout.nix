@@ -268,6 +268,7 @@ in
 {
   config = lib.mkIf (cfg.enable && cfg.nixosHost.enable) {
     kubernetes.crds = [ crd ];
+    kubernetes.apiMappings.NixOSRollout = "${group}/v1alpha1";
 
     kubernetes.resources.none = {
       ClusterRole.${name} = {
