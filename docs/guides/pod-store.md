@@ -23,9 +23,9 @@ needs several paths for each architecture.
 
 ## Where the paths come from
 
-A node downloads store paths. It asks the cluster's pynixd, and then
-`cache.nixos.org`. A path that you built yourself must be in one of them before
-the pod starts. `ekn kubeapply` and `ekn deploy` push the paths of your
+A node downloads store paths. It asks the cluster's pynixd, then
+`cache.nixos.org` and `nixkube.cachix.org`, which has nixkube's own programs. A
+path that you built yourself must be in one of them before the pod starts. `ekn kubeapply` and `ekn deploy` push the paths of your
 manifests when `ekn.cacheTo` names the cluster's pynixd:
 
 ```nix

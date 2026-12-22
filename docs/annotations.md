@@ -1,12 +1,14 @@
 # Annotations and attributes
 
-A test in nixkube fails when a name in the code is not on this page.
+A test in nixkube fails when an annotation, a volume attribute or a node label
+of the code is not on this page. It does not check the `nixkube/TARGET` names.
 
 ## Annotations of a pod
 
-`TARGET` is `pod` for every container, or the name of one container. The value
-for one container wins. A suffix after the target, such as `nixkube/pod-1`, gives
-several annotations for one target.
+`TARGET` is `pod` for every container, or the name of one container. A container
+gets the store paths of both. For `-rw`, for `-exclude` and for one `PATH`, the
+value for the container wins. A suffix after the target, such as
+`nixkube/pod-1`, gives several annotations for one target.
 
 | Annotation | Value, and what it does |
 | --- | --- |
@@ -19,11 +21,12 @@ several annotations for one target.
 | `nixkube.nixidae.org/store-volume` | The name of an `emptyDir` volume of the pod. All containers share one writable `/nix` on that volume. The store has the paths of `nixkube/pod`. |
 | `nixkube.nixidae.org/store-volume.CONTAINER` | The name of an `emptyDir` volume. The same, for one container. |
 | `nixkube.nixidae.org/store.CONTAINER` | Store paths. The paths of that container's store, in place of `nixkube/pod`. |
-| `nixkube.nixidae.org/sees.CONTAINER` | `OTHER:PATH`. The container also gets the store of the container `OTHER` at `PATH`, and can write to it. |
+| `nixkube.nixidae.org/sees.CONTAINER` | `OTHER:PATH`. The container also gets the store of the container `OTHER` at `PATH`, and can write to it. Each of the two needs a store: `OTHER` its own `store-volume.OTHER`. |
 | `nixkube.nixidae.org/store-requests` | The name of a container. That container can ask nixkube for more store paths while it runs, with `nixkube-store-request`. Only in the namespaces of `nixkube.nri.storeRequests.namespaces`. |
 
-`nixkube/discard: "true"` is for the configuration, not the cluster: easykubenix
-then does not build the paths that the object names.
+`nixkube/discard: "true"` is for the configuration, not the cluster. A render then
+does not build the paths that the object names, as long as
+`nixkube.discardStringContext` is on.
 
 ## Attributes of a volume
 
@@ -47,7 +50,7 @@ nixkube sets these labels.
 | `nixkube/host` | `nixos` on a NixOS node that shares its own store with nixkube. |
 | `nixkube/userns` | `true` when a build pod can make Nix's sandbox. The annotation `nixkube/userns-error` has the reason when it cannot. |
 | `nixkube/nri-store` | `true` when NRI on the node serves `store-volume`. |
-| `nixkube/build-runner` | `true` when NRI on the node can run a build. |
+| `nixkube/build-runner` | `true` on each node where nixkube's NRI plugin runs. |
 
 ## For build pods
 

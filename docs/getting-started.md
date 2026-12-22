@@ -22,10 +22,13 @@ which [](build-pods.md) describes.
 
 ## Choose a version
 
-`main` in the example is the newest commit. Its container images can come some
-minutes later than the commit. The branch `tested` moves when every test of a
-commit passed and its images are there, and each release has a tag. Name one of
-them in place of `main` for a cluster that matters.
+`main` in the example is the newest commit. Its container images and its store
+paths can come a day later: CI builds them once a day. The branch `tested` moves
+when every test of a commit passed and its images are there. Name `tested` in
+place of `main` for the `nixkube` source, for a cluster that matters.
+
+The newest release tag is `v0.4.3`. It is from before the project had the name
+nixkube, so this example does not work with it.
 
 ## Render it
 

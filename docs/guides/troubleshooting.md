@@ -11,7 +11,8 @@ $ kubectl events --for pod/hello
 | Reason | Meaning |
 | --- | --- |
 | `NixVolumeMount` | The volume is mounted. The message has the number of paths and the time. |
-| `NixBuildFailed`, `NixBuild` | A path is in no cache, or a flake or an expression does not build. The event has the end of Nix's output. |
+| `NixBuildSucceeded` | With NRI: the store paths of the container are on the node. |
+| `NixBuildFailed`, `NixBuild` | With NRI and with CSI: a path is in no cache, or a flake or an expression does not build. The event has the end of Nix's output. |
 | `NixMissingSubPath` | A mount of the volume has no `subPath: nix`. |
 | `NixMissingNixMount` | No container mounts the volume at `/nix`. |
 | `NixFarmSubPath` | A farm volume is mounted with a `subPath`. |
@@ -39,8 +40,8 @@ The container started without the path in its command.
 
 ## A path is in no cache
 
-`NixBuildFailed` for a store path says that no cache has it. Ask the cache
-that the nodes use:
+`NixBuildFailed` or `NixBuild` for a store path says that no cache has it. Ask
+the cache that the nodes use:
 
 ```console
 $ ekn assert-cached manifest.yaml --substituter ssh-ng://nix@pynixd.example.com:2222

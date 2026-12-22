@@ -38,7 +38,7 @@ Other sources:
 2. It switches at most `maxUnavailable` nodes at a time.
 3. It waits until the node reports to the cluster and is `Ready`. When that
    takes longer than `confirmTimeout`, the node goes back to its old system,
-   and the rollout stops.
+   and the rollout stops. The node stays cordoned until a later switch works.
 
 A system with another kernel, initrd or kernel modules needs a reboot. The
 controller then drains the node, which respects PodDisruptionBudgets, and
@@ -55,4 +55,5 @@ $ kubectl get nixosrollout workers --output yaml
 
 `status.phase` is `Progressing`, `Complete` or `Halted`. `status.nodes` has the
 phase and the message of each node. To continue after a halt, change the spec.
-`paused: true` stops before the next node.
+A failed build needs no change: the controller tries it again, after a minute at
+first and later every half hour. `paused: true` stops before the next node.

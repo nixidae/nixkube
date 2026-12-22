@@ -46,7 +46,7 @@ The client is [huggorm](https://nixidae.org/huggorm/): Nix's own client code,
 in the process of the node. Two things are different:
 
 - A volume with `flakeRef` or `nixExpr` runs `nix build`, so that the evaluation
-  is in a process of its own.
+  is in a process of its own. So does the composefs image of a volume.
 - `nix-store --load-db` writes the database of a volume's own store. huggorm
   cannot register a path that is already on the disk (nixidae/nixidae#1663).
 

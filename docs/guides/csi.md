@@ -11,8 +11,9 @@ it at `/nix`:
   directory. nixkube writes the event `NixMissingSubPath` on a pod without it.
 - **`readOnly = true`** mounts the store read-only. Without it, the container
   can write to `/nix`, and the changes go away with the pod.
-- The volume also has each store path that the pod's command, arguments and
-  environment name. A volume with no attributes is enough for such a pod.
+- The volume also has each store path that the pod object names, such as in
+  the command, the environment or an annotation. A volume with no attributes
+  is enough for such a pod.
 - The package of the volume is at `/nix/var/result`. The scratch image has
   `/nix/var/result/bin` in its `PATH`, so the command is only `hello`.
 
