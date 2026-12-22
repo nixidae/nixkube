@@ -99,7 +99,9 @@ def _spelling(action: argparse.Action) -> str:
     if not action.option_strings:
         return str(action.metavar or action.dest)
     takes_value = action.nargs != 0
-    value = action.metavar or ("{" + ",".join(map(str, action.choices)) + "}" if action.choices else action.dest.upper())
+    value = action.metavar or (
+        "{" + ",".join(map(str, action.choices)) + "}" if action.choices else action.dest.upper()
+    )
     return ", ".join(action.option_strings) + (f" {value}" if takes_value else "")
 
 
@@ -108,9 +110,7 @@ def _help(action: argparse.Action, parser: argparse.ArgumentParser) -> str:
     return formatter._expand_help(action) if action.help else ""  # noqa: SLF001 -- the same
 
 
-def commands(
-    parser: argparse.ArgumentParser, prog: str, about: str | None = None, *, depth: int = 2
-) -> Iterator[str]:
+def commands(parser: argparse.ArgumentParser, prog: str, about: str | None = None, *, depth: int = 2) -> Iterator[str]:
     """The Markdown sections of a parser and of each command under it."""
     subcommands: list[tuple[str, argparse.ArgumentParser, str | None]] = []
     rows: list[str] = []
