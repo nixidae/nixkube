@@ -94,6 +94,12 @@ def _cell(text: str) -> str:
     return " ".join(text.split()).replace("|", "\\|")
 
 
+def _prose(text: str) -> str:
+    """Plain help text as Markdown: ``<nixpkgs>`` is no tag. A code span stays."""
+    parts = re.split(r"(`[^`]*`)", text)
+    return "".join(part if part.startswith("`") else re.sub(r"([<*\[])", r"\\\1", part) for part in parts)
+
+
 def _spelling(action: argparse.Action) -> str:
     """What a caller types: ``--store URI``, or the positional's name."""
     if not action.option_strings:
@@ -119,11 +125,11 @@ def commands(parser: argparse.ArgumentParser, prog: str, about: str | None = Non
             helps = {choice.dest: choice.help for choice in action._choices_actions}  # noqa: SLF001 -- the same
             subcommands += [(name, sub, helps.get(name)) for name, sub in action.choices.items()]
         elif not isinstance(action, argparse._HelpAction) and action.help != SUPPRESSED:  # noqa: SLF001 -- the same
-            rows.append(f"| `{_cell(_spelling(action))}` | {_cell(_help(action, parser))} |")
+            rows.append(f"| `{_cell(_spelling(action))}` | {_cell(_prose(_help(action, parser)))} |")
     text = parser.description or about
     if not text:
         raise ValueError(f"{prog} has no help")
-    yield f"{'#' * min(depth, 6)} `{prog}`\n\n{textwrap.dedent(text).strip()}\n"
+    yield f"{'#' * min(depth, 6)} `{prog}`\n\n{_prose(textwrap.dedent(text).strip())}\n"
     if rows:
         yield "| Argument | Help |\n| --- | --- |\n" + "\n".join(rows) + "\n"
     for name, sub, sub_help in subcommands:
