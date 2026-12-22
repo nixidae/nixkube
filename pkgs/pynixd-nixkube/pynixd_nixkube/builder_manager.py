@@ -727,11 +727,11 @@ class BuilderManager:
         while True:
             try:
                 api = await k8s.api()
-                async for event in api.watch("csinodes"):
+                async for event in api.watch("csinodes", raw=True):
                     event_type, resource = event
                     if event_type not in {"ADDED", "MODIFIED"}:
                         continue
-                    csinode = cast(CSINodeDoc, resource.raw)
+                    csinode = cast(CSINodeDoc, resource)
                     node_name = csinode.get("metadata", {}).get("name", "")
                     if not node_name or node_name in self._pending_probes:
                         continue
