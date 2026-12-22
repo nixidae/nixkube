@@ -1,0 +1,151 @@
+"""References read from the code: Nix functions, and command lines.
+
+nixidae/nixidae#1982. ``nix-functions`` renders the doc comments (``/** */``)
+of a Nix file, the form nixdoc reads. ``argparse`` renders a parser. Each
+writes one section per function or command, so a page needs a title and
+nothing else::
+
+    ```{nix-functions} ../steps.nix
+    :prefix: steps.
+    :names: checkout installNix
+    ```
+
+    ```{argparse} pynixd.__main__:build_parser
+    :prog: pynixd
+    ```
+
+A name with no doc comment, and a command with no help, fail the build.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import re
+import textwrap
+from pathlib import Path
+from typing import TYPE_CHECKING, ClassVar, Final
+
+from docutils.parsers.rst import directives
+from sphinx.util.docutils import SphinxDirective
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from docutils.nodes import Node
+    from sphinx.application import Sphinx
+
+HEADING: Final = re.compile(r"^#+ +(.+)$", re.MULTILINE)
+FENCE: Final = re.compile(r"^(```.*?^```)", re.MULTILINE | re.DOTALL)
+# What `--help` prints where the parser suppresses the argument.
+SUPPRESSED: Final = argparse.SUPPRESS
+
+
+def doc_comment(source: str, name: str | None) -> str | None:
+    """The text of the doc comment before ``name =``, or of the file's first one.
+
+    A file that is one function has its comment before the function, with no
+    name to look for.
+    """
+    comment = r"/\*\*(?P<text>(?:(?!\*/).)*)\*/"
+    after = rf"\s*{re.escape(name)}\s*=" if name is not None else ""
+    found = re.search(comment + after, source, re.DOTALL)
+    return textwrap.dedent(found["text"].strip("\n")).strip() if found else None
+
+
+def without_headings(text: str) -> str:
+    """The comment's ``# Example`` headings as bold lines: the page has the headings."""
+    parts = FENCE.split(text)
+    return "".join(part if index % 2 else HEADING.sub(r"**\1**", part) for index, part in enumerate(parts))
+
+
+class NixFunctionsDirective(SphinxDirective):
+    """A section for each named function of a Nix file, from its doc comment."""
+
+    required_arguments = 1
+    option_spec: ClassVar[dict[str, object]] = {
+        "names": directives.unchanged_required,
+        "prefix": directives.unchanged,
+        # The name of a file that is one function.
+        "function": directives.unchanged_required,
+    }
+
+    def run(self) -> list[Node]:
+        _, absolute = self.env.relfn2path(self.arguments[0])
+        path = Path(absolute)
+        self.env.note_dependency(path)
+        source = path.read_text()
+        wanted: list[tuple[str, str | None]]
+        if function := self.options.get("function"):
+            wanted = [(function, None)]
+        else:
+            prefix = self.options.get("prefix", "")
+            wanted = [(f"{prefix}{name}", name) for name in self.options["names"].split()]
+        text = ""
+        for title, name in wanted:
+            comment = doc_comment(source, name)
+            if comment is None:
+                raise self.error(f"{path.name}: no doc comment for {title}")
+            text += f"## `{title}`\n\n{without_headings(comment)}\n\n"
+        return self.parse_text_to_nodes(text, allow_section_headings=True)
+
+
+def _cell(text: str) -> str:
+    return " ".join(text.split()).replace("|", "\\|")
+
+
+def _spelling(action: argparse.Action) -> str:
+    """What a caller types: ``--store URI``, or the positional's name."""
+    if not action.option_strings:
+        return str(action.metavar or action.dest)
+    takes_value = action.nargs != 0
+    value = action.metavar or ("{" + ",".join(map(str, action.choices)) + "}" if action.choices else action.dest.upper())
+    return ", ".join(action.option_strings) + (f" {value}" if takes_value else "")
+
+
+def _help(action: argparse.Action, parser: argparse.ArgumentParser) -> str:
+    formatter = parser._get_formatter()  # noqa: SLF001 -- argparse has no public way to expand %(default)s
+    return formatter._expand_help(action) if action.help else ""  # noqa: SLF001 -- the same
+
+
+def commands(
+    parser: argparse.ArgumentParser, prog: str, about: str | None = None, *, depth: int = 2
+) -> Iterator[str]:
+    """The Markdown sections of a parser and of each command under it."""
+    subcommands: list[tuple[str, argparse.ArgumentParser, str | None]] = []
+    rows: list[str] = []
+    for action in parser._actions:  # noqa: SLF001 -- argparse exposes its arguments nowhere else
+        if isinstance(action, argparse._SubParsersAction):  # noqa: SLF001 -- the same
+            helps = {choice.dest: choice.help for choice in action._choices_actions}  # noqa: SLF001 -- the same
+            subcommands += [(name, sub, helps.get(name)) for name, sub in action.choices.items()]
+        elif not isinstance(action, argparse._HelpAction) and action.help != SUPPRESSED:  # noqa: SLF001 -- the same
+            rows.append(f"| `{_cell(_spelling(action))}` | {_cell(_help(action, parser))} |")
+    text = parser.description or about
+    if not text:
+        raise ValueError(f"{prog} has no help")
+    yield f"{'#' * min(depth, 6)} `{prog}`\n\n{textwrap.dedent(text).strip()}\n"
+    if rows:
+        yield "| Argument | Help |\n| --- | --- |\n" + "\n".join(rows) + "\n"
+    for name, sub, sub_help in subcommands:
+        # `add_parser` with no `help`, or with SUPPRESS, is a command for programs.
+        if sub_help and sub_help != SUPPRESSED:
+            yield from commands(sub, f"{prog} {name}", sub_help, depth=depth + 1)
+
+
+class ArgparseDirective(SphinxDirective):
+    """A section for each command of ``module:function``, which returns a parser."""
+
+    required_arguments = 1
+    option_spec: ClassVar[dict[str, object]] = {"prog": directives.unchanged_required}
+
+    def run(self) -> list[Node]:
+        module, _, function = self.arguments[0].partition(":")
+        parser = getattr(importlib.import_module(module), function)()
+        text = "\n".join(commands(parser, self.options.get("prog", parser.prog)))
+        return self.parse_text_to_nodes(text, allow_section_headings=True)
+
+
+def setup(app: Sphinx) -> dict[str, object]:  # The metadata Sphinx reads: bools and strings.
+    app.add_directive("nix-functions", NixFunctionsDirective)
+    app.add_directive("argparse", ArgparseDirective)
+    return {"parallel_read_safe": True, "parallel_write_safe": True}
