@@ -41,10 +41,10 @@ presented.
 | Kernel | `mount_setattr` (Linux 5.12) | Any | EROFS, and overlay data-only lower layers (Linux 6.5) |
 | Limits | `fs.mount-max` is 100,000 for each mount namespace | The tree must be on the same filesystem as the store | None found |
 | Host store on NixOS | Works | Fails: a link out of the host's store gives EXDEV | Works |
-| `hostUsers: false` | Works | Works | CSI: fails, the runtime cannot idmap an overlay. NRI: works, nobody idmaps the mount |
+| `hostUsers: false` | NRI: works. CSI: not measured | Works | CSI: fails, the runtime cannot idmap an overlay. NRI: works, nobody idmaps the mount |
 | Kata and other VM runtimes | Fails: virtio-fs does not serve each bind | Works | Not used |
 | `subPath` | Fails: kubelet's `subPath` bind does not include submounts | Works | Works |
-| Read-write | The gaps between the binds are writable, on the volume's disk | An overlay over the tree, upper directory on the volume's disk | The overlay's upper directory, on the volume's disk |
+| Read-write | The gaps between the binds are writable, on the volume's disk. A CSI farm needs `storeVolume` for that | An overlay over the tree, upper directory on the volume's disk | The overlay's upper directory, on the volume's disk |
 | Cleanup | The mounts go with the pod | Delete the tree | Unmount; the image stays until GC collects it |
 
 Two more facts apply to the farm and the tree:
@@ -70,9 +70,11 @@ work. It decides for each volume:
 1. `nixkube.csi.composefs = false`: a hardlink tree.
 2. The kernel fails the probe (no EROFS, as on Talos 1.11 to 1.13 and GKE
    COS 125 and 129): a hardlink tree.
-3. The pod has `hostUsers: false`: a hardlink tree. On a host-store node
-   nixkube refuses the volume, because a hardlink tree cannot work there.
+3. The pod has `hostUsers: false`: a hardlink tree.
 4. Otherwise: composefs.
+
+A hardlink tree cannot work on a host-store node. There, nixkube refuses the
+volume in place of a hardlink tree, in each of these cases.
 
 The probe mounts a small image and accepts only an exact root. A kernel
 that silently shows the whole base directory fails it.
@@ -85,11 +87,13 @@ NRI puts `/nix` into a container after the runtime creates it, so no
 runtime idmaps it and `subPath` does not apply. NRI uses the same image and
 the same kernel probe as CSI.
 
-1. A VM runtime (Kata): a hardlink tree, served through virtio-fs.
+1. A VM runtime (Kata): a hardlink tree, served through virtio-fs. On a
+   host-store node nixkube refuses the container.
 2. `nixkube.nri.composefs` is true and the kernel passes the probe:
    composefs. This includes `hostUsers: false` pods and host-store nodes.
 3. A host-store node: the bind farm.
-4. Otherwise: the bind farm. `NRI_BIND_FARM=false` gives a hardlink tree.
+4. Otherwise: the bind farm. The variable `NRI_BIND_FARM=false` of the node
+   container gives a hardlink tree, and so does a kernel before 5.12.
 
 The mount worker mounts the image and the overlay in a private mount
 namespace, and clones the overlay's `nix` directory into the container.

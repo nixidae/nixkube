@@ -28,20 +28,23 @@ rec {
       "root"
       "runner"
     ];
-    # nixkube is the cache this repository owns. lillecarl is the one the
-    # other nixidae sources push to, and it is here because this
+    # nixkube is the cache this repository owns. nixidae is the one the
+    # other nixidae sources push to, lillecarl holds what they pushed
+    # before it, and both are here because this
     # repository's closure contains theirs: without it every job builds
     # huggorm from source. A read-only substituter costs nothing when it
     # misses.
     trusted-public-keys = [
       "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
       "nixkube.cachix.org-1:H8UE0jlI9pxHexK/NhDmEoLDarJXp1WTymQrsajlh7M="
+      "nixidae.cachix.org-1:uCaVnitr9gF6HEQsBCFO7nAFaTpKMq9kiIFFvmh1tuA="
       "lillecarl.cachix.org-1:NN/LLMg7mbyvZCu32Qlo8LpSHqNw7Rr3VBCEYQvRpT0="
     ];
     substituters = [
       "https://cache.nixos.org?priority=1"
       "https://nixkube.cachix.org?priority=2"
-      "https://lillecarl.cachix.org?priority=3"
+      "https://nixidae.cachix.org?priority=3"
+      "https://lillecarl.cachix.org?priority=4"
     ];
     # No `extra-platforms`. Each architecture is built on a runner of that
     # architecture -- `build-arm64` is `ubuntu-24.04-arm` -- so nothing here

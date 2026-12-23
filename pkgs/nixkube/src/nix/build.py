@@ -196,12 +196,8 @@ async def build_primary_package(
     """
     Build the primary package from various sources.
 
-    Source selection order (intentional, documented in README):
-    1. storePath - if present, use directly
-    2. flakeRef - if storePath not present, build flake
-    3. nixExpr - if neither above present, evaluate expression
-
-    Users can specify multiple; first non-None in priority order is used.
+    The first of *store_path*, *flake_ref* and *nix_expr* that is set wins, as
+    ``docs/guides/csi.md`` says. A build that fails tries no other.
     """
     if store_path is not None:
         logger.debug("building_store_path", store_path=store_path)

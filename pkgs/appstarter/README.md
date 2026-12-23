@@ -24,8 +24,9 @@ so the prefix there is `/`.
 
 `ekn.cacheTo` is pynixd. A pynixd that cannot start cannot be given the store
 paths that would let it start, and the node behind it waits for a substituter
-that is waiting for the node. Issue #27 is that cycle seen from the node, and
-#46 is an initContainer sitting in `Init:0/1` behind it.
+that is waiting for the node. nixidae/nixidae#363 is that cycle seen from the
+node, and nixidae/nixidae#472 is an initContainer sitting in `Init:0/1` behind
+it.
 
 An image that can always start *something* ends the cycle. Degraded and running
 beats correct and absent, for infrastructure other things depend on -- as long
@@ -54,6 +55,10 @@ update stops at the first such node (nixidae/nixidae#1220). It keeps serving.
 | `APPSTARTER_FALLBACK` | init | One fallback, overriding the role. For a test or a single-workload deployment. |
 | `FAKE_NSS` | init | `/etc/passwd`, `/etc/group` and `/etc/nsswitch.conf` to install before Nix runs. Set by the package. |
 | `PYNIXD_ENABLED` | init | Whether to ask pynixd as well as the configured substituters. |
+| `APPSTARTER_SUBSTITUTERS` | init | More substituters, separated by spaces: `nixkube.pynixd.bootSubstituters`. |
+| `APPSTARTER_BUILD_TIMEOUT` | init | Seconds a fetch may take before the image's copy is used. Default 600. |
+| `APPSTARTER_LOG_LEVEL` | both | The log level. Default `INFO`. |
 | `APPSTARTER_STORE` | both | The prefix the store paths resolve under. Default `/nix-volume` for `init`, `/` for `run`. |
-| `APPSTARTER_WANTED_STORE_PATH` | run | Written by `run` for the application it starts. |
-| `APPSTARTER_RUNNING_STORE_PATH` | run | Written by `run` for the application it starts. |
+
+`run` writes two for the application it starts: `APPSTARTER_WANTED_STORE_PATH`
+and `APPSTARTER_RUNNING_STORE_PATH`.

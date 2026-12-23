@@ -16,9 +16,9 @@ what nixkube does instead and what selects it.
 
 | needs | Linux | used by | without it |
 | --- | --- | --- | --- |
-| `open_tree`, `move_mount` | 5.2 | NRI: every mount into a container | Required. The NRI plugin does not start, event `KernelIncompatible`. CSI does not need them. |
-| `fsopen`, `fsconfig`, `fsmount` for an overlay | 6.5 (the code's claim) | NRI: a writable `/nix` (`nixkube/pod-rw`) | Fallback: NRI serves read-only only, event `KernelLimited`. A writable request fails. |
-| `mount_setattr` with `MOUNT_ATTR_RDONLY` | 5.12 | NRI: the bind farm (the default NRI route) | Fallback: the NRI plugin probes it at start and serves hardlink trees, event `KernelLimited`. A host-store node has only the farm, so there the plugin does not start, event `KernelIncompatible`. nixkube never remounts a farm: a remount would leave the binds writable into the node's store. |
+| `open_tree`, `move_mount` | 5.2 | NRI: every mount into a container | Required. The NRI plugin does not start, event `NixKernelIncompatible`. CSI does not need them. |
+| `fsopen`, `fsconfig`, `fsmount` for an overlay | 6.5 (the code's claim) | NRI: a writable `/nix` (`nixkube/pod-rw`) | Fallback: NRI serves read-only only, event `NixKernelLimited`. A writable request fails. |
+| `mount_setattr` with `MOUNT_ATTR_RDONLY` | 5.12 | NRI: the bind farm (the default NRI route) | Fallback: the NRI plugin probes it at start and serves hardlink trees, event `NixKernelLimited`. A host-store node has only the farm, so there the plugin does not start, event `NixKernelIncompatible`. nixkube never remounts a farm: a remount would leave the binds writable into the node's store. |
 | `mount_setattr` with `MOUNT_ATTR_RDONLY` | 5.12 | CSI: a read-only bind | Fallback: `MS_BIND\|MS_REMOUNT\|MS_RDONLY`. |
 | `MOUNT_ATTR_IDMAP` | 5.12, per filesystem | NRI: a writable `/nix` in a pod with `hostUsers: false` | Optional. The kernel refuses to idmap an overlay, so nixkube idmaps the lower layer and chowns the upper directory. |
 | recursive bind (`MS_REC`) | any | CSI, NRI | Required. Without it a pod sees none of the store paths (measured: 0 of 3 readable). |
@@ -31,8 +31,8 @@ aarch64 share these numbers.
 
 | needs | Linux | used by | without it |
 | --- | --- | --- | --- |
-| EROFS, overlayfs data-only lower layers (`lowerdir=A::B`), `metacopy`, `redirect_dir` | 6.5 | composefs presentation, CSI and NRI | Fallback, by a probe at start. CSI uses a hardlink tree, or refuses on a host-store node. NRI uses the bind farm. Metric `nixkube_composefs_available`. Off by hand: `nixkube.csi.composefs`, `nixkube.nri.composefs`. |
-| EROFS mounted from a file | 6.12 | composefs | Fallback: a loop device (`mount -o ro,loop`). |
+| EROFS, overlayfs data-only lower layers (`lowerdir=A::B`), `metacopy`, `redirect_dir` | 6.5 | composefs presentation, CSI and NRI | Fallback, by a probe before the first volume. CSI uses a hardlink tree, or refuses on a host-store node. NRI uses the bind farm. Metric `nixkube_composefs_available`. Off by hand: `nixkube.csi.composefs`, `nixkube.nri.composefs`. |
+| EROFS mounted from a file | 6.12 | composefs | Fallback: a read-only loop device. |
 | hard links on the store's filesystem | any | CSI hardlink tree | A host-store (NixOS) node cannot link out of the host's store (`EXDEV`). CSI refuses there; NRI uses composefs or the farm. |
 | overlayfs | any | CSI: a writable volume | Required for a writable CSI volume. |
 | tmpfs | any | CSI farm | Required for the farm. |
@@ -44,7 +44,7 @@ nixkube uses the fallbacks there.
 
 | limit | used by | without room |
 | --- | --- | --- |
-| `fs.mount-max` (default 100,000 per mount namespace) | the bind farm: one mount per store path | Fallback: above 90 % of the budget, a farm becomes a hardlink tree. A host-store node refuses. If the sysctl cannot be read, nixkube counts 100,000. A closure of about 2,400 paths gives about 40 farm containers per namespace. |
+| `fs.mount-max` (default 100,000 per mount namespace) | the bind farm: one mount per store path | Fallback: above 90 % of the budget, a farm becomes a hardlink tree. A host-store node refuses. If the sysctl cannot be read, nixkube counts 100,000. CSI farms share one namespace: with closures of about 2,400 paths, about 40 fit. An NRI farm has a namespace of its own. |
 | disk | the hardlink tree: one directory entry per file | No check. 375,582 files took about 8 s. The composefs image is stored once per closure. |
 | a build pod's ephemeral storage | build outputs | The kubelet evicts the pod. The inputs do not count; the outputs and Nix's 8 MiB `reserved` file do. |
 
@@ -60,13 +60,14 @@ These apply only with `nixkube.buildPods.enable`.
 | `procMount: Unmasked` with `hostUsers: false` | Optional. Without it the sandbox binds the container's masked `/proc`. A probe decides. |
 | Landlock ABI 6 | Optional. Below ABI 6 the sandbox does not scope abstract sockets. |
 | cgroup v2 with a delegated memory controller | Optional for per-build cgroups (`build_cgroups_off`). pynixd's pressure monitor requires cgroup v2. |
-| A CNI that enforces NetworkPolicy | Optional in effect. The policy limits a build pod to central's SSH port and the cluster DNS. Without enforcement the pod's network is open. |
+| A CNI that enforces NetworkPolicy | Optional in effect. The policy limits a build pod to two ports of central (`ssh` and `reverse`) and the cluster DNS. With `buildPods.runner`, a runner pod can also reach ports 443 and 6443, for the API server. Without enforcement the pod's network is open. |
 
 The runner template needs the NRI items below, and an NRI with containerd/nri
 193a7fdfa4 (after v0.12.5) to remove variables. Without that fix the build
 sees the eight `KUBERNETES_*` variables and `HOSTNAME`. The plugin labels each
-node `nixkube/build-runner`; set it to `"false"` by hand to keep runner pods
-off a runtime without the fix.
+node `nixkube/build-runner`. Set it to `"false"` by hand to keep runner pods
+off a runtime without the fix. The plugin sets it to `"true"` again when it
+next connects to the runtime.
 
 ## Container runtimes
 
@@ -80,8 +81,9 @@ What each mount path gives a pod. `ro` and `rw` are the NRI modes.
 1. gVisor keeps the container's rootfs out of the node's reach. The
    container fails with a message that says so and names CSI.
 2. A VM gets `/nix` as a read-only virtio-fs share, and waits in the VM
-   until the mount is done. A writable `/nix` and `nixkube/pod-path` are
-   refused: the tree is hard links into the node's store. nixkube detects a
+   until the mount is done. nixkube refuses a writable `/nix`, because the tree
+   is hard links into the node's store. It also refuses the `PATH=SOURCE`
+   annotations, and a pod on a host-store node. nixkube detects a
    VM by its RuntimeClass handler: `nixkube.nri.vmRuntimeHandlers`, default
    `[ "kata" ]`. The wait is a static busybox that NRI puts in front of the
    container's args, because Kata checks that the command exists before any
@@ -92,6 +94,12 @@ What each mount path gives a pod. `ro` and `rw` are the NRI modes.
    3.32.0; vivarium carries 4.2.0.
 4. Measured with CRI-O 1.36.5 and runsc 20260406, on a plain busybox pod.
 
+- NRI leaves a confidential pod alone: Contrast, and Kata's SEV-SNP, TDX
+  and CoCo handlers. Such a pod brings its own store in its image, and a
+  changed mount or argument fails its attestation policy. nixkube matches
+  the RuntimeClass handler against `nixkube.nri.excludeRuntimeHandlers`,
+  shell globs, default `[ "contrast-*" "kata-*snp*" "kata-*tdx*"
+  "kata-*coco*" ]`.
 - CRI-O with Kata needs `skip_mount_home = "true"` in containers-storage's
   overlay options. CRI-O refuses a Kata pod on the host network.
 - CRI-O creates a container without the plugin's changes when an NRI plugin
@@ -110,7 +118,7 @@ What each mount path gives a pod. `ro` and `rw` are the NRI modes.
 | --- | --- |
 | NRI on in the runtime, socket `/var/run/nri/nri.sock` | The plugin waits, and **pods start without `/nix` and with no error**. Check that NRI is on before relying on it. |
 | NRI API `v1alpha1` over ttrpc | Required. The bindings are generated from NRI 0.11.0; interop is measured with containerd's NRI v0.12.3. |
-| The OCI `createRuntime` hook (`nri-wait`) | Required outside a VM. It gives up after 30 s. |
+| The OCI `createRuntime` hook (`nri-wait`) | Required outside a VM. It gives up 30 s after the last sign of progress, which nixkube sends every 10 s. |
 | containerd's NRI validator off, or without `reject_namespace_adjustment` and `reject_custom_seccomp_adjustment` | The runner template's adjustments are refused. |
 | `required_plugins` in containerd's NRI validator | Optional. With `nixkube` listed, containerd refuses a pod the plugin did not see, in place of starting it without `/nix`. |
 
@@ -152,7 +160,7 @@ under every such name, on the node's loopback. Options:
 | A privileged node DaemonSet with `mountPropagation: Bidirectional` | Required. Pod Security admission must allow it in nixkube's namespace. |
 | `subPath: nix` on a CSI volume that is not a farm | Required. A farm volume takes no `subPath`: the kubelet's bind drops its submounts. |
 | A kubelet in its own mount namespace (Talos) | Supported: the store is a plain hostPath. Measured on Talos 1.13.9. |
-| `hostUsers: false` | CSI uses a hardlink tree, or refuses on a host-store node. NRI works, composefs and rw included. `storeVolume` refuses it. |
+| `hostUsers: false` | CSI uses a hardlink tree, or refuses on a host-store node. NRI works, composefs and rw included. `storeVolume` and the `store-volume` annotation refuse it. |
 | Build pods: PriorityClasses -2 and -1, `activeDeadlineSeconds`, owner references, `DisruptionTarget` conditions | Required. Native sidecars are not needed. |
 | The nixkube.nixidae.org/v1alpha1 CRD, Leases and `events.k8s.io/v1` | Required for the NixOS host rollout. |
 | `net.ipv6.bindv6only=0` | Fallback: the metrics listener binds IPv4. |
@@ -167,8 +175,9 @@ only the fallback.
 | needs | without it |
 | --- | --- |
 | A NixOS host for `nixkube.hostStore.enable` | Optional. `nixkube-host-check` labels a node with `/etc/NIXOS` `nixkube/host=nixos`, and the host-store DaemonSet takes it. Other nodes keep a store of their own. |
-| On a host-store node, nixkube's Nix not newer than the host daemon's minor version | nixkube refuses to start its daemon. An unknown host version gives a warning. |
-| systemd-boot and `systemd-run` on the host | Required for the NixOS host switch. |
+| On a host-store node, a Nix version that fits the host's | nixkube refuses to start its store server. An unknown host version gives a warning. [The node's store](node-store.md) has the rule for each server. |
+| `systemd-run` on the host | Required for the NixOS host switch. |
+| systemd-boot on the host | Required for `nixkube.host.bootAssessment`, which takes a host back to its old system after a bad boot. |
 
 ## Architectures
 

@@ -161,7 +161,11 @@ in
       default = false;
     };
     authorizedKeys = lib.mkOption {
-      description = "SSH public keys that can connect to cache, untrusted. Used by nodes to push built store paths to the cache.";
+      description = ''
+        SSH public keys that can connect to the cache, untrusted. The nodes
+        need no entry: they connect with the cluster's own key
+        (`trustClusterKey`).
+      '';
       type = lib.types.listOf (lib.types.either lib.types.str lib.types.path);
       apply = lib.map (v: lib.trim (if lib.typeOf v == "path" then builtins.readFile v else v));
       default = [ ];
@@ -186,7 +190,7 @@ in
 
           The push does not report a probe failure. It reports `Nix daemon
           disconnected unexpectedly`, which sends the investigation towards
-          the network instead. Issue #37.
+          the network instead. nixidae/nixidae#432.
 
           This bounds how long the kubelet waits. What counts as too long a
           stall is pynixd's own `health_loop_lag_max`, 5 seconds by default and
@@ -204,8 +208,8 @@ in
       failureThreshold = lib.mkOption {
         description = ''
           Failed probes in a row before the kubelet acts. With the defaults
-          here that is 60 seconds of no answer, against the 3 seconds the
-          kubelet's own defaults give.
+          here that is 60 seconds of no answer. The kubelet's own defaults
+          give 30: three failures, 10 seconds apart.
         '';
         type = lib.types.ints.positive;
         default = 6;
@@ -290,7 +294,7 @@ in
       default = { };
       example = lib.literalExpression ''
         {
-          my-builder-key.mountPath = "/nix/var/nix-csi/root/.ssh/id_ed25519";
+          my-builder-key.mountPath = "/data/var/nix-csi/root/.ssh";
         }
       '';
     };

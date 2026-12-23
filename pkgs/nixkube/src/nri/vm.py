@@ -19,6 +19,7 @@ after the pod started are visible in the VM at once.
 
 from __future__ import annotations
 
+import fnmatch
 import shutil
 from pathlib import Path
 
@@ -60,6 +61,15 @@ exec "$@"
 def is_vm_runtime(handler: str, vm_handlers: frozenset[str]) -> bool:
     """Whether a pod's runtime handler runs it in a VM."""
     return handler in vm_handlers
+
+
+def is_excluded_runtime(handler: str, patterns: frozenset[str]) -> bool:
+    """Whether a pod's runtime handler matches one of *patterns*, shell globs.
+
+    Globs, because confidential runtimes name their handlers per install:
+    Contrast appends a hash of its runtime, ``contrast-cc-metal-qemu-snp-1a2b3c4d``.
+    """
+    return any(fnmatch.fnmatchcase(handler, pattern) for pattern in patterns)
 
 
 def waiter_args(args: list[str]) -> list[str]:

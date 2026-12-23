@@ -8,28 +8,27 @@ volume or an NRI annotation, and a cache that the nodes substitute from.
 
 Put this in `deployment.nix`:
 
-```nix
-{ pkgs ? import <nixpkgs> { } }:
-let
-  fetch = repo: builtins.fetchTarball "https://github.com/nixidae/${repo}/archive/main.tar.gz";
-  easykubenix = (import (fetch "easykubenix") { inherit pkgs; }).lib.easykubenix;
-  nixkube = import (fetch "nixkube") { inherit pkgs; };
-in
-easykubenix {
-  modules = [
-    nixkube.easykubenixModules.default
-    {
-      nixkube.enable = true;
-      nixkube.hostSystem = "x86_64-linux";
-      nixkube.node.compat = false;
-    }
-  ];
-}
+```{literalinclude} getting-started/deployment.nix
+:language: nix
 ```
 
 `hostSystem` is the architecture that renders the manifest. `nixkube.systems`
 names the architectures of the nodes. `node.compat` registers the old driver
 name `nix.csi.store`, which a new deployment does not need.
+
+`buildPods.enable` installs the seccomp profile that the builder pods need for
+their sandbox. `builds = false` leaves out the pods that run one build each,
+which [](build-pods.md) describes.
+
+## Choose a version
+
+`main` in the example is the newest commit. Its container images and its store
+paths can come a day later: CI builds them once a day. The branch `tested` moves
+when every test of a commit passed and its images are there. Name `tested` in
+place of `main` for the `nixkube` source, for a cluster that matters.
+
+The newest release tag is `v0.4.3`. It is from before the project had the name
+nixkube, so this example does not work with it.
 
 ## Render it
 
@@ -55,6 +54,5 @@ volumes:
         x86_64-linux: /nix/store/...-hello-2.12.2
 ```
 
-The [README](https://github.com/nixidae/nixkube#deploying-workloads) shows
-the NRI annotation and the other volume attributes. [Module options](options.md)
-lists every `nixkube` option.
+[Give a pod a store](guides/pod-store.md) shows the whole pod, and the other ways.
+[Module options](options.md) lists every `nixkube` option.

@@ -38,6 +38,7 @@ from ..constants import (
     NRI_BIND_FARM,
     NRI_COMPOSEFS,
     NRI_CONTAINERS,
+    NRI_EXCLUDE_RUNTIME_HANDLERS,
     NRI_IMAGE_ANNOTATIONS,
     NRI_PLUGIN_IDX,
     NRI_PLUGIN_NAME,
@@ -132,6 +133,7 @@ from .vm import (
     FAILED,
     READY,
     host_source,
+    is_excluded_runtime,
     is_vm_runtime,
     mark,
     prepare_waiter,
@@ -374,6 +376,13 @@ class NriPlugin(NriPluginBase):
             container={"name": req.container.name, "id": req.container.id},
         )
         logger.debug("create_container", runtime_handler=req.pod.runtime_handler)
+
+        # First, before the build sandbox too: nothing nixkube adds is welcome in a confidential pod.
+        if is_excluded_runtime(req.pod.runtime_handler, NRI_EXCLUDE_RUNTIME_HANDLERS):
+            logger.info("runtime_excluded", runtime_handler=req.pod.runtime_handler)
+            NRI_CONTAINERS_SEEN.labels(result="excluded_runtime").inc()
+            await stream.send_message(nri_pb2.CreateContainerResponse(adjust=nri_pb2.ContainerAdjustment()))
+            return
 
         # Before the store injection: the builder has a farm at /nix, which the sandbox narrows to its store. On
         # the NRI store route it has a pod store of its own instead, and goes on into the injection (`sandbox.py`).

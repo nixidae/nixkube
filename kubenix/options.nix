@@ -165,7 +165,7 @@ in
     hostStore.enable = lib.mkOption {
       description = ''
         Share the host's /nix with nixkube on nodes whose host runs NixOS.
-        Issue #25.
+        nixidae/nixidae#360.
 
         The node DaemonSet becomes two. `nix-node-host` mounts the host's
         /nix; `nix-node-separate` keeps nixkube's own store at
@@ -175,14 +175,14 @@ in
         host moves its node to the other DaemonSet and never starts.
 
         The store is shared, the daemon is not. nixkube runs its own
-        nix-daemon on the host's /nix, at
+        store server on the host's /nix, at
         /nix/var/nix-csi/daemon-socket/socket, with nixkube's substituters,
         keys and SSH configuration; the host's daemon cannot reach those.
         The two coordinate through the store's own locks, as any two Nix
         processes on one store do. The pod shares the host's pid namespace,
         because Nix names temporary roots by pid. nixkube refuses to start
-        its daemon with a Nix newer than the host daemon's, which could
-        migrate the store's database past what the host reads.
+        its server with a Nix that could write the store's database in a form
+        that the host's Nix cannot read, such as a newer one.
 
         In host mode the host owns garbage collection, unless
         `hostStore.gc.enable` gives it to the node's pynixd. nixkube keeps its
@@ -198,7 +198,7 @@ in
       description = ''
         Collect the host's store with the pynixd of `nix-node-host`, in place
         of the host's own collector. Needs `node.storeServer =
-        "pynixd-daemonless"`. Issue #1684.
+        "pynixd-daemonless"`. nixidae/nixidae#1684.
 
         pynixd reads every GC root target outside the store (`/run/current-system`,
         `/home/u/result`) under the pod's bind of the host's / at /host, and
@@ -221,7 +221,8 @@ in
         Present a CSI volume as one composefs mount where the node's kernel
         can: an EROFS image of the closure over the store. The node probes its
         kernel once and keeps the hardlink tree where the probe fails (Linux
-        before 6.5, no EROFS -- Talos and GKE's COS among them). Issue #68.
+        before 6.5, no EROFS -- Talos and GKE's COS among them).
+        nixidae/nixidae#520.
 
         False keeps the hardlink tree on every node. A node that shares its
         host's store (`hostStore.enable`) has no hardlink tree, so there it
@@ -236,7 +237,7 @@ in
         Render the `nixkube-nixos-host` PodTemplate, the NixOSRollout CRD and
         its controller. A Job made from the template switches a NixOS host to
         a system, arms a revert, disarms it or runs it. The controller makes
-        those Jobs for each NixOSRollout (#359).
+        those Jobs for each NixOSRollout (nixidae/nixidae#359).
 
         A change to the kernel, the initrd or the kernel modules takes a
         reboot. The controller cordons and drains the node through the
@@ -330,6 +331,23 @@ in
       default = [ "kata" ];
     };
 
+    nri.excludeRuntimeHandlers = lib.mkOption {
+      description = ''
+        RuntimeClass handlers, as shell globs, whose pods the NRI plugin
+        leaves alone: confidential runtimes such as Contrast and Kata's
+        SEV-SNP, TDX and CoCo handlers. Their pods bring their own store in
+        the image, and a mount or argument the node adds fails the pod's
+        attestation policy.
+      '';
+      type = lib.types.listOf lib.types.str;
+      default = [
+        "contrast-*"
+        "kata-*snp*"
+        "kata-*tdx*"
+        "kata-*coco*"
+      ];
+    };
+
     nri.storeRequests = {
       namespaces = lib.mkOption {
         description = ''
@@ -338,7 +356,7 @@ in
           container that `nixkube.nixidae.org/store-requests` names gets a
           socket at /run/nixkube-store/sock; it needs a pod store. The plugin
           substitutes what it asks for and binds it into the container's
-          /nix/store. Issue #1970.
+          /nix/store. nixidae/nixidae#1970.
 
           Empty: no pod may ask.
         '';
@@ -602,8 +620,9 @@ in
     };
     systems = lib.mkOption {
       description = ''
-        Which CPU architectures to build nixkube environments for.
-        Disable aarch64-linux to skip cross-compilation if your cluster is x86_64-only.
+        The CPU architectures of the cluster's nodes: the manifest names
+        nixkube's environments for each. Disable aarch64-linux when no node
+        has that architecture.
       '';
       type = lib.types.attrsOf lib.types.bool;
       default = {
@@ -681,18 +700,9 @@ in
         holds even though the paths are on cachix: the cache cannot serve a
         derivation that declines to be substituted.
 
-        What it costs. `ekn.cachePackage` defaults to the manifest and finds
-        referenced paths through string context, so with this on it finds
-        none of these:
-
-          store paths named as text in manifest.json   4
-          paths in its closure                         1   (itself)
-
-        `ekn deploy` then reports a successful cache push and seeds none of
-        the paths a node needs to boot. A cluster that relies on that push
-        must name the environments itself, through the `csiPkgs` module
-        argument -- `ekn.cachePackage`'s own documentation carries the
-        fragment.
+        What it costs. A render does not put these paths on the deploying
+        machine. `ekn.cacheTo` pushes each path that the manifest's text
+        names, and `ekn` refuses the push when it cannot get one of them.
 
         Turning this off is reasonable when every enabled system is one the
         deployer can realise, or when `always-allow-substitutes = true` is
@@ -700,7 +710,7 @@ in
         and needs no derivation change. nixkube's own CI instances turn it
         off for exactly that reason.
 
-        See issue #29.
+        nixidae/nixidae#366.
       '';
     };
     dinix = lib.mkOption {

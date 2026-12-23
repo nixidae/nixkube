@@ -5,10 +5,8 @@
 !/.envrc
 !/.github/
 !/.gitignore
-!/AI/
 !/LICENSE
 !/README.md
-!/TODO.md
 !/bin/
 !/checks.nix
 !/ci/
@@ -22,7 +20,6 @@
 !/keys/
 !/kubenix/
 !/lib/
-!/metadata/
 !/nix/
 !/niximage.nix
 !/pkgs/

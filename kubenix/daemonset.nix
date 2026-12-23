@@ -33,22 +33,8 @@ in
         list. Empty by default, so the DaemonSet lands only where an ordinary
         workload would.
 
-        This used to be an unconditional toleration of
-        `node-role.kubernetes.io/control-plane:NoSchedule`, which is right on
-        a cluster that runs workloads on its control plane -- where nixkube
-        was developed -- and wrong as a default. Shipped that way it assumes
-        every cluster does that, and on one that respects the taint it puts a
-        nix-node pod where an ordinary workload would not go.
-
-        Set it to restore the old behaviour where that is what you want:
-
-            nixkube.node.tolerations = [
-              {
-                key = "node-role.kubernetes.io/control-plane";
-                operator = "Exists";
-                effect = "NoSchedule";
-              }
-            ];
+        A cluster that runs workloads on its control plane needs the
+        toleration of the example.
       '';
       type = lib.types.listOf lib.types.attrs;
       default = [ ];
@@ -429,6 +415,7 @@ in
                           ENABLE_COMPAT_DRIVER.value = lib.boolToString cfg.node.compat;
                           NRI_ENABLED.value = "true";
                           NRI_VM_RUNTIME_HANDLERS.value = lib.concatStringsSep "," cfg.nri.vmRuntimeHandlers;
+                          NRI_EXCLUDE_RUNTIME_HANDLERS.value = lib.concatStringsSep "," cfg.nri.excludeRuntimeHandlers;
                           NRI_STORE_REQUEST_MAX_PATHS.value = toString cfg.nri.storeRequests.maxPaths;
                           NRI_STORE_REQUEST_MAX_BYTES.value = toString cfg.nri.storeRequests.maxBytes;
                           NRI_REGISTRY_ENABLED.value = lib.boolToString cfg.nri.registry.enable;

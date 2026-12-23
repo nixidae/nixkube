@@ -100,8 +100,10 @@ class Controller:
             delay = min(delay * 2, RETRY_CAP)
 
     async def _watch_users(self, watched: Watched) -> None:
-        async for event, obj in self.api.watch(watched.resource, namespace=ALL):
-            found = referenced(watched, obj.raw, NIXKUBE_REGISTRY_PORT)
+        # Raw: a kr8s object converts each event's whole object to a python-box Box on the loop, 2.2 ms for an
+        # 8.6 KB pod (nixidae/nixidae#1646), and this watches every pod of the cluster.
+        async for event, obj in self.api.watch(watched.resource, namespace=ALL, raw=True):
+            found = referenced(watched, obj, NIXKUBE_REGISTRY_PORT)
             if found is None:
                 continue
             namespace, names, owner = found
@@ -122,10 +124,11 @@ class Controller:
             logger.info("owner_waiting", namespace=namespace, name=name, owner=f"{owner.kind}/{owner.name}")
 
     async def _watch_resources(self) -> None:
-        async for event, obj in self.api.watch(f"{PLURAL}.{GROUP}", namespace=ALL):
+        async for event, obj in self.api.watch(f"{PLURAL}.{GROUP}", namespace=ALL, raw=True):
             if event != "ADDED":
                 continue
-            key = (obj.namespace or "", obj.name)
+            metadata: dict[str, object] = obj.get("metadata") or {}
+            key = (str(metadata.get("namespace") or ""), str(metadata.get("name")))
             for owner in list(self.waiting.pop(key, {}).values()):
                 await adopt(self.api, key[0], key[1], owner)
 

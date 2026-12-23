@@ -137,6 +137,28 @@ def _configure(app: Sphinx, config: Config) -> None:
     config.suppress_warnings = [*config.suppress_warnings, "ref.python"]
 
 
+def _link_sources_to_index(app: Sphinx) -> list[object]:
+    """Make each source page's ``[docs]`` link land on the object's index entry.
+
+    viewcode links to the last page that documents the object, and a
+    ``:no-index:`` page has no anchor for it. Its list of modules also names
+    each module with no source to show, such as an extension.
+    """
+    modules = getattr(app.env, "_viewcode_modules", {})
+    objects = app.env.domains.python_domain.objects
+    for module, entry in list(modules.items()):
+        if not entry:
+            del modules[module]
+            continue
+        _code, _tags, used, reference = entry
+        for name in list(used):
+            if found := objects.get(f"{reference}.{name}"):
+                used[name] = found.docname
+            else:
+                del used[name]
+    return []
+
+
 def setup(app: Sphinx) -> dict[str, object]:  # The metadata Sphinx reads: bools and strings.
     _patch_type_aliases()
     # A site with no API pages, such as dinix's, may not load autodoc itself.
@@ -144,4 +166,6 @@ def setup(app: Sphinx) -> dict[str, object]:  # The metadata Sphinx reads: bools
     app.connect("config-inited", _configure)
     app.connect("autodoc-process-docstring", _drop_signature_line, priority=SIGNATURE_LINE_FIRST)
     app.connect("autodoc-skip-member", _skip_framework_members)
+    # Before viewcode, at the default 500, writes the source pages.
+    app.connect("html-collect-pages", _link_sources_to_index, priority=400)
     return {"parallel_read_safe": True, "parallel_write_safe": True}
