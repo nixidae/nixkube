@@ -178,6 +178,18 @@ dl.nix.option dl.field-list > dd > * { margin: 0 !important; }
   .nixidae-copyable pre { padding-right: 4.5rem; }
 }
 
+/* A graph on a white card. It fits the text column, and scrolls on a phone. */
+article div.graphviz {
+  margin: 1.25rem 0;
+  padding: 0.75rem;
+  overflow-x: auto;
+  background: #fff;
+  border: 1px solid var(--color-background-border);
+  border-radius: 0.5rem;
+  text-align: center;
+}
+article div.graphviz object, article div.graphviz img { max-width: none; }
+
 /* furo's mobile breakpoint. A table of three or more columns does not fit a
    phone, so each row becomes a card: the first cell as its heading, the rest
    below it. */
