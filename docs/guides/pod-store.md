@@ -25,15 +25,18 @@ needs several paths for each architecture.
 
 A node downloads store paths. It asks the cluster's pynixd, then
 `cache.nixos.org` and `nixkube.cachix.org`, which has nixkube's own programs. A
-path that you built yourself must be in one of them before the pod starts. `ekn kubeapply` and `ekn deploy` push the paths of your
-manifests when `ekn.cacheTo` names the cluster's pynixd:
+path that you built yourself must be in one of them before the pod starts, with a
+signature that the node trusts. `ekn kubeapply` and `ekn deploy` push the paths of
+your manifests when `ekn.cacheTo` names the cluster's pynixd:
 
 ```nix
 ekn.cacheTo = "ssh-ng://nix@pynixd.example.com:2222";
 ```
 
-[Apply to a cluster](https://nixidae.org/easykubenix/guides/apply.html) has the
-details.
+pynixd does not sign these paths by default (nixidae/nixidae#2098).
+[The parts in the cluster](../architecture/cluster.md) shows the settings that turn
+it on. [Apply to a cluster](https://nixidae.org/easykubenix/guides/apply.html) has
+the details of the push.
 
 ## Is something wrong?
 

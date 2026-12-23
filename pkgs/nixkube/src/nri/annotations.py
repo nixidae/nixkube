@@ -74,11 +74,12 @@ def pod_store_result(annotations: Annotations, system: str) -> Path | None:
 def _iter_annotations(annotations: Annotations, target: str, system: str) -> Iterator[str]:
     """Yield annotation values for nixkube/{target}(@{system})?(-{index})? annotations.
 
-    Annotations without @system apply to all systems. System-qualified annotations
-    (@system) are only yielded when system matches.
+    No pod has the @system form: the API server refuses ``@`` in an annotation key. ``RESULT_ANNOTATION`` and a
+    NixKubeBundle name a path for each system.
 
     The optional -index suffix (always last) allows multiple annotations for the same
-    target (e.g., nixkube/pod-1, nixkube/pod-2) and is ignored by the parser.
+    target (e.g., nixkube/pod-1, nixkube/pod-2). It can be any text, so ``nixkube/app-sidecar`` also matches the
+    target ``app`` (nixidae/nixidae#2104).
     """
     pattern = re.compile(rf"^nixkube/{re.escape(target)}(@{re.escape(system)}|)(-.*|)$")
     return (value for key, value in annotations.items() if pattern.fullmatch(key))
@@ -88,9 +89,7 @@ def extract_container_store_paths(req: nri_pb2.CreateContainerRequest, system: s
     """Extract Nix store paths from an NRI CreateContainerRequest.
 
     Scans container env, args, and pod annotations with nixkube/pod or
-    nixkube/{container-name} prefixes. System-specific annotations (@{system})
-    are only included when they match the current system; unqualified annotations
-    apply to all systems.
+    nixkube/{container-name} prefixes.
     """
     annotation_values = [
         *_iter_annotations(req.pod.annotations, "pod", system),
@@ -117,20 +116,17 @@ def _parse_store_mounts_for_name(pod_annotations: Annotations, target_name: str,
     """
     Parse store mount annotations matching a specific name (container name or "pod" for wildcard).
 
-    Annotations format: nixkube/{target-name}(@{system})?(-{index})?: /path/in/container=/source
-    - system: optional, filters annotation to specific system (e.g., x86_64-linux, aarch64-linux)
+    Annotations format: nixkube/{target-name}(-{index})?: /path/in/container=/source
     - index: optional, allows multiple mounts per target (ignored by parser)
-    - source: auto-detected as store path, flake reference, or nix expression
+    - source: a path in the store. NRI builds no flake reference and no expression.
 
     For wildcard (target_name="pod"):
       nixkube/pod-1: /etc/ssl/certs=/nix/store/cacert-1.0/etc/ssl/certs
-      nixkube/pod@x86_64-linux-2: /etc/passwd=/nix/store/fakeNss-x86/etc/passwd
 
     For container (target_name="myapp"):
-      nixkube/myapp@aarch64-linux-1: /etc/ssl=/nix/store/cacert-aarch64/etc/ssl
+      nixkube/myapp-1: /etc/passwd=/nix/store/fakeNss/etc/passwd
 
     Returns: {Path("/path/in/container"): Path("/nix/store/.../package")}
-    Annotations without @system apply to all systems.
     """
     return {
         Path(container_path): Path(source)
@@ -146,13 +142,10 @@ def parse_nix_rw(pod_annotations: Annotations, container_name: str, system: str)
     Container-specific annotation takes precedence over the pod-wide default,
     including an explicit "false" to opt a single container out of pod-wide RW.
 
-    Supports system-specific variants with @{system} suffix.
-
     Annotations:
       nixkube/pod-rw: "true"                 — all containers get RW /nix
-      nixkube/pod-rw@x86_64-linux: "true"   — all containers get RW /nix on x86_64
-      nixkube/{container-name}-rw: "true"   — only this container gets RW /nix
-      nixkube/{container-name}-rw@aarch64-linux: "false" — this container stays RO on aarch64
+      nixkube/{container-name}-rw: "true"    — this container gets RW /nix
+      nixkube/{container-name}-rw: "false"   — this container stays RO, whatever pod-rw says
     """
     container_values = list(_iter_annotations(pod_annotations, f"{container_name}-rw", system))
     if container_values:
@@ -182,7 +175,7 @@ def parse_nix_exclude(pod_annotations: Annotations, container_name: str, system:
     Annotations:
       nixkube/pod-exclude: "true"                  — no container is injected into
       nixkube/{container-name}-exclude: "true"     — only this one is left alone
-      nixkube/{container-name}-exclude@x86_64-linux: "false" — back in, on x86_64
+      nixkube/{container-name}-exclude: "false"    — back in, whatever pod-exclude says
     """
     container_values = list(_iter_annotations(pod_annotations, f"{container_name}-exclude", system))
     if container_values:
@@ -201,24 +194,20 @@ def parse_pod_exclude(pod_annotations: Annotations, system: str) -> bool:
 
 def parse_store_mounts(pod_annotations: Annotations, container_name: str, system: str) -> dict[Path, Path]:
     """
-    Parse store mount annotations from pod metadata with system filtering.
+    Parse store mount annotations from pod metadata.
 
     Supports annotation patterns:
     1. Pod-wide (apply to all containers):  nixkube/pod: /etc/ssl=/source
     2. Container-specific (overrides pod-wide): nixkube/container-name: /etc/ssl=/source
-    3. System-specific variants with @{system} suffix
 
-    Source is auto-detected: store path, flake reference, or nix expression.
+    Source is a path in the store.
 
     Example annotations:
       nixkube/pod: /etc/ssl/certs=/nix/store/abc-cacert-1.0/etc/ssl/certs
-      nixkube/pod@x86_64-linux: /etc/passwd=/nix/store/fakeNss-x86/etc/passwd
-      nixkube/myapp@aarch64-linux-1: /etc/ssl=/nix/store/cacert-aarch64
+      nixkube/myapp-1: /etc/passwd=/nix/store/fakeNss/etc/passwd
 
     Returns dict: {Path("/path/in/container"): Path("/source")}
     - Container-specific annotations override pod-wide annotations for the same path
-    - System-specific annotations apply only to matching system
-    - Annotations without @system apply to all systems
     """
     # Container-specific overrides pod-wide for the same path
     return {

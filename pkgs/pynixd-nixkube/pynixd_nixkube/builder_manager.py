@@ -351,15 +351,10 @@ class BuilderManager:
         # A default, and deliberately not the local store's probe result.
         #
         # Deriving this from the local probe reads as the obvious tidy-up and
-        # is a trap. pynixd mounts its own store read-only over the CSI
-        # driver, so its local probe fails -- `creating directory
-        # "/nix/var/nix/userpool": Read-only file system` -- and records
-        # `systems: []` as a successful probe of an empty store. Node probing
-        # reads this attribute, so deriving it would turn that into "no node
-        # is ever probed", with no error, no probe and nothing in the log.
-        #
-        # The two defects are independent by accident rather than by design.
-        # Keep it that way. See solid-kubernetes git-bug 66ddf78.
+        # is a trap. The local probe builds in this pod's own sandbox, and a pod
+        # that cannot make one answers with no system. Node probing reads this
+        # attribute, so deriving it would turn that into "no node is ever
+        # probed", with no error, no probe and nothing in the log.
         self.systems = systems or ["x86_64-linux"]
         self.cooldown_seconds = cooldown_seconds
         self.backoff_cap = backoff_cap
@@ -1196,7 +1191,7 @@ class BuilderManager:
 
         Four signals, four uses. A Pod has an IP once its sandbox is up,
         before the container runs, and registration uses that. Ready follows
-        the readinessProbe on the ssh port, so it means the builder answers,
+        the readinessProbe, `GET /healthz`, so it means the builder answers,
         and the failure backoff uses that. The phase is what the startup
         watchdog acts on, because it is the one signal the API server holds
         rather than this process. The node is for the operator: the backoff is

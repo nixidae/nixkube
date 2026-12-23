@@ -95,7 +95,6 @@ in
       Role.nixkube = {
         metadata.labels = cfg.labels;
         rules = [
-          # Cache maintains up2date /etc/machines
           # Builder manager watches builder pods
           {
             apiGroups = [ "" ];

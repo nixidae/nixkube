@@ -174,11 +174,12 @@ class LoggingConfig(TypedDict, total=False):
 
 
 async def async_main() -> None:
-    """Run one-shot setup, then supervise nix-daemon, GC, CSI, and NRI concurrently.
+    """Run one-shot setup, then supervise the store server, GC, CSI, and NRI concurrently.
 
     Loads logging configuration from /etc/nix/logging.json (ConfigMap-mounted).
-    Runs run_setup() synchronously first, then spawns supervised tasks for
-    nix-daemon, GC loop, CSI server(s), and optionally the NRI plugin.
+    Runs run_setup() to its end first, then spawns supervised tasks for the
+    store server, the GC loop (on a host store the retire loop), the CSI
+    server(s), and optionally the NRI plugin.
 
     One task group holds all of them, so a `CrashLoopError` out of any one
     cancels the rest and exits the process, and Kubernetes restarts the pod

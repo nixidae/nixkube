@@ -144,150 +144,22 @@ from .zmq import ZeroMQServer
 
 NixKubeBundle = new_class(KIND, version=VERSION, namespaced=True, plural=PLURAL)
 
-# ============================================================================
-# NRI POD CREATION LIFECYCLE
-# ============================================================================
+# How a container gets its /nix. `docs/architecture/nri-container.md` tells it without the code.
 #
-# The NRI plugin injects Nix stores into containers via a multi-phase process
-# coordinated through OCI hooks and ZeroMQ sockets. The overall flow:
+# 1. `CreateContainer` finds the store paths, adds a createRuntime hook (`nri-wait`) to the container and starts the
+#    build task. It cannot wait for the paths itself: the runtime gives an NRI request 2 s, and a hook as long as it
+#    needs.
+# 2. The build task fetches the paths through the node's store server. The GC roots are links in
+#    `NRI_CONTAINERS`/<container id>. A heartbeat every 10 s keeps the hook from its 30 s timeout.
+# 3. The runtime runs the hook after it made the container's mount namespace and before pivot_root. The hook sends the
+#    container's pid and bundle over ZeroMQ (`zmq.py`), and waits.
+# 4. The build task prepares the closure as `presentation.nri` decides: a composefs image, a bind farm or a hardlink
+#    tree. A mount worker, a process of its own, then attaches it in the container's namespace (`mount.py`).
+# 5. The build task publishes the result, the hook ends with it, and the container starts or fails.
+# 6. The sweep (`cleanup.py`) removes the container's directory: on REMOVE_CONTAINER, on each Synchronize and
+#    periodically, because not every removal sends an event.
 #
-# PHASE 1: CreateContainer Hook (NRI synchronous)
-# ────────────────────────────────────────────────
-# 1. Parse pod annotations (nixkube/pod, nixkube/{container}, with system variants)
-#    - Extract store paths from annotations, container args, and env vars
-#    - Parse store mount paths (e.g., nixkube/pod-path: /container/path → /nix/store/...)
-#    - Parse RW flag (e.g., nixkube/pod-rw: "true" for overlayfs instead of RO bind)
-#
-# 2. Skip if /nix already mounted
-#    - If CSI driver already mounted /nix, NRI skips (CSI takes precedence)
-#    - Prevents collision between two Nix injection methods
-#
-# 3. Inject createRuntime OCI hook
-#    - Creates a hook that will fire during container init, before exec
-#    - Executes: chroot ${NODE_ROOT} wait (nri-wait binary from nixkube dependencies)
-#    - Hook will report container PID+bundle via ZeroMQ REQ/REP sockets
-#    - Uses OCI hooks (not NRI request handlers) because they lack forced low timeouts
-#    - Uses pkgsStatic.chroot to create a comfortable isolated execution environment
-#
-# 4. Spawn background build task (starts immediately, runs async)
-#    - Task ID = container_id, added to pending_builds set
-#    - Begins realizing all store paths via nix build immediately
-#    - Registers the closure in a chroot-store database under
-#      /nix/var/nixkube/containers/{container_id}/nix. The closure itself is
-#      bound in the mount worker (bind farm) or hardlinked here
-#      (NRI_BIND_FARM=false).
-#    - This build starts NOW and runs concurrently with OCI hook execution
-#
-#
-# PHASE 2: OCI Hook Execution (during container init)
-# ─────────────────────────────────────────────────────
-# The createRuntime hook fires while the container init process is alive with its
-# mount namespace established (but before pivot_root, so host paths are accessible).
-#
-# 1. nri-wait binary starts (executed via chrooted coreutils-static.chroot)
-#    - Connects to ZeroMQ REQ socket at /nix/var/nixkube/wait-req.sock
-#    - Sends RegisterContainerRequest with PID (getpid) and bundle path (from OCI state)
-#
-# 2. ZeroMQ REQ/REP coordination
-#    - Build task waits for pid_event[container_id] via zmq_server.wait_for_pid()
-#    - Once nri-wait sends PID+bundle, zmq_server stores them and signals the event
-#    - nri-wait's response is "container ready" (REP socket reply)
-#    - nri-wait then waits for a follow-up signal (via PUB socket) before exiting
-#
-# 3. Heartbeat via PUB socket
-#    - Build task spawns a _pump_build_progress task that publishes every 10 seconds
-#    - nri-wait subscribes and resets its 30-second timeout on each message
-#    - Ensures slow builds don't timeout during the mount operation
-#
-#
-# PHASE 3: Build Task Waits & Mounts
-# ────────────────────────────────────
-# After spawning the OCI hook, build task:
-#
-# 1. Realizes store paths
-#    - Calls nix build with extra args (cache endpoints)
-#    - Outputs at /nix/var/nixkube/containers/{container_id}/nix
-#
-# 2. Prepare the volume — prepare_volume(bind_farm=NRI_BIND_FARM)
-#    - Farm: registers the closure in the chroot store's database and copies
-#      nothing. The paths are bound in the mount worker. The build task asks
-#      the mount budget here and refuses before the first mount if the
-#      closure will not fit.
-#    - Hardlinks: links every closure path into the volume, and creates
-#      upper/ and work/ for the RW overlay.
-#
-# 3. Wait for PID+bundle
-#    - Blocks on zmq_server.wait_for_pid(container_id, timeout=30)
-#    - When nri-wait reports, returns (pid, bundle_path)
-#
-# 4. Spawn mount subprocess
-#    - Calls mount_in_container(pid, rootfs, nix_tree_path, store_mounts, nix_rw)
-#    - Uses multiprocessing.spawn to avoid contaminating asyncio event loop with setns(2)
-#    - Passes precomputed mount FDs created in the original namespace
-#
-#
-# PHASE 4: Mount Subprocess (FD-based namespace operations)
-# ───────────────────────────────────────────────────────────
-# The subprocess is spawned with file descriptors for isolated namespace ops:
-#
-# 0. Build the farm (farm only)
-#    - unshare(CLONE_NEWNS) first: fs.mount-max is 100,000 per namespace, so
-#      2443 mounts per closure cannot go in the daemon's. The namespace dies
-#      with the worker, so nothing is left to unmount or collect.
-#
-# 1. Create detached mount FDs (while the sources are still visible)
-#    - open_tree with AT_RECURSIVE clones the tree, farm submounts included
-#      - Survives setns(2) so the source path is never visible inside container
-#      - Attached with move_mount(2), then made read-only if RO
-#    - Hardlink tree + RW: fsopen/fsconfig build a detached overlayfs fd
-#      - lowerdir=hardlink tree, upperdir=volume/upper, workdir=volume/work
-#
-# 2. Switch to container namespace
-#    - setns(2) to enter the container's mount namespace via PID
-#    - fchdir+chroot to enter the rootfs (using fd opened before setns)
-#    - Now inside the container's mount namespace and rootfs
-#
-# 3. Attach /nix mount
-#    - move_mount(2) attaches the detached /nix fd at /nix
-#    - If RO: mount_setattr(MOUNT_ATTR_RDONLY, AT_RECURSIVE) for a farm, since
-#      MS_REMOUNT|MS_RDONLY covers the top mount alone and would leave every
-#      bound store path writable into /nix/store on the node
-#
-# 4. Attach store mounts
-#    - For each store_mount (container_path → /nix/store/...) requested in annotations:
-#      - Use traditional mount(2) MS_BIND from /nix/store/... to container_path
-#      - Done after setns so /nix/store/... paths are reachable as bind-mount sources
-#
-# 5. Return to nri-wait
-#    - After all mounts attached, subprocess exits
-#    - nri-wait (waiting on PUB socket) receives "container ready" signal
-#    - nri-wait exits the hook, allowing container init to continue to exec
-#
-#
-# PHASE 5: Container Execution & Cleanup
-# ─────────────────────────────────────────
-# 1. Container runs with /nix and store mounts injected
-#
-# 2. On container removal (StateChange REMOVE_CONTAINER event)
-#    - schedule_garbage_collection(cri_socket): acknowledges the event at once
-#      and sweeps in the background. Queries CRI for active containers, removes
-#      any stale volumes (including the one being removed) that are orphaned by
-#      crashed containers or abrupt shutdowns. In the background because
-#      containerd deadlines every NRI request, and a sweep is slower than an
-#      acknowledgement may be.
-#
-# 3. On every (re)connection (Synchronize), the same sweep: a container that
-#    went away while the runtime was down sends no REMOVE_CONTAINER.
-#
-# VM RUNTIMES (NRI_VM_RUNTIME_HANDLERS, e.g. Kata)
-# ─────────────────────────────────────────────────
-# No hook and no namespace mount: the hook's pid is the hypervisor. Phase 1
-# instead binds the container's tree at /nix, which the runtime shares into
-# the VM over virtio-fs, and puts a static busybox waiter in front of the
-# container's args. Phase 3 fills the tree with hardlinks and writes a ready
-# or failed marker. Read-only only. See `vm.py`.
-#
-# ============================================================================
+# A VM runtime has no hook and no namespace mount, because the hook's pid is the hypervisor's: see `vm.py`.
 
 
 class _Handles(Protocol):

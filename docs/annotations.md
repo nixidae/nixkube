@@ -8,7 +8,9 @@ of the code is not on this page. It does not check the `nixkube/TARGET` names.
 `TARGET` is `pod` for every container, or the name of one container. A container
 gets the store paths of both. For `-rw`, for `-exclude` and for one `PATH`, the
 value for the container wins. A suffix after the target, such as
-`nixkube/pod-1`, gives several annotations for one target.
+`nixkube/pod-1`, gives several annotations for one target. Any text after the `-`
+is a suffix, so `nixkube/app-sidecar` also applies to the container `app`
+(nixidae/nixidae#2104).
 
 | Annotation | Value, and what it does |
 | --- | --- |

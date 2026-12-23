@@ -166,8 +166,9 @@ def csi_error_handler[S, Req, Resp, T](
     """Decorator for CSI handlers: logs exceptions, emits events, and re-raises as gRPC errors.
 
     Wraps CSI handler methods to catch exceptions, emit Kubernetes events for debugging,
-    and convert them to appropriate gRPC error codes. CSIError exceptions have pod info
-    and descriptive messages; unexpected exceptions emit generic warning events.
+    and convert them to appropriate gRPC error codes. The event of a ``CSIError`` is on its
+    ``pod``, and one with no pod gets no event (nixidae/nixidae#2122). The event of any other
+    exception, a plain ``GRPCError`` included, is on nixkube's own pod.
     """
 
     @wraps(func)

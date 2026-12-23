@@ -128,9 +128,8 @@ def _build(target: str, into: Path, substituters: list[str], out_link: Path) -> 
         str(into),
         "--out-link",
         str(out_link),
-        # Build what no substituter has, rather than failing. A node that can
-        # build is slower than one that substitutes and faster than one that
-        # does not start.
+        # No effect on a `target` that is a store path: Nix knows no derivation
+        # to build it from.
         "--fallback",
         target,
         timeout=BUILD_TIMEOUT,

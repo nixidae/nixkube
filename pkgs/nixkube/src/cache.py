@@ -189,8 +189,8 @@ async def sign_paths(store: AsyncStore, key: SecretKey, paths: list[StorePath]) 
 
 
 async def _sign(store: AsyncStore, key_file: Path, paths: list[StorePath]) -> None:
-    """Sign, and report a failure rather than raise it: pynixd takes an
-    unsigned path from a trusted user too, so the copy still goes ahead."""
+    """Sign, and report a failure rather than raise it: pynixd takes a path
+    that a public cache signed, and any path from a trusted client."""
     try:
         key = huggorm.SecretKey((await anyio.Path(key_file).read_text()).strip())
         annotate("nixkube.copy.signed", await sign_paths(store, key, paths))
@@ -213,8 +213,9 @@ async def _copy_with_retries(store: AsyncStore, cache: str, paths: list[StorePat
         try:
             with anyio.fail_after(GC_COPY_TIMEOUT_SECONDS):
                 async with _opened(cache) as destination:
-                    # No signature check: the destination decides what it
-                    # trusts, and pynixd trusts the node's SSH user.
+                    # The destination decides what it trusts. pynixd checks each
+                    # signature unless `pynixd.trustClusterKey` is on, and does
+                    # not trust the cluster's signing key by default (nixidae/nixidae#2098).
                     await store.copy_closure(destination, paths, check_sigs=False)
         except TimeoutError:
             # It leaves through here rather than round the loop, so without

@@ -16,9 +16,9 @@ in
     nixkube = {
       nixConfig.settings = {
         allowed-users = [ "*" ];
-        # A node substitutes and cannot build, so this list is the whole of
-        # what a node can get. A store path on no cache here is a mount that
-        # never succeeds, and the failure surfaces on a node rather than
+        # A node builds a `flakeRef`, a `nixExpr` and a composefs image, but
+        # it can only download a store path. One on no cache here is a mount
+        # that never succeeds, and the failure surfaces on a node rather than
         # wherever forgot to push it. `assert-cached` asks this exact list.
         trusted-public-keys = [
           "nixkube.cachix.org-1:H8UE0jlI9pxHexK/NhDmEoLDarJXp1WTymQrsajlh7M="

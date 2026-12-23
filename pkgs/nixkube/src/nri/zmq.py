@@ -4,9 +4,9 @@
 
 Why ZeroMQ instead of raw asyncio streams or queues?
 
-1. **Cross-namespace IPC**: nri-wait runs inside the container's network namespace
-   after the OCI hook fires. Unix domain sockets work across Linux namespaces at the
-   filesystem level, and ZeroMQ's IPC transport uses exactly that. Replicating this
+1. **Cross-namespace IPC**: nri-wait is a createRuntime hook, so it runs in the
+   container runtime's namespaces and not in the daemon pod's. Unix domain sockets work
+   across Linux namespaces at the filesystem level, and ZeroMQ's IPC transport uses exactly that. Replicating this
    cleanly with asyncio streams would require the same Unix socket plumbing but without
    ZeroMQ's framing, reconnection, and buffering guarantees.
 

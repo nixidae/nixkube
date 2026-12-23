@@ -419,10 +419,10 @@ def _mount_worker(
     files: list[tuple[Path, Path]] | None = None,
     init: rootinit.Plan | None = None,
 ) -> None:
-    """Worker that runs in a spawned process to mount /nix and store paths.
+    """Mount /nix and the store paths, in a process forked from the forkserver (`workers.py`).
 
     Sends None on success or the Exception (with traceback in __notes__) on failure.
-    All arguments are passed explicitly (spawn context, no inherited state).
+    All arguments are passed explicitly: the forkserver has none of the daemon's state.
     """
     try:
         libc = ctypes.CDLL("libc.so.6", use_errno=True)

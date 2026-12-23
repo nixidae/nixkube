@@ -16,9 +16,9 @@ what nixkube does instead and what selects it.
 
 | needs | Linux | used by | without it |
 | --- | --- | --- | --- |
-| `open_tree`, `move_mount` | 5.2 | NRI: every mount into a container | Required. The NRI plugin does not start, event `NixKernelIncompatible`. CSI does not need them. |
+| `open_tree`, `move_mount` | 5.2 | NRI: every mount into a container | Required. The NRI plugin does not start, event `NixKernelIncompatible`. CSI does not need them, but it stops too: the plugin's failure ends nixkube's process on the node (nixidae/nixidae#2102). |
 | `fsopen`, `fsconfig`, `fsmount` for an overlay | 6.5 (the code's claim) | NRI: a writable `/nix` (`nixkube/pod-rw`) | Fallback: NRI serves read-only only, event `NixKernelLimited`. A writable request fails. |
-| `mount_setattr` with `MOUNT_ATTR_RDONLY` | 5.12 | NRI: the bind farm (the default NRI route) | Fallback: the NRI plugin probes it at start and serves hardlink trees, event `NixKernelLimited`. A host-store node has only the farm, so there the plugin does not start, event `NixKernelIncompatible`. nixkube never remounts a farm: a remount would leave the binds writable into the node's store. |
+| `mount_setattr` with `MOUNT_ATTR_RDONLY` | 5.12 | NRI: the bind farm (the default NRI route) | Fallback: the NRI plugin probes it at start and serves hardlink trees, event `NixKernelLimited`. A host-store node has only the farm, so there the plugin does not start, event `NixKernelIncompatible`, and CSI stops too (nixidae/nixidae#2102). nixkube never remounts a farm: a remount would leave the binds writable into the node's store. |
 | `mount_setattr` with `MOUNT_ATTR_RDONLY` | 5.12 | CSI: a read-only bind | Fallback: `MS_BIND\|MS_REMOUNT\|MS_RDONLY`. |
 | `MOUNT_ATTR_IDMAP` | 5.12, per filesystem | NRI: a writable `/nix` in a pod with `hostUsers: false` | Optional. The kernel refuses to idmap an overlay, so nixkube idmaps the lower layer and chowns the upper directory. |
 | recursive bind (`MS_REC`) | any | CSI, NRI | Required. Without it a pod sees none of the store paths (measured: 0 of 3 readable). |
@@ -102,9 +102,10 @@ What each mount path gives a pod. `ro` and `rw` are the NRI modes.
   "kata-*coco*" ]`.
 - CRI-O with Kata needs `skip_mount_home = "true"` in containers-storage's
   overlay options. CRI-O refuses a Kata pod on the host network.
-- CRI-O creates a container without the plugin's changes when an NRI plugin
-  returns an error. containerd does the same when the plugin does not answer
-  in its 2 s request timeout.
+- When an NRI plugin returns an error, the runtime does not create the
+  container. When the plugin does not answer in the 2 s request timeout, the
+  runtime creates the container without the plugin's changes. Both are from the
+  source of containerd 2.4.1 and CRI-O 1.38.0.
 - containerd 2.3.4 to 2.4.1 starts no user-namespaced container from an image
   with zero layers ("mkdirat rootfs/proc"), with or without nixkube.
   Lillecarl/containerd#2 fixes it. CRI-O is not affected.
