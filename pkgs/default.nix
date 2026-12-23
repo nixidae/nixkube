@@ -240,7 +240,7 @@ in
   # A build pod's build container runs it from /bin/launcher, outside its /nix.
   pynixd-launcher = (import sources.pynixd { inherit pkgs sources; }).packages.pynixd-launcher;
   # pynixd's application: the `pynixd` command, and its venv. A build pod runs
-  # `pynixd build-one` and the sandbox runner on the venv's Python.
+  # `pynixd build-pod` and the sandbox runner on the venv's Python.
   pynixd-cli = (import sources.pynixd { inherit pkgs sources; }).packages.pynixd;
   pynixd-nixkube-fake-nss = pkgs.callPackage ./pynixd-nixkube/fake-nss.nix { };
 
