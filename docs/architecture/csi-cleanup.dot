@@ -1,0 +1,31 @@
+// The end of a pod with a nixkube CSI volume: from the delete to the freed disk.
+// Solid edges: the next step. Dashed edges: data that a step reads or deletes. Red: a failure.
+digraph csi_cleanup {
+  rankdir = TB;
+  nodesep = 0.45;
+  ranksep = 0.4;
+  node [shape = box, style = "rounded,filled"];
+
+  user     [label = "You delete the pod", fillcolor = "#dbeafe"];
+  kubelet  [label = "The kubelet stops\nthe containers", fillcolor = "#dbeafe"];
+  gone     [label = "The pod is gone", fillcolor = "#dbeafe"];
+
+  stuck    [label = "Still mounted:\nthe pod stays Terminating", fillcolor = "#fee2e2", file = "pkgs/nixkube/src/volume.py", symbol = "unmount_sync"];
+  unmount  [label = "Unmount the volume,\nand check that it is gone", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/csi/server.py", symbol = "_take_down"];
+  sweep    [label = "Sweep: remove what\nno pod uses", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/csi/cleanup.py", symbol = "cleanup_stale_entries"];
+  collect  [label = "Garbage collector:\nevery 30 to 60 minutes", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/gc_task.py", symbol = "gc_loop"];
+
+  roots    [label = "GC roots and\nvolume directories", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+  store    [label = "The node's Nix store", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+
+  user -> kubelet;
+  kubelet -> stuck [dir = back, color = "#b91c1c", label = "tries again   "];
+  kubelet -> unmount [label = "  volume, target directory\l", weight = 5];
+  { rank = same; stuck; unmount; }
+  stuck -> unmount [dir = back, color = "#b91c1c"];
+  unmount -> gone [label = "\"unmounted\"   "];
+  unmount -> sweep [label = "  the volume's ID\l"];
+  sweep -> roots [style = dashed, label = "  deletes\l"];
+  roots -> collect [style = dashed, label = "  what to keep\l"];
+  collect -> store [style = dashed, label = "  deletes paths that came over\l  1 hour ago and have no root\l"];
+}

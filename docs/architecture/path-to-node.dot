@@ -1,0 +1,27 @@
+// A store path that a node lacks: whom the store server asks, in order.
+// Solid edges: the next step. Dashed edges: files. Red: a failure.
+digraph path_to_node {
+  rankdir = TB;
+  nodesep = 0.5;
+  ranksep = 0.4;
+  node [shape = box, style = "rounded,filled"];
+
+  need   [label = "The CSI driver or the NRI plugin\nneeds a store path", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/nix/build.py", symbol = "realise_store_paths"];
+  server [label = "The node's store server:\nis the path on the node?", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/store_server.py", symbol = "supervise_store_server"];
+  pynixd [label = "1. The cluster's pynixd,\nwhen there is one", fillcolor = "#dcfce7", file = "kubenix/pynixd.nix"];
+  public [label = "2. cache.nixos.org and\nnixkube.cachix.org", fillcolor = "#ede9fe"];
+  failed [label = "An event on the pod,\nand another try later", fillcolor = "#fee2e2"];
+  store  [label = "The node's Nix store", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+  root   [label = "Make a GC root,\nand mount the closure", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/nix/build.py", symbol = "fetch_packages"];
+  share  [label = "Offer a copy to pynixd,\nin the background", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/cache.py", symbol = "copy_to_cache"];
+
+  need -> server [label = "  store paths\l", weight = 5];
+  server -> store [label = "yes  "];
+  server -> pynixd [label = "  no\l", weight = 5];
+  pynixd -> public [label = "  not there, or no\l  trusted signature\l", weight = 5];
+  public -> failed [color = "#b91c1c", label = "  not there, or no\l  trusted signature\l"];
+  pynixd -> store [style = dashed];
+  public -> store [style = dashed, label = "  the path and\l  its closure\l"];
+  store -> root;
+  root -> share;
+}

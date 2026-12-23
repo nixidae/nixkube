@@ -1,0 +1,31 @@
+// How a node pod gets its programs, and when it is Ready.
+// Solid edges: the next step. Dashed edges: files. Red: the way after a failure.
+digraph first_store {
+  rankdir = TB;
+  nodesep = 0.5;
+  ranksep = 0.4;
+  node [shape = box, style = "rounded,filled"];
+
+  kubelet [label = "The kubelet starts\nthe node pod", fillcolor = "#dbeafe"];
+  fetch   [label = "Init container: download\nnixkube's own programs", fillcolor = "#dcfce7", file = "pkgs/appstarter/src/appstarter/seed.py", symbol = "run"];
+  sources [label = "The image's store,\nthe cluster's pynixd,\npublic caches", fillcolor = "#ede9fe"];
+  seed    [label = "Copy the programs\nthat the image has", fillcolor = "#fee2e2", file = "pkgs/appstarter/src/appstarter/store.py", symbol = "copy"];
+  store   [label = "The node's Nix store\n(on the node's disk)", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+  start   [label = "Main container: start\nnixkube from that store", fillcolor = "#dcfce7", file = "pkgs/appstarter/src/appstarter/start.py", symbol = "run"];
+  serve   [label = "Run the store server,\nthe CSI driver and\nthe NRI plugin", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/cli.py", symbol = "async_main"];
+  check   [label = "Ready?", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/readiness.py", symbol = "answer"];
+  ready   [label = "Ready: the update\ngoes to the next node", fillcolor = "#dbeafe"];
+  behind  [label = "Not Ready: the update\nstops at this node", fillcolor = "#fee2e2"];
+
+  kubelet -> fetch [label = "  the store path of\l  the wanted programs\l", weight = 5];
+  sources -> fetch [style = dashed];
+  { rank = same; fetch; sources; }
+  fetch -> store [style = dashed, label = "  the programs and\l  their closure\l", weight = 5];
+  fetch -> seed [color = "#b91c1c", label = "the download\nfails  "];
+  seed -> store [style = dashed];
+  store -> start [weight = 5];
+  start -> serve [weight = 5];
+  serve -> check [weight = 5];
+  check -> ready [label = "  every part answers,\l  wanted programs\l"];
+  check -> behind [color = "#b91c1c", label = "a part is silent, or the\nprograms of the image  "];
+}

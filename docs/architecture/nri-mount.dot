@@ -1,0 +1,26 @@
+// How /nix gets into a container that is already there: one short-lived process of nixkube.
+// Solid edges: the next step. Dashed edges: data that a step reads or writes.
+digraph nri_mount {
+  rankdir = TB;
+  nodesep = 0.5;
+  ranksep = 0.35;
+  node [shape = box, style = "rounded,filled"];
+
+  start    [label = "nixkube starts\nthe mount process", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/nri/mount.py", symbol = "mount_in_container"];
+  private  [label = "It builds the /nix tree\nin a mount namespace of its own", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/nri/farm.py", symbol = "detach_namespace"];
+  hold     [label = "It takes a copy of the tree\nthat is in no namespace", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/nri/mount.py", symbol = "_open_tree"];
+  enter    [label = "It enters the container's\nmount namespace", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/nri/mount.py", symbol = "_mount_worker"];
+  attach   [label = "It puts the copy at /nix,\nand ends", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/nri/mount.py", symbol = "_move_mount"];
+
+  store    [label = "The node's\nNix store", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+  root     [label = "The container's\nroot filesystem", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+
+  start -> private [label = "  the closure, and the\l  container's process\l", weight = 5];
+  private -> hold [weight = 5];
+  hold -> enter [weight = 5];
+  enter -> attach [weight = 5];
+  { rank = same; private; store; }
+  { rank = same; attach; root; }
+  private -> store [dir = back, style = dashed, label = "files"];
+  attach -> root [style = dashed, label = "/nix"];
+}

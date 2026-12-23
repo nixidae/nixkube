@@ -1,0 +1,43 @@
+// A container that gets its /nix from NRI, from the runtime's question to the first command.
+// Solid edges: the next step. Dashed edges: data that a step reads or writes. Red: a failure.
+digraph nri_container {
+  rankdir = TB;
+  nodesep = 0.4;
+  ranksep = 0.4;
+  node [shape = box, style = "rounded,filled"];
+
+  kubelet  [label = "The kubelet asks for\na container of the pod", fillcolor = "#dbeafe"];
+  ask      [label = "The container runtime\nasks nixkube first", fillcolor = "#ede9fe"];
+  decide   [label = "Find the store paths\nthat the container names", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/nri/server.py", symbol = "NriPlugin.CreateContainer"];
+  plain    [label = "The container starts\nwithout nixkube", fillcolor = "#ede9fe"];
+  refused  [label = "Refused: the container\nis not created", fillcolor = "#fee2e2", file = "pkgs/nixkube/src/nri/server.py", symbol = "nri_error_handler"];
+
+  create   [label = "The runtime prepares the\ncontainer, and runs the hook", fillcolor = "#ede9fe"];
+  hook     [label = "The hook waits,\nand holds the container", fillcolor = "#dcfce7", file = "pkgs/nri-wait/nri_wait/__init__.py", symbol = "wait_for_completion"];
+  fetch    [label = "Get the paths, and\nmake GC roots", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/nix/build.py", symbol = "fetch_packages"];
+  store    [label = "The node's\nNix store", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+  mount    [label = "Mount the closure at /nix\nin the container", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/nri/mount.py", symbol = "mount_in_container"];
+  failed   [label = "The hook fails:\nthe container does not start", fillcolor = "#fee2e2", file = "pkgs/nri-wait/nri_wait/__init__.py", symbol = "fail_build"];
+  run      [label = "The command starts,\nand finds its /nix", fillcolor = "#ede9fe"];
+
+  kubelet -> ask [weight = 5];
+  ask -> decide [label = "  the pod and\l  the container\l", weight = 5];
+  late     [label = "No answer in time:\nit starts without /nix", fillcolor = "#fee2e2"];
+  { rank = same; ask; late; }
+  ask -> late [color = "#b91c1c", label = "nixkube is\naway or late"];
+  { rank = same; refused; decide; plain; }
+  refused -> decide [dir = back, color = "#b91c1c", label = "wrong\nannotation"];
+  decide -> plain [label = "no path"];
+
+  decide -> create [label = "answer: add a hook   "];
+  decide -> fetch [label = "  the store paths\l"];
+  create -> hook;
+  { rank = same; create; fetch; }
+  { rank = same; hook; store; }
+  fetch -> store [style = dashed, label = "  signed paths\l"];
+  hook -> mount [label = "the container's\nprocess"];
+  store -> mount [style = dashed, label = "  the closure\l"];
+  { rank = same; failed; mount; }
+  hook -> failed [color = "#b91c1c", label = "no success   "];
+  mount -> run [label = "  the hook ends\l", weight = 5];
+}

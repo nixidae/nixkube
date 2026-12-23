@@ -1,0 +1,35 @@
+// The parts that nixkube puts in a cluster, and what travels between them.
+// Solid edges: a request. Dashed edges: files. Dashed boxes: parts that you can leave out.
+digraph map {
+  rankdir = TB;
+  nodesep = 0.45;
+  ranksep = 0.5;
+  node [shape = box, style = "rounded,filled"];
+
+  you      [label = "You, or your CI", fillcolor = "#dbeafe"];
+  kubelet  [label = "The kubelet", fillcolor = "#dbeafe"];
+  runtime  [label = "The container\nruntime", fillcolor = "#ede9fe"];
+
+  pynixd   [label = "The cluster's pynixd:\na cache that gives out builds", style = "rounded,filled,dashed", fillcolor = "#dcfce7", file = "pkgs/pynixd-nixkube/pynixd_nixkube/central_main.py", symbol = "_main"];
+  builders [label = "Builder pods\nand build pods", style = "rounded,filled,dashed", fillcolor = "#dcfce7", file = "pkgs/pynixd-nixkube/pynixd_nixkube/builder_manager.py", symbol = "BuilderManager"];
+  public   [label = "Public caches", fillcolor = "#ede9fe"];
+
+  node_pod [label = "Node pod, one on each node:\nCSI driver and NRI plugin", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/cli.py", symbol = "async_main"];
+  server   [label = "Node pod:\nstore server", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/store_server.py", symbol = "supervise_store_server"];
+  store    [label = "The node's\nNix store", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+  pod      [label = "Your pod", fillcolor = "#dbeafe"];
+
+  kubelet -> node_pod [label = "CSI: \"mount\nthis volume\"  "];
+  runtime -> node_pod [label = "  NRI: \"I make\l  this container\"\l"];
+  you -> pynixd [label = "  store paths,\l  builds\l"];
+  pynixd -> builders [label = "a build  "];
+  { rank = same; kubelet; runtime; you; }
+  { rank = same; node_pod; pynixd; builders; }
+  runtime -> you [style = invis];
+  node_pod -> server [label = "the paths that\na pod needs  "];
+  pynixd -> server [style = dashed, label = "  asked first\l"];
+  public -> server [style = dashed, label = "asked next"];
+  { rank = same; server; public; }
+  server -> store [style = dashed, label = "  new paths\l"];
+  store -> pod [style = dashed, label = "  mounted at /nix\l"];
+}

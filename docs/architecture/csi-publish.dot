@@ -1,0 +1,43 @@
+// A pod with a nixkube CSI volume, from `kubectl apply` to the running container.
+// Solid edges: the next step. Dashed edges: data that a step reads or writes. Red: a failure.
+digraph csi_publish {
+  rankdir = TB;
+  nodesep = 0.45;
+  ranksep = 0.4;
+  node [shape = box, style = "rounded,filled"];
+
+  user      [label = "You apply a pod\nwith a nixkube volume", fillcolor = "#dbeafe"];
+  kubelet   [label = "The kubelet of the chosen node\nprepares the pod's volumes", fillcolor = "#dbeafe"];
+  start     [label = "The container runtime\nstarts the container", fillcolor = "#ede9fe"];
+
+  failed    [label = "A step fails:\nan event on the pod", fillcolor = "#fee2e2", file = "pkgs/nixkube/src/csi/server.py", symbol = "csi_error_handler"];
+  read      [label = "Read the pod\nand the volume's attributes", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/csi/server.py", symbol = "NodeServicer._publish"];
+  realise   [label = "Get each package,\nand make a GC root for it", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/nix/build.py", symbol = "build_primary_package"];
+  present   [label = "Make one directory\nthat shows the closure", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/presentation.py", symbol = "csi"];
+  mount     [label = "Mount it where\nthe kubelet asked", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/volume.py", symbol = "mount_volume"];
+  server    [label = "The node's store server\ndownloads, or builds", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/store_server.py", symbol = "supervise_store_server"];
+
+  caches    [label = "The cluster's pynixd,\nthen the public caches", fillcolor = "#ede9fe"];
+  store     [label = "The node's Nix store", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+
+  user -> kubelet [label = "  the scheduler\l  picks a node\l"];
+  kubelet -> read [label = "  attributes, pod name,\l  target directory\l", weight = 5];
+  read -> realise [label = "  store paths, a flake\l  or an expression\l", weight = 5];
+  realise -> present [label = "  store paths\l", weight = 5];
+  present -> mount [label = "  the directory\l", weight = 5];
+  mount -> start [label = "  \"mounted\"\l", weight = 5];
+
+  { rank = same; realise; server; }
+  { rank = same; read; caches; }
+  { rank = same; present; store; }
+  realise -> server [label = "the paths\nit needs"];
+  caches -> server [style = dashed, label = "  signed paths\l"];
+  server -> store [style = dashed, label = "  new paths\l"];
+  present -> store [dir = back, style = dashed, label = "files"];
+
+  { rank = same; failed; read; }
+  failed -> read [style = invis];
+  read -> caches [style = invis];
+  failed -> realise [dir = back, color = "#b91c1c"];
+  kubelet -> failed [dir = back, color = "#b91c1c", label = "tries again   "];
+}

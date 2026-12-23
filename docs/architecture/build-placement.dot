@@ -1,0 +1,31 @@
+// Where a build runs: a flake or an expression in a volume, and a build that a client sends to pynixd.
+// Solid edges: the build. Dashed edges: the results.
+digraph build_placement {
+  rankdir = TB;
+  nodesep = 0.35;
+  ranksep = 0.5;
+  node [shape = box, style = "rounded,filled"];
+
+  volume  [label = "A volume with a flake\nor an expression", fillcolor = "#dbeafe"];
+  client  [label = "A client: you, your CI,\nthe NixOS controller", fillcolor = "#dbeafe"];
+  node_   [label = "The node's\nstore server", fillcolor = "#dcfce7", file = "pkgs/nixkube/src/nix/build.py", symbol = "_run_nix_build"];
+  pynixd  [label = "The cluster's pynixd\npicks a place", fillcolor = "#dcfce7", file = "pkgs/pynixd-nixkube/pynixd_nixkube/central_main.py", symbol = "_main"];
+  self    [label = "In its own pod,\nif the sandbox\nworks there", fillcolor = "#dcfce7", file = "pkgs/pynixd-nixkube/pynixd_nixkube/central_store.py", symbol = "central_local_spec"];
+  builder [label = "A builder pod\n(many builds)", fillcolor = "#dcfce7", file = "pkgs/pynixd-nixkube/pynixd_nixkube/builder_manager.py", symbol = "BuilderManager"];
+  build   [label = "A build pod\n(one build)", fillcolor = "#dcfce7", file = "kubenix/build-pods.nix"];
+  other   [label = "A machine that\nyou added", fillcolor = "#ede9fe"];
+  nstore  [label = "The node's\nNix store", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+  pstore  [label = "pynixd's store", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+
+  volume -> node_;
+  node_ -> nstore [style = dashed, label = "  results\l"];
+  client -> pynixd;
+  pynixd -> self;
+  pynixd -> builder;
+  pynixd -> build;
+  pynixd -> other;
+  self -> pstore [style = dashed];
+  builder -> pstore [style = dashed, label = "  results\l"];
+  build -> pstore [style = dashed];
+  other -> pstore [style = dashed];
+}
