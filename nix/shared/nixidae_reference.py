@@ -87,25 +87,27 @@ class Member:
     doc: str | None
 
 
+def _binding_end(source: str, of: str | None) -> int:
+    """The offset after ``of =``: 0 without *of*, the end of *source* when no line binds it."""
+    if of is None:
+        return 0
+    found = re.search(rf"^\s*{re.escape(of)}\s*=\s*", source, re.MULTILINE)
+    return len(source) if found is None else found.end()
+
+
 def members(source: str, of: str | None) -> list[Member]:
     """The entries of the braces after ``of =``, or of the file's first ones.
 
     A pattern separates its entries with ``,`` and names a default after
     ``?``. An attribute set has ``;`` and ``=``.
     """
-    start = 0
-    if of is not None:
-        found = re.search(rf"^\s*{re.escape(of)}\s*=\s*", source, re.MULTILINE)
-        if found is None:
-            return []
-        start = found.end()
     entries: list[Member] = []
     depth = 0
     text = ""
     doc: str | None = None
     # A default may hold `let a = b; in c`, so the first mark decides which braces these are.
     separator = assignment = ""
-    for token in NIX_TOKEN.finditer(source, start):
+    for token in NIX_TOKEN.finditer(source, _binding_end(source, of)):
         kind, word = token.lastgroup, token[0]
         if kind == "close":
             depth -= 1
