@@ -72,6 +72,7 @@ from . import workers
 from .annotations import (
     RESULT_LINK,
     ResultRefused,
+    StoreMountRefused,
     container_result,
     extract_container_store_paths,
     extract_store_closure_paths,
@@ -143,6 +144,9 @@ from .vm import (
 from .zmq import ZeroMQServer
 
 NixKubeBundle = new_class(KIND, version=VERSION, namespaced=True, plural=PLURAL)
+
+# A store-mount source must stay here after it resolves on the node (nixidae/security#31).
+NIX_STORE = Path("/nix/store")
 
 # How a container gets its /nix. `docs/architecture/nri-container.md` tells it without the code.
 #
@@ -448,8 +452,13 @@ class NriPlugin(NriPluginBase):
                 store_paths=sorted(str(p) for p in store_paths),
             )
 
-        # Parse store mount annotations (nixkube/[container-name/]path), filtered by system
-        store_mounts = parse_store_mounts(req.pod.annotations, req.container.name, system)
+        # Parse store mount annotations (nixkube/[container-name/]path), filtered by system.
+        # A source that is not a store path or the result link is refused here, before any
+        # mount is attempted: the bind runs as the node's root (nixidae/security#31).
+        try:
+            store_mounts = parse_store_mounts(req.pod.annotations, req.container.name, system)
+        except StoreMountRefused as error:
+            raise GRPCError(Status.FAILED_PRECONDITION, str(error)) from error
         if store_mounts:
             logger.info(
                 "parsed_store_mounts",
@@ -936,6 +945,14 @@ class NriPlugin(NriPluginBase):
                 continue
             found = await anyio.Path(store_path).resolve()
             resolved = Path(found)
+            # A store path may hold a symlink that leaves the store. Resolved on the node, such a
+            # source would bind a node file; refuse it rather than bind outside the store
+            # (nixidae/security#31).
+            if not resolved.is_relative_to(NIX_STORE):
+                raise ValueError(
+                    f"store mount source {store_path!r} resolves to {resolved!r}, outside {NIX_STORE}; "
+                    "the node will not bind it"
+                )
             if not await found.exists():
                 raise ValueError(
                     f"Invalid store path in annotation: {store_path!r} → {container_path!r} "

@@ -38,9 +38,10 @@ node's store through the hardlinks), and the farm chowns the volume's own
 tree. The upper directory is chowned to the container's root, never
 idmapped: the kernel then mounts the overlay read-only.
 
-For FHS store mounts we use the traditional mount(2) MS_BIND approach (RW),
-executed inside the container namespace after /nix is attached so that
-/nix/store/... paths are reachable as bind-mount sources.
+For FHS store mounts we use the traditional mount(2) MS_BIND approach,
+read-only, executed inside the container namespace after /nix is attached so
+that /nix/store/... paths are reachable as bind-mount sources. The source is
+held to the store (nixidae/security#31).
 
 Note on syscall families: open_tree/move_mount and fsopen/fsconfig/fsmount serve
 distinct purposes and always coexist — open_tree clones an existing mount tree
@@ -558,9 +559,13 @@ def _mount_worker(
         if init is not None:
             rootinit.apply(init)
 
-        # Step 6: Bind-mount each FHS store path (read-write) into the container.
+        # Step 6: Bind-mount each store path into the container, read-only.
         # /nix is mounted now, so /nix/store/... source paths are reachable.
         # Resolve symlinks after chroot so they follow the container's view.
+        #
+        # Read-only: the source is a store path, which is on a read-only
+        # filesystem anyway, so a legitimate mount loses nothing; and the
+        # source is held to the store, never a node file (nixidae/security#31).
         for src, dst in store_mounts:
             src = src.resolve()
             if src.is_dir():
@@ -581,6 +586,13 @@ def _mount_worker(
                     errno,
                     f"mount(bind {src!r} → {dst!r}): {os.strerror(errno)}",
                 )
+            # A bind clone is read-write by default; flip it. MS_REMOUNT changes
+            # the top mount, which is all a single store path or file is.
+            ret = libc.mount(None, os.fsencode(dst), None, MS_BIND | MS_REMOUNT | MS_RDONLY, None)
+            if ret != 0:
+                errno = ctypes.get_errno()
+                libc.umount2(os.fsencode(dst), MNT_DETACH)
+                raise OSError(errno, f"remount store mount {dst!r} read-only: {os.strerror(errno)}")
 
         result_queue.put(None)
     except Exception as e:  # noqa: BLE001 -- forwarded to the parent process through the queue, traceback attached

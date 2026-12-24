@@ -4,7 +4,7 @@
 import json
 import re
 from collections.abc import Iterator, Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Final
 
 from nri import nri_pb2
@@ -16,6 +16,7 @@ from ..store import RESULT_ANNOTATION, STORE_PATH_RE, extract_store_paths
 Annotations = Mapping[str, str]
 
 RESULT_LINK: Final = Path("/nix/var/result")
+_RESULT_LINK: Final = PurePosixPath(RESULT_LINK)
 
 
 class ResultRefused(ValueError):
@@ -112,28 +113,64 @@ def extract_store_closure_paths(annotations: Annotations, container: str, system
     return extract_pod_store_paths(annotations, system)
 
 
+class StoreMountRefused(ValueError):
+    """A store-mount annotation names a source the node will not bind, or a destination it will not write."""
+
+
+def _checked_mount(container_path: str, source: str) -> tuple[Path, Path]:
+    """One store mount, held to what the node may bind into a container.
+
+    The bind runs as the node's root, so the source must be a store path (with
+    an optional subpath) or a path under `/nix/var/result`, which the mount
+    worker resolves inside the container. A source anywhere else is a node
+    file, socket or device, not a store path, and binding it hands the pod a
+    piece of the node. A `..` in either side climbs out of the store or the
+    destination. Both are refused (nixidae/security#31).
+
+    NRI builds no flake reference and no expression, so neither is a source.
+    """
+    destination = PurePosixPath(container_path)
+    if not destination.is_absolute() or ".." in destination.parts:
+        raise StoreMountRefused(f"store mount destination {container_path!r} must be an absolute path with no '..'")
+    candidate = PurePosixPath(source)
+    if ".." in candidate.parts:
+        raise StoreMountRefused(f"store mount source {source!r} must not contain '..'")
+    if candidate == _RESULT_LINK or _RESULT_LINK in candidate.parents:
+        return Path(container_path), Path(source)
+    match = STORE_PATH_RE.match(source)
+    if match is not None and (match.end() == len(source) or source[match.end()] == "/"):
+        return Path(container_path), Path(source)
+    raise StoreMountRefused(
+        f"store mount source {source!r} is neither a store path nor under {RESULT_LINK}; the node will not bind it"
+    )
+
+
 def _parse_store_mounts_for_name(pod_annotations: Annotations, target_name: str, system: str) -> dict[Path, Path]:
     """
     Parse store mount annotations matching a specific name (container name or "pod" for wildcard).
 
     Annotations format: nixkube/{target-name}(-{index})?: /path/in/container=/source
     - index: optional, allows multiple mounts per target (ignored by parser)
-    - source: a path in the store. NRI builds no flake reference and no expression.
+    - source: a store path, or a path under `/nix/var/result`; `_checked_mount` refuses anything else.
 
     For wildcard (target_name="pod"):
-      nixkube/pod-1: /etc/ssl/certs=/nix/store/cacert-1.0/etc/ssl/certs
+      nixkube/pod-1: /etc/ssl/certs=/nix/store/...-cacert-1.0/etc/ssl/certs
 
     For container (target_name="myapp"):
-      nixkube/myapp-1: /etc/passwd=/nix/store/fakeNss/etc/passwd
+      nixkube/myapp-1: /etc/passwd=/nix/store/...-fakeNss/etc/passwd
 
     Returns: {Path("/path/in/container"): Path("/nix/store/.../package")}
+
+    Raises `StoreMountRefused` on a source the node will not bind.
     """
-    return {
-        Path(container_path): Path(source)
-        for value in _iter_annotations(pod_annotations, target_name, system)
-        if "=" in value
-        for container_path, source in [value.split("=", 1)]
-    }
+    mounts: dict[Path, Path] = {}
+    for value in _iter_annotations(pod_annotations, target_name, system):
+        if "=" not in value:
+            continue
+        container_path, source = value.split("=", 1)
+        destination, checked = _checked_mount(container_path, source)
+        mounts[destination] = checked
+    return mounts
 
 
 def parse_nix_rw(pod_annotations: Annotations, container_name: str, system: str) -> bool:

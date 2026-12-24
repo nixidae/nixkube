@@ -10,6 +10,7 @@ import pytest
 from nri import nri_pb2
 from src.nri.annotations import (
     ResultRefused,
+    StoreMountRefused,
     _parse_store_mounts_for_name,
     container_result,
     extract_container_store_paths,
@@ -42,20 +43,26 @@ def _make_req(
     )
 
 
+# A valid store-path prefix for test sources: /nix/store/<32 chars>-. A store mount
+# source must be a store path now, so the fake short paths of the past no longer parse
+# (nixidae/security#31).
+H = "/nix/store/00000000000000000000000000000000-"
+
+
 class TestParseStoreMountsForName:
     """Test _parse_store_mounts_for_name annotation parsing."""
 
     def test_basic_store_path_mount(self) -> None:
         """Parse a basic store path mount."""
-        annotations = {"nixkube/pod": "/etc/ssl=/nix/store/cacert-1.0/etc/ssl"}
+        annotations = {"nixkube/pod": f"/etc/ssl={H}cacert-1.0/etc/ssl"}
         result = _parse_store_mounts_for_name(annotations, "pod", "x86_64-linux")
-        assert result == {Path("/etc/ssl"): Path("/nix/store/cacert-1.0/etc/ssl")}
+        assert result == {Path("/etc/ssl"): Path(f"{H}cacert-1.0/etc/ssl")}
 
     def test_multiple_suffixes(self) -> None:
         """Parse multiple mounts with different suffixes."""
         annotations = {
-            "nixkube/pod-ssl": "/etc/ssl/certs=/nix/store/cacert-1.0/etc/ssl/certs",
-            "nixkube/pod-passwd": "/etc/passwd=/nix/store/fakeNss/etc/passwd",
+            "nixkube/pod-ssl": f"/etc/ssl/certs={H}cacert-1.0/etc/ssl/certs",
+            "nixkube/pod-passwd": f"/etc/passwd={H}fakeNss/etc/passwd",
         }
         result = _parse_store_mounts_for_name(annotations, "pod", "x86_64-linux")
         assert len(result) == 2
@@ -65,51 +72,51 @@ class TestParseStoreMountsForName:
     def test_system_specific_mount(self) -> None:
         """Parse system-specific annotations."""
         annotations = {
-            "nixkube/pod@x86_64-linux": "/etc/myapp=/nix/store/x86-hash",
-            "nixkube/pod@aarch64-linux": "/etc/myapp=/nix/store/aarch64-hash",
+            "nixkube/pod@x86_64-linux": f"/etc/myapp={H}x86-hash",
+            "nixkube/pod@aarch64-linux": f"/etc/myapp={H}aarch64-hash",
         }
         # Should match x86_64-linux
         result_x86 = _parse_store_mounts_for_name(annotations, "pod", "x86_64-linux")
-        assert result_x86 == {Path("/etc/myapp"): Path("/nix/store/x86-hash")}
+        assert result_x86 == {Path("/etc/myapp"): Path(f"{H}x86-hash")}
 
         # Should match aarch64-linux
         result_arm = _parse_store_mounts_for_name(annotations, "pod", "aarch64-linux")
-        assert result_arm == {Path("/etc/myapp"): Path("/nix/store/aarch64-hash")}
+        assert result_arm == {Path("/etc/myapp"): Path(f"{H}aarch64-hash")}
 
     def test_system_mismatch_filtered(self) -> None:
         """System-specific annotations are filtered out if system doesn't match."""
         annotations = {
-            "nixkube/pod@aarch64-linux": "/etc/myapp=/nix/store/aarch64-hash",
+            "nixkube/pod@aarch64-linux": f"/etc/myapp={H}aarch64-hash",
         }
         result = _parse_store_mounts_for_name(annotations, "pod", "x86_64-linux")
         assert result == {}
 
     def test_all_systems_backward_compat(self) -> None:
         """Annotations without @system apply to all systems."""
-        annotations = {"nixkube/pod": "/etc/ssl=/nix/store/cacert/etc/ssl"}
+        annotations = {"nixkube/pod": f"/etc/ssl={H}cacert/etc/ssl"}
         result_x86 = _parse_store_mounts_for_name(annotations, "pod", "x86_64-linux")
         result_arm = _parse_store_mounts_for_name(annotations, "pod", "aarch64-linux")
 
-        assert result_x86 == {Path("/etc/ssl"): Path("/nix/store/cacert/etc/ssl")}
-        assert result_arm == {Path("/etc/ssl"): Path("/nix/store/cacert/etc/ssl")}
+        assert result_x86 == {Path("/etc/ssl"): Path(f"{H}cacert/etc/ssl")}
+        assert result_arm == {Path("/etc/ssl"): Path(f"{H}cacert/etc/ssl")}
 
     def test_system_specific_with_index(self) -> None:
         """Parse system-specific annotations with index suffix (system before index)."""
         annotations = {
-            "nixkube/pod@x86_64-linux-1": "/etc/ssl=/nix/store/x86-cacert",
-            "nixkube/pod@aarch64-linux-1": "/etc/ssl=/nix/store/arm-cacert",
+            "nixkube/pod@x86_64-linux-1": f"/etc/ssl={H}x86-cacert",
+            "nixkube/pod@aarch64-linux-1": f"/etc/ssl={H}arm-cacert",
         }
         result_x86 = _parse_store_mounts_for_name(annotations, "pod", "x86_64-linux")
-        assert result_x86 == {Path("/etc/ssl"): Path("/nix/store/x86-cacert")}
+        assert result_x86 == {Path("/etc/ssl"): Path(f"{H}x86-cacert")}
         result_arm = _parse_store_mounts_for_name(annotations, "pod", "aarch64-linux")
-        assert result_arm == {Path("/etc/ssl"): Path("/nix/store/arm-cacert")}
+        assert result_arm == {Path("/etc/ssl"): Path(f"{H}arm-cacert")}
 
     def test_old_format_suffix_before_system_is_unfiltered(self) -> None:
         """Old format (suffix before system: nixkube/pod-1@system) is treated as
         an unqualified annotation (no system filtering) because the @system part
         is absorbed into the index group and doesn't match the system group."""
         annotations = {
-            "nixkube/pod-1@aarch64-linux": "/etc/ssl=/nix/store/arm-cacert",
+            "nixkube/pod-1@aarch64-linux": f"/etc/ssl={H}arm-cacert",
         }
         # The old format is NOT correctly filtered — it matches on any system
         # This test documents the behaviour so users know to use the new format
@@ -120,44 +127,46 @@ class TestParseStoreMountsForName:
     def test_container_specific_prefix(self) -> None:
         """Parse container-specific annotations."""
         annotations = {
-            "nixkube/myapp": "/etc/myapp=/nix/store/myapp-1.0",
-            "nixkube/myapp-ssl": "/etc/ssl=/nix/store/cacert",
+            "nixkube/myapp": f"/etc/myapp={H}myapp-1.0",
+            "nixkube/myapp-ssl": f"/etc/ssl={H}cacert",
         }
         result = _parse_store_mounts_for_name(annotations, "myapp", "x86_64-linux")
         assert len(result) == 2
-        assert result[Path("/etc/myapp")] == Path("/nix/store/myapp-1.0")
-        assert result[Path("/etc/ssl")] == Path("/nix/store/cacert")
+        assert result[Path("/etc/myapp")] == Path(f"{H}myapp-1.0")
+        assert result[Path("/etc/ssl")] == Path(f"{H}cacert")
 
     def test_container_specific_with_system(self) -> None:
         """Parse container-specific system-filtered annotations."""
         annotations = {
-            "nixkube/myapp@x86_64-linux": "/etc/myapp=/nix/store/x86-app",
-            "nixkube/myapp@aarch64-linux": "/etc/myapp=/nix/store/arm-app",
+            "nixkube/myapp@x86_64-linux": f"/etc/myapp={H}x86-app",
+            "nixkube/myapp@aarch64-linux": f"/etc/myapp={H}arm-app",
         }
         result_x86 = _parse_store_mounts_for_name(annotations, "myapp", "x86_64-linux")
-        assert result_x86 == {Path("/etc/myapp"): Path("/nix/store/x86-app")}
+        assert result_x86 == {Path("/etc/myapp"): Path(f"{H}x86-app")}
 
     def test_invalid_annotation_skipped(self) -> None:
         """Annotations without '=' are skipped."""
         annotations = {
             "nixkube/pod": "invalid",
-            "nixkube/pod-valid": "/etc/ssl=/nix/store/cacert",
+            "nixkube/pod-valid": f"/etc/ssl={H}cacert",
         }
         result = _parse_store_mounts_for_name(annotations, "pod", "x86_64-linux")
         assert len(result) == 1
-        assert result[Path("/etc/ssl")] == Path("/nix/store/cacert")
+        assert result[Path("/etc/ssl")] == Path(f"{H}cacert")
 
-    def test_flake_reference_detection(self) -> None:
-        """Flake references are preserved as source paths."""
+    def test_flake_reference_refused(self) -> None:
+        """A flake reference is not a store path, so the node will not bind it
+        (nixidae/security#31). NRI builds no flake reference."""
         annotations = {"nixkube/pod": "/etc/myapp=github:nixos/nixpkgs#legacyPackages.x86_64-linux.hello"}
-        result = _parse_store_mounts_for_name(annotations, "pod", "x86_64-linux")
-        assert result == {Path("/etc/myapp"): Path("github:nixos/nixpkgs#legacyPackages.x86_64-linux.hello")}
+        with pytest.raises(StoreMountRefused):
+            _parse_store_mounts_for_name(annotations, "pod", "x86_64-linux")
 
-    def test_nix_expression_detection(self) -> None:
-        """Nix expressions are preserved as source paths."""
+    def test_nix_expression_refused(self) -> None:
+        """A Nix expression is not a store path, so the node will not bind it
+        (nixidae/security#31). NRI builds no expression."""
         annotations = {"nixkube/pod": '/etc/result=builtins.toFile "test" "value"'}
-        result = _parse_store_mounts_for_name(annotations, "pod", "x86_64-linux")
-        assert result == {Path("/etc/result"): Path('builtins.toFile "test" "value"')}
+        with pytest.raises(StoreMountRefused):
+            _parse_store_mounts_for_name(annotations, "pod", "x86_64-linux")
 
 
 class TestParseStoreMounts:
@@ -166,46 +175,105 @@ class TestParseStoreMounts:
     def test_wildcard_and_container_merge(self) -> None:
         """Container-specific mounts override wildcard mounts."""
         annotations = {
-            "nixkube/pod": "/etc/ssl=/nix/store/cacert-default",
-            "nixkube/myapp": "/etc/ssl=/nix/store/cacert-myapp",
+            "nixkube/pod": f"/etc/ssl={H}cacert-default",
+            "nixkube/myapp": f"/etc/ssl={H}cacert-myapp",
         }
         result = parse_store_mounts(annotations, "myapp", "x86_64-linux")
         # Container-specific should override wildcard
-        assert result[Path("/etc/ssl")] == Path("/nix/store/cacert-myapp")
+        assert result[Path("/etc/ssl")] == Path(f"{H}cacert-myapp")
 
     def test_wildcard_plus_container_specific_paths(self) -> None:
         """Merge wildcard and container-specific mounts for different paths."""
         annotations = {
-            "nixkube/pod": "/etc/ssl=/nix/store/cacert",
-            "nixkube/myapp": "/opt/app=/nix/store/myapp",
+            "nixkube/pod": f"/etc/ssl={H}cacert",
+            "nixkube/myapp": f"/opt/app={H}myapp",
         }
         result = parse_store_mounts(annotations, "myapp", "x86_64-linux")
         assert len(result) == 2
-        assert result[Path("/etc/ssl")] == Path("/nix/store/cacert")
-        assert result[Path("/opt/app")] == Path("/nix/store/myapp")
+        assert result[Path("/etc/ssl")] == Path(f"{H}cacert")
+        assert result[Path("/opt/app")] == Path(f"{H}myapp")
 
     def test_system_specific_wildcard_override(self) -> None:
         """System-specific wildcard annotations apply when system matches."""
         annotations = {
-            "nixkube/pod": "/etc/ssl=/nix/store/cacert-default",
-            "nixkube/pod@x86_64-linux": "/etc/ssl=/nix/store/cacert-x86",
+            "nixkube/pod": f"/etc/ssl={H}cacert-default",
+            "nixkube/pod@x86_64-linux": f"/etc/ssl={H}cacert-x86",
         }
         result_x86 = parse_store_mounts(annotations, "myapp", "x86_64-linux")
         result_arm = parse_store_mounts(annotations, "myapp", "aarch64-linux")
 
         # x86 should get system-specific version
-        assert result_x86[Path("/etc/ssl")] == Path("/nix/store/cacert-x86")
+        assert result_x86[Path("/etc/ssl")] == Path(f"{H}cacert-x86")
         # aarch64 should get default (no system-specific match)
-        assert result_arm[Path("/etc/ssl")] == Path("/nix/store/cacert-default")
+        assert result_arm[Path("/etc/ssl")] == Path(f"{H}cacert-default")
 
     def test_system_specific_container_override(self) -> None:
         """System-specific container annotations override wildcards."""
         annotations = {
-            "nixkube/pod@x86_64-linux": "/opt/lib=/nix/store/lib-x86",
-            "nixkube/myapp@x86_64-linux": "/opt/lib=/nix/store/lib-myapp-x86",
+            "nixkube/pod@x86_64-linux": f"/opt/lib={H}lib-x86",
+            "nixkube/myapp@x86_64-linux": f"/opt/lib={H}lib-myapp-x86",
         }
         result = parse_store_mounts(annotations, "myapp", "x86_64-linux")
-        assert result[Path("/opt/lib")] == Path("/nix/store/lib-myapp-x86")
+        assert result[Path("/opt/lib")] == Path(f"{H}lib-myapp-x86")
+
+
+class TestStoreMountConfinement:
+    """A store mount binds as the node's root, so its source is held to the store or the
+    result link, and `..` is refused in either side (nixidae/security#31).
+
+    Without the fix `parse_store_mounts` returned the mount for any source, including a
+    node file, and the mount worker bound it read-write into the container -- an
+    undeclared node-file mount primitive and, through a writable `/proc/sys`, a way out to
+    the node.
+    """
+
+    def test_a_node_file_source_is_refused(self) -> None:
+        annotations = {"nixkube/pod": "/mnt/escape=/etc/passwd"}
+        with pytest.raises(StoreMountRefused):
+            parse_store_mounts(annotations, "myapp", "x86_64-linux")
+
+    def test_a_proc_source_is_refused(self) -> None:
+        """The reported escape: a writable /proc/sys reaches core_pattern on the node."""
+        annotations = {"nixkube/pod": "/mnt=/proc/sys"}
+        with pytest.raises(StoreMountRefused):
+            parse_store_mounts(annotations, "myapp", "x86_64-linux")
+
+    def test_a_dotdot_source_is_refused(self) -> None:
+        annotations = {"nixkube/pod": f"/mnt={H}pkg/../../../etc/shadow"}
+        with pytest.raises(StoreMountRefused):
+            parse_store_mounts(annotations, "myapp", "x86_64-linux")
+
+    def test_a_dotdot_destination_is_refused(self) -> None:
+        annotations = {"nixkube/pod": f"/opt/../../etc/cron.d/x={H}pkg/bin/sh"}
+        with pytest.raises(StoreMountRefused):
+            parse_store_mounts(annotations, "myapp", "x86_64-linux")
+
+    def test_a_relative_destination_is_refused(self) -> None:
+        annotations = {"nixkube/pod": f"relative/path={H}pkg"}
+        with pytest.raises(StoreMountRefused):
+            parse_store_mounts(annotations, "myapp", "x86_64-linux")
+
+    def test_a_store_path_source_is_allowed(self) -> None:
+        annotations = {"nixkube/pod": f"/etc/ssl/certs={H}cacert/etc/ssl/certs"}
+        result = parse_store_mounts(annotations, "myapp", "x86_64-linux")
+        assert result == {Path("/etc/ssl/certs"): Path(f"{H}cacert/etc/ssl/certs")}
+
+    def test_a_bare_store_path_source_is_allowed(self) -> None:
+        annotations = {"nixkube/pod": f"/opt/app={H}app-1.0"}
+        result = parse_store_mounts(annotations, "myapp", "x86_64-linux")
+        assert result == {Path("/opt/app"): Path(f"{H}app-1.0")}
+
+    def test_a_result_link_source_is_allowed(self) -> None:
+        """The mount worker resolves `/nix/var/result` inside the container."""
+        annotations = {"nixkube/pod": "/opt/hello=/nix/var/result/bin/hello"}
+        result = parse_store_mounts(annotations, "myapp", "x86_64-linux")
+        assert result == {Path("/opt/hello"): Path("/nix/var/result/bin/hello")}
+
+    def test_a_store_lookalike_prefix_is_refused(self) -> None:
+        """A path that only starts with /nix/store but is not a store path is refused."""
+        annotations = {"nixkube/pod": "/mnt=/nix/store-of-mine/secret"}
+        with pytest.raises(StoreMountRefused):
+            parse_store_mounts(annotations, "myapp", "x86_64-linux")
 
 
 class TestParseNixExclude:
