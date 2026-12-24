@@ -65,7 +65,7 @@ volumeAttributes:
 It cannot use these:
 
 - **Any other address.** `fetchTarball "https://..."` is refused, also for GitHub.
-- **A file of the node.** It can read only itself and what it downloads.
+- **A file of the node.** `builtins.readFile "/etc/hostname"` is refused.
 - **An environment variable.** `builtins.getEnv` gives an empty string.
 - **`<nixpkgs>`.** The node has no search path for Nix.
 
