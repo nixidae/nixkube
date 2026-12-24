@@ -357,6 +357,28 @@ ghalib.evalWorkflow {
       ];
     };
 
+    # The move of a node's state from its old names (src/migrate.py), on a
+    # node that shares the host's /nix. `test-qemu` runs the same phase on a
+    # separate store. This job goes when that module goes.
+    test-qemu-migrate-hoststore = {
+      runs-on = "ubuntu-latest";
+      timeout-minutes = 60;
+      ghanix = guest;
+      steps = [
+        {
+          name = "Move the state of a node on the host's store";
+          env.NIXKUBE_UML_PHASES = "cluster,deploy,workloads,hoststore,migrate";
+          # QEMU: the UML guest has one CPU, and `deploy` timed out there.
+          run = "nix run --file . internal.umlMatrix.uml-containerd-hoststore.qemu.driver -- --out ./out";
+        }
+        (ghalib.steps.uploadArtifact {
+          name = "Keep the run's evidence";
+          artifactName = "migrate-hoststore";
+          path = "out";
+        })
+      ];
+    };
+
     # nixkube deployed through `kubenixDeploy` onto a kubeadm node, and the
     # Jobs of ci/test-jobs.nix run against it: the asserted ones finish, the
     # rejected ones do not, and deleting them cleans their volumes up. Once
@@ -391,6 +413,7 @@ ghalib.evalWorkflow {
         "check"
         "build-manifests"
         "test-qemu"
+        "test-qemu-migrate-hoststore"
       ]
       ++ clusterTests;
       runs-on = "ubuntu-latest";

@@ -7,7 +7,8 @@
 
 **Delete this module** when every node has started once with it, and no node has a store at :data:`OLD_STORE` to
 retire. With it go its call in ``cli.py``, its three names in ``retire.py`` and their test, ``tests/test_migrate.py``,
-and the guest phase ``nix/uml/phases/migrate.py`` with its entry in ``nix/uml/default.nix``.
+the guest phase ``nix/uml/phases/migrate.py`` with its entry in ``nix/uml/default.nix``, and the job
+``test-qemu-migrate-hoststore`` in ``ci/workflows/tests.nix``.
 
 Pods run while it works, and their mounts come from these directories. A rename is safe for them: a mount holds
 the directory and not its name. Their garbage collection roots are the danger. The root of a CSI volume is a link

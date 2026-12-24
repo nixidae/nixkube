@@ -1577,7 +1577,8 @@ let
 
     /*
       `umlTest` on every combination the README's runtime table claims, one
-      attribute each, by hand and never in CI:
+      attribute each, by hand. CI runs only `uml-containerd-hoststore`, on
+      QEMU and with some of its phases (ci/workflows/tests.nix):
 
           nix run --file . internal.umlMatrix.krun-crio.driver -- --out ./o
           nix build --file . internal.umlMatrix.qemu-crio-kata
