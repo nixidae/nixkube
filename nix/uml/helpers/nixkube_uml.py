@@ -55,7 +55,6 @@ from vivarium_k8s import (
     pod_state as pod_state,
     pod_summary as pod_summary,
     raw as raw,
-    rolled_out as rolled_out,
     until,
     wait_rolled_out as wait_rolled_out,
 )

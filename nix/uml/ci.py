@@ -50,7 +50,6 @@ from nixkube_uml import (
     pod_state,
     pod_summary,
     raw,
-    rolled_out,
 )
 from src.event_reason import EventReason
 from vivarium_k8s import KUBE_DNS, KUBE_PROXY, bring_up, kubeconfig_path, until
@@ -669,9 +668,7 @@ async def check_behind(api: kr8s.asyncio.Api, cp: Machine) -> None:
     assert status.get("ready") is False, f"{pod.name} is behind and reports Ready: {status}"
     assert pod_state(raw(pod)) == "Running", f"{pod.name} stopped serving: {pod_summary([pod])}"
 
-    for ds in daemonsets:
-        await ds.refresh()
-    held = [ds.name for ds in daemonsets if not rolled_out(raw(ds))]
+    held = [ds.name for ds in daemonsets if not await ds.rolled_out()]
     assert held, f"the rollout finished onto a node that is behind: {[raw(d).get('status') for d in daemonsets]}"
     print(f"[test] {pod.name} runs, is not Ready, did not restart; {', '.join(held)} held its rollout")
 
@@ -970,8 +967,9 @@ async def test(vms: Machines) -> None:
         daemonsets = await listed(
             DaemonSet, api, namespace=NAMESPACE, label_selector={"app.kubernetes.io/component": "node"}
         )
+        rolled = [await d.rolled_out() for d in daemonsets]
         seen = "; ".join(f"{d.name} {raw(d).get('status', {})}" for d in daemonsets)
-        return bool(daemonsets) and all(rolled_out(raw(d)) for d in daemonsets), seen or "(no DaemonSet yet)"
+        return bool(rolled) and all(rolled), seen or "(no DaemonSet yet)"
 
     await until("the node DaemonSet", node_rolled_out, 300, cp)
     print("[test] the node DaemonSet rolled out")

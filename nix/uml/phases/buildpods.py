@@ -48,7 +48,7 @@ import anyio
 import kr8s.asyncio
 from kr8s.asyncio.objects import DaemonSet, Node, Pod
 from nixkube_uml import NAMESPACE, NODE_CONTAINER, PriorityClass, Settings, cluster, logs as pod_logs, raw
-from vivarium_k8s import until
+from vivarium_k8s import until, wait_rolled_out
 from vivarium_runner import Machine, MachineError, Machines
 
 SECCOMP_DIR = "/var/lib/kubelet/seccomp"
@@ -1020,22 +1020,7 @@ async def _set_mode(api: kr8s.asyncio.Api, cp: Machine, settings: Settings, *, e
         ],
         type="json",
     )
-
-    async def rolled() -> tuple[bool, str]:
-        await daemonset.refresh()
-        generation = raw(daemonset)["metadata"]["generation"]
-        status = raw(daemonset).get("status", {})
-        want = status.get("desiredNumberScheduled", 0)
-        done = (
-            status.get("observedGeneration") == generation
-            and want > 0
-            and status.get("updatedNumberScheduled") == want
-            and status.get("numberReady") == want
-            and status.get("numberAvailable") == want
-        )
-        return done, json.dumps(status)
-
-    await until(f"the node DaemonSet with BUILD_PODS_ENABLED={enabled}", rolled, ROLL_TIMEOUT, cp)
+    await wait_rolled_out(daemonset, cp, ROLL_TIMEOUT)
 
 
 async def test(vms: Machines) -> None:
