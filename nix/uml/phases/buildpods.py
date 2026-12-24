@@ -57,7 +57,7 @@ from nixkube_uml import (
     raw,
     set_node_env,
 )
-from vivarium_k8s import until, wait_rolled_out
+from vivarium_k8s import Manifest, until, wait_rolled_out
 from vivarium_runner import Machine, MachineError, Machines
 
 SECCOMP_DIR = "/var/lib/kubelet/seccomp"
@@ -1014,11 +1014,32 @@ async def _holds(node: Machine, settings: Settings) -> None:
     print(f"[nixkube] {node.name} holds {path}", flush=True)
 
 
-async def _set_mode(api: kr8s.asyncio.Api, cp: Machine, settings: Settings, *, enabled: bool) -> None:
-    """Set `BUILD_PODS_ENABLED` on the node DaemonSet, and wait until every node runs the new pod."""
+async def _set_mode(
+    api: kr8s.asyncio.Api, cp: Machine, settings: Settings, *, enabled: bool, probe: Manifest | None = None
+) -> Manifest:
+    """Render the node DaemonSet as `nixkube.buildPods.enable` does, and wait until every node runs the new pod.
+
+    The option also decides about the `userns-probe` container. It names the seccomp profile that `nix-node`
+    removes with the mode off, so a pod that keeps it is Ready only when the probe starts before the removal.
+    Returns the container, which *probe* gives back to turn the mode on.
+    """
     daemonset = await DaemonSet.get(settings["nodeDaemonSet"], namespace=NAMESPACE, api=api)
+    containers = raw(daemonset)["spec"]["template"]["spec"]["containers"]
+    path = "/spec/template/spec/containers"
+    if enabled:
+        if probe is None:
+            raise MachineError("turning the mode on needs the container that turning it off returned")
+        change = [{"op": "add", "path": f"{path}/-", "value": probe}]
+    else:
+        index, probe = next((i, c) for i, c in enumerate(containers) if c["name"] == "userns-probe")
+        change = [
+            {"op": "test", "path": f"{path}/{index}/name", "value": "userns-probe"},
+            {"op": "remove", "path": f"{path}/{index}"},
+        ]
+    await daemonset.patch(change, type="json")
     await set_node_env(daemonset, "BUILD_PODS_ENABLED", "true" if enabled else "false")
     await wait_rolled_out(daemonset, cp, ROLL_TIMEOUT)
+    return probe
 
 
 async def test(vms: Machines) -> None:
@@ -1041,7 +1062,7 @@ async def test(vms: Machines) -> None:
         )
     print("[nixkube] a pod with the build pods' seccomp profile runs", flush=True)
 
-    await _set_mode(api, cp, settings, enabled=False)
+    probe = await _set_mode(api, cp, settings, enabled=False)
     for node in nodes:
 
         async def gone(node: Machine = node) -> tuple[bool, str]:
@@ -1056,7 +1077,7 @@ async def test(vms: Machines) -> None:
         raise MachineError(f"[cp] a pod with a removed seccomp profile still ran:\n{logs}")
     print(f"[nixkube] without the profile the pod does not start: {_waiting(pod)}", flush=True)
 
-    await _set_mode(api, cp, settings, enabled=True)
+    await _set_mode(api, cp, settings, enabled=True, probe=probe)
     for node in nodes:
         await _holds(node, settings)
 
