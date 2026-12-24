@@ -66,6 +66,7 @@ let
           shared_cgroup = "/run/nixkube/kubepods";
           pod_request = {
             selector = "app.kubernetes.io/component=node-builder-room";
+            builders = "app.kubernetes.io/component=node-builder";
             container = "room";
           };
         };

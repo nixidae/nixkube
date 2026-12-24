@@ -241,16 +241,30 @@ async def _check_eater(api: kr8s.asyncio.Api, cp: Machine, settings: Settings, c
 
 
 async def _check_replaced(api: kr8s.asyncio.Api, cp: Machine, settings: Settings, central: Pod) -> None:
-    old = await _on_cp(api, COMPONENT)
+    old, room = await _on_cp(api, COMPONENT), await _on_cp(api, ROOM)
     result: list[tuple[int, str, float]] = []
+    asked: list[int] = []
 
-    async def build() -> None:
-        script = f"echo began; sleep {REPLACE_SECONDS}; echo ended; echo > $out"
+    async def build(watching: anyio.CancelScope) -> None:
+        holds = f"(head -c {HOLD_MIB}m /dev/zero; sleep {REPLACE_SECONDS}) | tail -c {HOLD_MIB}m > /dev/null"
+        script = f"echo began; {holds}; echo ended; echo > $out"
         result.append(await _build(central, _expression(settings, "outlives", script)))
+        watching.cancel()
 
-    async with anyio.create_task_group() as building:
-        building.start_soon(build)
-        await anyio.sleep(5)
+    async def watch_request() -> None:
+        while True:
+            asked.append(await _requests_mib(room))
+            await anyio.sleep(0.5)
+
+    async with anyio.create_task_group() as building, anyio.create_task_group() as watching:
+        building.start_soon(build, watching.cancel_scope)
+        await until(
+            "the placeholder asks for the memory of the build that outlives its builder",
+            partial(_asks, room, lambda m: m >= BASE_MIB + HOLD_MIB),
+            60,
+            cp,
+        )
+        watching.start_soon(watch_request)
         daemon_set = await DaemonSet.get(NAME, namespace=NAMESPACE, api=api)
         template = {"metadata": {"annotations": {"nodebuilders-phase": secrets.token_hex(3)}}}
         await daemon_set.patch({"spec": {"template": template}})
@@ -265,6 +279,9 @@ async def _check_replaced(api: kr8s.asyncio.Api, cp: Machine, settings: Settings
     print(f"[nixkube] a build whose builder was replaced under it: exit {code}, {seconds:.1f} s, begun {began} times")
     if code or began != 1:
         raise MachineError(f"[cp] the build did not outlive its builder's replacement:\n{said}")
+    print(f"[nixkube] meanwhile the placeholder asked for {min(asked)} to {max(asked)} MiB")
+    if min(asked) < BASE_MIB + HOLD_MIB:
+        raise MachineError(f"[cp] the scheduler lost sight of the leaving builder's {HOLD_MIB} MiB: {asked}")
 
     async def gone() -> tuple[bool, str]:
         return not await old.exists(), f"{old.name} is there"

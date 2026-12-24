@@ -31,8 +31,8 @@ it [its own cgroup to write](annotations.md), so it can limit its builds.
   MiB that stay free on the node, 2048 by default. They also stay free below the
   limit that the kubelet sets for all pods, when it reserves memory for the system. pynixd moves one limit over all
   builds of the node, so that other pods keep this room. When builds take the rest,
-  the kernel ends one build, and no other process. Central tries it
-  again when a node has more room. A build that is too large for the node goes to a build pod.
+  the kernel ends one build, and no other process. A build that ran alone first runs again there with fewer
+  cores. Central tries the others again when a node has more room. A build that is too large for the node goes to a build pod.
 - **Build pods come last.** With node builders on, a build pod gets only what no node builder can build
   (`nixkube.buildPods.lastResort`). A build waits for a busy node builder. In a pod it would take memory that your
   pods use but did not request. When your pods leave builds no memory on any node for 10 minutes, waiting builds get
@@ -53,7 +53,8 @@ such a pod. It evicts other pods in its place, and the builds go on.
 ## Updates
 
 When the DaemonSet changes, the new builder starts beside the old one. The old one
-takes no new build, ends the builds that it has, and leaves. It has
+takes no new build, ends the builds that it has, and leaves. Until then the second pod
+asks for what both hold. The old builder has
 `nixkube.nodeBuilders.drainSeconds` for that, one hour by default. A build that needs
 longer starts again somewhere else.
 
@@ -62,8 +63,8 @@ longer starts again somewhere else.
 - The inputs of a build come from central to the pod's own store. The first build on a
   node waits for them, and later builds find them there. A new pod starts with an
   empty store.
-- Kubernetes counts the store and the build directories as the pod's ephemeral
-  storage.
+- The store and the build directories are on the node's disk, in a CSI volume. Kubernetes does not count them
+  as the pod's storage, and gives them no limit. pynixd stops new builds when the disk is nearly full.
 - `nixkube.nodeBuilders.maxJobs` is the most builds on one node, 16 by default. pynixd
   lowers it while the node is under pressure.
 - The builder Jobs of `nixkube.pynixd.builder` are off, because this DaemonSet takes

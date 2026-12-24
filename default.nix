@@ -655,6 +655,10 @@ let
         && priority builder.priorityClassName < 0;
       assert config.stores.local.pressure.memory_floor_mb == 2048;
       assert config.stores.local.pressure.pod_request.container == (lib.head room.containers).name;
+      # A builder that replaces another finds it by this label.
+      assert
+        config.stores.local.pressure.pod_request.builders == "app.kubernetes.io/component="
+        + on.nixkube.DaemonSet.nixkube-node-builder.spec.template.metadata.labels."app.kubernetes.io/component";
       assert config.reverse_initiator.enabled;
       # A pod is no overflow of a busy builder: it takes memory that other pods use and did not ask for.
       assert (podStore true).last_resort && (podStore true).limit_memory;
