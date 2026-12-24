@@ -30,8 +30,9 @@ it [its own cgroup to write](annotations.md), so it can limit its builds.
 - **Builds leave memory free.** `nixkube.nodeBuilders.memoryFloor` is the number of
   MiB that stay free on the node, 2048 by default. They also stay free below the
   limit that the kubelet sets for all pods, when it reserves memory for the system. pynixd moves one limit over all
-  builds of the node, so that other pods keep this room. A build that takes the rest
-  is killed alone. Central then tries it on another builder or in a build pod.
+  builds of the node, so that other pods keep this room. When builds take the rest,
+  the kernel ends one build, and no other process. Central then tries it on another builder or in a
+  build pod, or here again when there is more room.
 - **Build pods stay in their size.** With node builders on, the memory request of a build
   pod is also its limit (`nixkube.buildPods.limitMemory`). A build that reaches it starts
   again in a pod of twice the size. At `nixkube.buildPods.memoryBytes` it fails. Set that
