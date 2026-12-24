@@ -34,6 +34,9 @@ rec {
     "invalid-storepath-hello"
     "invalid-flake-hello"
     "invalid-expr-hello"
+    # Reads a node key, so it finishes only if the `restrict-eval` fence
+    # broke (nixidae/security#34).
+    "secret-expr-hello"
   ];
 
   # Everything the deployment creates, and so everything the cleanup step

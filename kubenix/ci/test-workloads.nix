@@ -268,5 +268,50 @@ in
         };
       };
     };
+
+    # nixidae/security#34: a tenant expression must not read the node's keys.
+    # This one builds `hello-unfree`, but only after reading the cache signing
+    # key, so it finishes if and only if the read is allowed. `restrict-eval`
+    # refuses the read, so it is in `rejected`: a finish means the fence broke.
+    Job.secret-expr-hello = {
+      metadata.labels = labels // {
+        "app.kubernetes.io/component" = "ci-test";
+      };
+      spec.template.spec = {
+        restartPolicy = "Never";
+        containers = lib.mkNamedList {
+          hello = {
+            image = "ghcr.io/nixidae/nixkube/scratch:1.0.2";
+            command = [ "hello-unfree" ];
+            volumeMounts = lib.mkNamedList {
+              nixkube = {
+                mountPath = "/nix";
+                subPath = "nix";
+              };
+            };
+          };
+        };
+        volumes = lib.mkNamedList {
+          nixkube.csi = {
+            driver = "nixkube";
+            readOnly = true;
+            volumeAttributes.nixExpr = # nix
+              ''
+                let
+                  nixpkgs = builtins.fetchTree {
+                    type = "github";
+                    owner = "${pin.owner}";
+                    repo = "${pin.repo}";
+                    rev = "${pin.rev}";
+                  };
+                  pkgs = import nixpkgs { config = { allowUnfree = true; }; };
+                  secret = builtins.readFile "/etc/nix-key/nix_ed25519";
+                in
+                builtins.seq (builtins.stringLength secret) pkgs.hello-unfree
+              '';
+          };
+        };
+      };
+    };
   };
 }

@@ -13,7 +13,7 @@ from prometheus_client import REGISTRY
 
 from src.errors import BuildError
 from src.nix import build, build_primary_package, build_store_path, fetch_packages, open_node_store
-from src.nix.build import out_links
+from src.nix.build import NIX_EXPR_ALLOWED_URIS, nix_expr_args, out_links
 from src.tracing import TRACER
 
 if TYPE_CHECKING:
@@ -144,6 +144,32 @@ class TestOptionInjection:
 
     async def test_no_primary_source_is_allowed(self) -> None:
         assert await build_primary_package(None, None, None, Path("/tmp/gc")) is None
+
+
+def _pairs(args: list[str | Path]) -> set[tuple[str, str]]:
+    """The `--option name value` pairs in a nix argv."""
+    text = [str(a) for a in args]
+    return {(text[i + 1], text[i + 2]) for i, a in enumerate(text) if a == "--option" and i + 2 < len(text)}
+
+
+class TestNixExprFence:
+    """`nix_expr_args` evaluates a tenant expression under `restrict-eval`, so it
+    cannot read a node file into its volume (nixidae/security#34)."""
+
+    def test_restrict_eval_is_on(self) -> None:
+        assert ("restrict-eval", "true") in _pairs(nix_expr_args(Path("/d"), Path("/r/expr")))
+
+    def test_only_forge_uris_are_allowed(self) -> None:
+        allowed = dict(_pairs(nix_expr_args(Path("/d"), Path("/r/expr"))))["allowed-uris"]
+        assert allowed == NIX_EXPR_ALLOWED_URIS
+        # No local-read scheme reopens the vector.
+        assert "file:" not in allowed
+        assert "path:" not in allowed
+
+    def test_only_the_expr_file_directory_is_on_the_search_path(self) -> None:
+        args = [str(a) for a in nix_expr_args(Path("/d"), Path("/r/expr"))]
+        assert args[args.index("-I") + 1] == "/d"
+        assert args[args.index("--file") + 1] == "/d/expr.nix"
 
 
 async def test_the_build_is_a_span_of_the_publish(

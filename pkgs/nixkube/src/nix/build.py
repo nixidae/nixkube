@@ -17,7 +17,7 @@ from __future__ import annotations
 import tempfile
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import anyio
 import huggorm
@@ -35,6 +35,12 @@ if TYPE_CHECKING:
     from kr8s.asyncio.objects import Pod
 
 logger = structlog.get_logger("nixkube.nix")
+
+# The URI schemes a tenant `nixExpr` may fetch from under `restrict-eval`.
+# Each is a remote forge over https that cannot read a node file; `file:`,
+# `path:` and a bare absolute path stay refused, so the fence holds. The
+# documented example fetches nixpkgs with `github:`. See nixidae/security#34.
+NIX_EXPR_ALLOWED_URIS: Final = "github: gitlab: sourcehut:"
 
 _slots: anyio.CapacityLimiter | None = None
 
@@ -147,20 +153,54 @@ async def build_flake_ref(
     )
 
 
+def nix_expr_args(expr_dir: Path, out_link: Path) -> list[str | Path]:
+    """`nix build` arguments that evaluate a tenant expression behind a fence.
+
+    The eval runs under ``restrict-eval``: it refuses every absolute path
+    outside the store, every URI not in ``allowed-uris`` (``file:`` and
+    ``path:`` included), and empties ``builtins.getEnv``. A tenant expression
+    cannot read a node file into its volume. ``-I expr_dir`` makes the one
+    expression file readable, nothing beside it. See nixidae/security#34.
+    """
+    return [
+        "--print-out-paths",
+        "--out-link",
+        out_link,
+        "--option",
+        "restrict-eval",
+        "true",
+        "--option",
+        "allowed-uris",
+        NIX_EXPR_ALLOWED_URIS,
+        "-I",
+        expr_dir,
+        "--file",
+        expr_dir / "expr.nix",
+    ]
+
+
 async def build_nix_expr(
     nix_expr: str,
     gc_root: Path,
     timeout: float = NIX_BUILD_TIMEOUT,
 ) -> Path:
-    """Build a Nix expression and create a gc root."""
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".nix") as tmp:
-        tmp.write(nix_expr)
-        tmp.flush()
+    """Build a Nix expression and create a gc root.
+
+    The expression file sits alone in its own directory, so `-I` on that
+    directory allows the fence to read it and nothing beside it.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        expr_dir = Path(tmp)
+        await anyio.Path(expr_dir / "expr.nix").write_text(nix_expr)
         return await _run_nix_build(
-            ["--print-out-paths", "--out-link", gc_root / "expr", "--file", tmp.name],
+            nix_expr_args(expr_dir, gc_root / "expr"),
             timeout=timeout,
             timeout_msg=f"Build timeout for Nix expression after {timeout}s",
-            error_msg="Failed to build Nix expression",
+            error_msg=(
+                "Failed to build Nix expression. It evaluates under restrict-eval, which "
+                "refuses a node file and a plain https fetch; fetch nixpkgs with a "
+                'flake-style forge reference such as fetchTree { type = "github"; ... }'
+            ),
             kind="nix_expr",
         )
 
