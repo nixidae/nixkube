@@ -57,6 +57,8 @@ NIX_ROOT = Path("/")
 CSI_ROOT = NIX_ROOT / "nix/var/nixkube"
 CSI_VOLUMES = CSI_ROOT / "volumes"
 NRI_CONTAINERS = CSI_ROOT / "containers"
+# The NRI hook's two sockets (`nri/zmq.py`), root's alone. Not in CSI_ROOT itself, which every user may enter.
+NRI_HOOK_SOCKETS = CSI_ROOT / "hook"
 CSI_GCROOTS = NIX_ROOT / "nix/var/nix/gcroots/nixkube"
 
 # Configurable via kubenix option: nodeBuildTimeout (default: 300)
@@ -272,6 +274,10 @@ KUBELET_PODS_PATH = Path("/var/lib/kubelet/pods")
 KUBE_POD_NAME = os.environ.get("KUBE_POD_NAME", "unknown")
 KUBE_POD_UID = os.environ.get("KUBE_POD_UID", "unknown")
 KUBE_NODE_NAME = os.environ.get("KUBE_NODE_NAME", "unknown")
+KUBE_HOST_IP = os.environ.get("KUBE_HOST_IP", "")
+
+# Configurable via kubenix option: node.criSocket. Empty: the kubelet says.
+CRI_SOCKET = os.environ.get("CRI_SOCKET", "")
 
 # mount(2) flags (from sys/mount.h)
 MS_RDONLY = 1

@@ -39,6 +39,7 @@ from ..constants import (
     NRI_COMPOSEFS,
     NRI_CONTAINERS,
     NRI_EXCLUDE_RUNTIME_HANDLERS,
+    NRI_HOOK_SOCKETS,
     NRI_IMAGE_ANNOTATIONS,
     NRI_PLUGIN_IDX,
     NRI_PLUGIN_NAME,
@@ -551,8 +552,8 @@ class NriPlugin(NriPluginBase):
                             self.nri_wait_bin,
                         ],
                         env=[
-                            "NRI_QUERY_SOCKET=/nix/var/nixkube/wait-req.sock",
-                            "NRI_PUB_SOCKET=/nix/var/nixkube/wait-pub.sock",
+                            f"NRI_QUERY_SOCKET={NRI_HOOK_SOCKETS}/wait-req.sock",
+                            f"NRI_PUB_SOCKET={NRI_HOOK_SOCKETS}/wait-pub.sock",
                             "NRI_TIMEOUT=30",
                         ],
                     )

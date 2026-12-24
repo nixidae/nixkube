@@ -35,6 +35,7 @@ import structlog
 import zmq.asyncio
 from cachetools import TTLCache
 
+from ..constants import NRI_HOOK_SOCKETS
 from .builds import BuildRegistry
 
 logger = structlog.get_logger("nixkube.nri.zmq")
@@ -52,7 +53,7 @@ class ContainerInfo:
 class ZeroMQServer:
     """Manages ZeroMQ PUB/REP sockets for build status coordination."""
 
-    def __init__(self, socket_base_dir: str = "/nix/var/nixkube"):
+    def __init__(self, socket_base_dir: str = str(NRI_HOOK_SOCKETS)):
         """Initialize ZeroMQ server (sockets not yet created)."""
         self.socket_base_dir = socket_base_dir
         self.context: zmq.asyncio.Context | None = None
@@ -70,6 +71,8 @@ class ZeroMQServer:
         socket_dir = Path(self.socket_base_dir)
         try:
             await anyio.Path(socket_dir).mkdir(parents=True, exist_ok=True)
+            # A report decides where the mount worker mounts as root. The runtime runs the hook as root.
+            await anyio.Path(socket_dir).chmod(0o700)
             logger.debug("zmq_socket_dir_ready", socket_dir=str(socket_dir))
         except Exception:
             logger.exception("zmq_socket_dir_failed")
@@ -104,6 +107,32 @@ class ZeroMQServer:
         if container_id not in self._container_info:
             self._container_info[container_id] = ContainerInfo()
         return self._container_info[container_id]
+
+    def report(self, container_id: str, pid: object, bundle: object) -> None:
+        """Take the hook's word for a container's pid and bundle: once, and only for a build that waits for it."""
+        log = logger.bind(container_id=container_id)
+        if container_id not in self.pending_builds:
+            log.warning("zmq_report_unexpected", pid=pid, bundle=bundle)
+            return
+        if (
+            not isinstance(pid, int)
+            or isinstance(pid, bool)
+            or pid <= 1
+            or not isinstance(bundle, str)
+            or not bundle.startswith("/")
+            or ".." in Path(bundle).parts
+        ):
+            log.warning("zmq_report_malformed", pid=pid, bundle=bundle)
+            return
+        info = self._get_info(container_id)
+        if info.event.is_set():
+            if (pid, bundle) != (info.pid, info.bundle):
+                log.warning("zmq_report_contradicts", pid=pid, bundle=bundle, kept_pid=info.pid)
+            return
+        info.pid = pid
+        info.bundle = bundle
+        info.event.set()
+        log.debug("zmq_rep_stored_pid", pid=pid, bundle=bundle)
 
     async def wait_for_pid(self, container_id: str, timeout: float = 30.0) -> tuple[int, str] | None:
         """Wait until nri-wait reports the container PID and bundle, then return (pid, bundle)."""
@@ -187,11 +216,7 @@ class ZeroMQServer:
                     bundle = query.get("bundle")
                     log = logger.bind(container_id=container_id)
                     if pid is not None and bundle is not None and container_id is not None:
-                        info = self._get_info(container_id)
-                        info.pid = pid
-                        info.bundle = bundle
-                        info.event.set()
-                        log.debug("zmq_rep_stored_pid", pid=pid, bundle=bundle)
+                        self.report(container_id, pid, bundle)
                     log.info("zmq_rep_query", pid=pid, bundle=bundle)
 
                     # A query carrying no id can only ever be "unknown":
@@ -220,5 +245,6 @@ class ZeroMQServer:
     def shutdown(self) -> None:
         """Terminate ZeroMQ context."""
         if self.context is not None:
-            self.context.term()
+            # Not `term`, which waits for as long as a socket is open.
+            self.context.destroy(linger=0)
             logger.debug("zmq_context_terminated")
