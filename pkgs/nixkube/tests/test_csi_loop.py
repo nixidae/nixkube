@@ -103,9 +103,7 @@ def test_a_node_made_after_the_pod_started_is_made_from_sysfs(tmp_path: Path, ma
     assert (os.major(device), os.minor(device)) == (7, 128)
 
 
-def test_a_node_another_mount_just_made_is_fine(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_node_another_mount_just_made_is_fine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     dev = tmp_path / "dev"
     dev.mkdir()
 

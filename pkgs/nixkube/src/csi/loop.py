@@ -17,7 +17,7 @@ import errno
 import fcntl
 import os
 import stat
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
@@ -78,11 +78,9 @@ def node(number: int, dev: str = "/dev", sysfs: str = "/sys/block") -> str:
         return device
     with open(f"{sysfs}/loop{number}/dev") as numbers:
         major, minor = (int(n) for n in numbers.read().strip().split(":"))
-    try:
+    # Another mount can make it between the check and here.
+    with suppress(FileExistsError):
         os.mknod(device, stat.S_IFBLK | 0o600, os.makedev(major, minor))
-    except FileExistsError:
-        # Another mount made it between the check and here.
-        pass
     return device
 
 

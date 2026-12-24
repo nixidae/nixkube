@@ -220,9 +220,7 @@ class TestConcurrentBuildCap:
             tg.start_soon(build_primary_package, None, "flake#held", None, tmp_path / "held")
             await tenant_running.wait()
             with anyio.fail_after(2):
-                out = await composefs.build_image(
-                    {Path("/nix/store/" + "1" * 32 + "-root")}, None, tmp_path / "img"
-                )
+                out = await composefs.build_image({Path("/nix/store/" + "1" * 32 + "-root")}, None, tmp_path / "img")
             assert out == Path(image)
             tg.cancel_scope.cancel()
 
