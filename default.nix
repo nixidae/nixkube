@@ -634,7 +634,9 @@ let
         containers = spec: spec.containers ++ spec.initContainers or [ ];
         priority = name: on.none.PriorityClass.${name}.value;
         config = builtins.fromJSON on.nixkube.ConfigMap.nixkube-node-builder.data."config.json";
-        central = (instance true).nixkube.pynixd.controller.settings;
+        settings = enable: (instance enable).nixkube.pynixd.controller.settings;
+        central = settings true;
+        podStore = enable: (settings enable).stores.buildpods-x86_64-linux;
       in
       assert
         added == [
@@ -654,6 +656,9 @@ let
       assert config.stores.local.pressure.memory_floor_mb == 2048;
       assert config.stores.local.pressure.pod_request.container == (lib.head room.containers).name;
       assert config.reverse_initiator.enabled;
+      # A pod is no overflow of a busy builder: it takes memory that other pods use and did not ask for.
+      assert (podStore true).last_resort && (podStore true).limit_memory;
+      assert !(podStore false).last_resort && !(podStore false).limit_memory;
       # The next pod starts beside the one that still builds.
       assert
         on.nixkube.DaemonSet.nixkube-node-builder.spec.updateStrategy.rollingUpdate == {

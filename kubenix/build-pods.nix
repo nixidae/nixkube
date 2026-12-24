@@ -523,6 +523,7 @@ let
     cpu_share = pods.cpuShare;
     pod_memory_bytes = pods.memoryBytes;
     limit_memory = pods.limitMemory;
+    last_resort = pods.lastResort;
     farm.volume = "nix";
     priority_classes = [
       pods.priorityClassName
@@ -655,6 +656,16 @@ in
         A build pod's memory request is its limit too, so a build never takes memory that the scheduler gave to
         another pod. A build that reaches the limit starts again in a pod of twice the size, up to `memoryBytes`, and
         fails there.
+      '';
+      type = lib.types.bool;
+      default = cfg.nodeBuilders.enable;
+      defaultText = lib.literalExpression "config.nixkube.nodeBuilders.enable";
+    };
+    lastResort = lib.mkOption {
+      description = ''
+        A build pod gets only what no other builder can build, or what outgrew its node. A busy node builder then
+        means that a build waits. With `false`, builds that wait for a node builder go to pods, and those take memory
+        that the node's other pods use but did not request. Set it to `false` while only some nodes have a node builder.
       '';
       type = lib.types.bool;
       default = cfg.nodeBuilders.enable;
