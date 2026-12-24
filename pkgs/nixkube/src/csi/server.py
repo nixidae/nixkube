@@ -325,11 +325,16 @@ class KeyedLocks:
 
 
 class NodeServicer(csi_grpc.NodeBase):
-    # `NodePublishVolume` takes the per-volume lock, then nests a lock on the
-    # build input and one on the pod uid, all in `volume_locks`. It evicts an
-    # idle key, so the build-input key (tenant text) does not grow the map
-    # (nixidae/security#37).
+    # `NodePublishVolume` takes the per-volume lock (`volume_locks`, keyed by
+    # the CSI volume id), then nests a lock on the build input and one on the
+    # pod uid. Each key space is its own map, so a tenant-controlled build
+    # input (`nixExpr`, `storePath`, `flakeRef`) cannot equal a volume id or a
+    # pod uid and share one lock (nixidae/security#71): one map made the
+    # build-input guard re-acquire the held volume lock. Each map evicts an
+    # idle key, so the tenant key space does not grow it (nixidae/security#37).
     volume_locks: ClassVar[KeyedLocks] = KeyedLocks()
+    input_locks: ClassVar[KeyedLocks] = KeyedLocks()
+    pod_locks: ClassVar[KeyedLocks] = KeyedLocks()
 
     def __init__(self, system: str, tasks: anyio.abc.TaskGroup):
         self.system = system
@@ -557,7 +562,7 @@ class NodeServicer(csi_grpc.NodeBase):
                 # Use first non-None value as lock key (same priority as build_primary_package)
                 lock_key = store_path or flake_ref or nix_expr or "null"
                 with step("primary package"):
-                    async with self.volume_locks.guard(lock_key):
+                    async with self.input_locks.guard(lock_key):
                         primary_package = await build_primary_package(
                             store_path,
                             flake_ref,
@@ -577,7 +582,7 @@ class NodeServicer(csi_grpc.NodeBase):
             else:
                 try:
                     with step("pod packages"):
-                        async with self.volume_locks.guard(pod_uid):
+                        async with self.pod_locks.guard(pod_uid):
                             package_paths = await build_pod_packages(pod, gc_root)
                 except CSIError as e:
                     e.pod = pod
