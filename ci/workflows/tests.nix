@@ -477,7 +477,7 @@ ghalib.evalWorkflow {
         }
         {
           name = "Create GitHub Release";
-          uses = "softprops/action-gh-release@v1";
+          uses = "softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844"; # v1
           "with" = {
             repository = "nixidae/nixkube";
             token = "\${{ secrets.JOSH_EXPORT_TOKEN }}";
