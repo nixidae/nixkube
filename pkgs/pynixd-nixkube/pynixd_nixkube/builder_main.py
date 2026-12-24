@@ -6,6 +6,7 @@ import structlog
 from pynixd import startup
 from pynixd.config import PynixdSettings
 from pynixd.instance import Server
+from pynixd.serving import serving
 
 from .central_store import LOCAL, builder_local_spec
 from .setup import configure_logging, install_nss
@@ -26,9 +27,9 @@ async def _main() -> None:
 
     server = Server(stores={LOCAL: local_store}, settings=settings)
 
-    async with server:
+    async with serving(server) as stop:
         log.info("pynixd_nixkube_builder_running")
-        await server.wait_finished()
+        await stop.wait()
 
 
 def main() -> None:

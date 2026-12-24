@@ -8,6 +8,7 @@ from pynixd import startup
 from pynixd.config import LocalSocketStoreSpec, PynixdSettings
 from pynixd.instance import Server
 from pynixd.serde import StoreId
+from pynixd.serving import serving
 
 from .setup import configure_logging, install_nss
 
@@ -29,9 +30,9 @@ async def _main() -> None:
 
     server = Server(stores={StoreId("local"): local_store}, settings=settings)
 
-    async with server:
+    async with serving(server) as stop:
         log.info("pynixd_nixkube_running")
-        await server.wait_finished()
+        await stop.wait()
 
 
 def main() -> None:

@@ -7,6 +7,7 @@ from pynixd import startup
 from pynixd.config import PynixdSettings
 from pynixd.instance import Server
 from pynixd.serde import StoreId
+from pynixd.serving import serving
 from pynixd.store import Store
 
 from .builder_manager import BuilderManager
@@ -35,7 +36,8 @@ async def _main() -> None:
 
     server = Server(stores=stores, settings=pynixd_settings)
 
-    async with server, contextlib.AsyncExitStack() as stack:
+    # `serving`, not a bare `async with server`: SIGTERM then closes the server, and a rollout ends builds cleanly.
+    async with serving(server) as stop, contextlib.AsyncExitStack() as stack:
         # A stack, because the manager is conditional and its lifetime is a
         # block.
         if settings.kube_namespace:
@@ -54,7 +56,7 @@ async def _main() -> None:
             )
 
         log.info("pynixd_nixkube_central_running")
-        await server.wait_finished()
+        await stop.wait()
 
 
 def main() -> None:
