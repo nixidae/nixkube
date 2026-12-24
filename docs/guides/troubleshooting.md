@@ -18,7 +18,6 @@ $ kubectl events --for pod/hello
 | `NixFarmSubPath` | A farm volume is mounted with a `subPath`. |
 | `NixVolumeMountFailed` | The mount failed. The message says why. |
 | `NixStorePathClosure`, `NixVerifyStorePaths`, `NixHardlinkClosure`, `NixInitDatabase`, `NixGCRootInstallation`, `NixResultLinkInstallation` | With CSI: nixkube could not prepare the volume. The message says which step failed. |
-| `NixDeprecatedDriverName` | The volume uses the old driver name `nix.csi.store`. |
 
 When the same reason comes again, the event counts up and keeps its first
 message (nixidae/nixidae#2121). For a CSI volume, the kubelet's event

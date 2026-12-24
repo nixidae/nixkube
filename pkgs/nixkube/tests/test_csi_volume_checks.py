@@ -16,8 +16,8 @@ def make_pod(spec: dict[str, object]) -> MagicMock:
     return pod
 
 
-def nixkube_volume(name: str, driver: str = "nixkube") -> Volume:
-    return {"name": name, "csi": {"driver": driver}}
+def nixkube_volume(name: str) -> Volume:
+    return {"name": name, "csi": {"driver": "nixkube"}}
 
 
 def non_csi_volume(name: str) -> Volume:
@@ -142,22 +142,6 @@ class TestCheckCsiVolumeMounts:
             reasons = [c.kwargs["reason"] for c in mock_event.call_args_list]
             assert EventReason.MISSING_SUB_PATH in reasons
             assert EventReason.MISSING_NIX_MOUNT in reasons
-
-    @pytest.mark.asyncio
-    async def test_compat_driver_name_also_checked(self) -> None:
-        """nix.csi.store driver is treated the same as nixkube."""
-        pod = make_pod(
-            {
-                "containers": [container_with_mounts("app", mount("nix-store", "/nix"))],
-                "volumes": [nixkube_volume("nix-store", driver="nix.csi.store")],
-            }
-        )
-        with patch("src.csi.server.report_event", new_callable=AsyncMock) as mock_event:
-            await check_csi_volume_mounts(pod)
-            reasons = [c.kwargs["reason"] for c in mock_event.call_args_list]
-            # Mount at /nix but no subPath → MissingSubPath; mount IS at /nix → no MissingNixMount
-            assert EventReason.MISSING_SUB_PATH in reasons
-            assert EventReason.MISSING_NIX_MOUNT not in reasons
 
     @pytest.mark.asyncio
     async def test_init_container_mount_checked(self) -> None:

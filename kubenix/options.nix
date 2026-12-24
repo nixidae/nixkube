@@ -19,7 +19,6 @@ let
 in
 {
   imports = [
-    (lib.mkRenamedOptionModule [ "nix-csi" ] [ "nixkube" ])
     (lib.mkRenamedOptionModule [ "nixkube" "cache" ] [ "nixkube" "pynixd" ])
   ];
   options.nixkube = {

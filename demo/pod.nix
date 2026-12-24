@@ -79,7 +79,7 @@ let
               nix.csi = {
                 driver = "nixkube";
                 # these are stringified into storePaths now the manifest depends
-                # on pkgs.hello so when we push it we bring the package environment and nix-csi
+                # on pkgs.hello so when we push it we bring the package environment and nixkube
                 # can fetch it.
                 volumeAttributes.${pkgs.stdenv.hostPlatform.system} = package pkgs;
                 volumeAttributes.${pkgsCross.stdenv.hostPlatform.system} = package pkgsCross;

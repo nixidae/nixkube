@@ -114,7 +114,7 @@ let
         last[0] = started
         threading.Thread(target=watchdog, daemon=True).start()
         async with anyio.create_task_group() as tasks:
-            servicer = NodeServicer("x86_64-linux", "nixkube", tasks)
+            servicer = NodeServicer("x86_64-linux", tasks)
             tasks.start_soon(tick)
             async with anyio.create_task_group() as unpublishes:
                 for volume_id in ids:

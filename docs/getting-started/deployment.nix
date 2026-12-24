@@ -12,7 +12,6 @@ easykubenix {
     {
       nixkube.enable = true;
       nixkube.hostSystem = "x86_64-linux";
-      nixkube.node.compat = false;
       nixkube.buildPods = {
         enable = true;
         builds = false;

@@ -15,8 +15,7 @@ from ..constants import CSI_PLUGIN_NAME, CSI_VENDOR_VERSION
 
 
 class IdentityServicer(csi_grpc.IdentityBase):
-    def __init__(self, plugin_name: str = CSI_PLUGIN_NAME) -> None:
-        self.plugin_name = plugin_name
+    def __init__(self) -> None:
         # Probe's own thread: a burst of publishes fills the default limiter, and the liveness probe must not
         # queue behind it. One token: a stat that hangs fails the next probes too, as it should.
         self._probe_thread = anyio.CapacityLimiter(1)
@@ -25,7 +24,7 @@ class IdentityServicer(csi_grpc.IdentityBase):
         request: csi_pb2.GetPluginInfoRequest | None = await stream.recv_message()
         if request is None:
             raise GRPCError(Status.INVALID_ARGUMENT, "Received None request in GetPluginInfo")
-        reply = csi_pb2.GetPluginInfoResponse(name=self.plugin_name, vendor_version=CSI_VENDOR_VERSION)
+        reply = csi_pb2.GetPluginInfoResponse(name=CSI_PLUGIN_NAME, vendor_version=CSI_VENDOR_VERSION)
         await stream.send_message(reply)
 
     async def GetPluginCapabilities(

@@ -105,7 +105,7 @@ def sweeps(monkeypatch: pytest.MonkeyPatch) -> Sweeps:
 
 async def test_an_unpublish_answers_and_leaves_the_loop_free_while_it_sweeps(tmp_path: Path, sweeps: Sweeps) -> None:
     async with anyio.create_task_group() as tasks:
-        servicer = NodeServicer("x86_64-linux", "nixkube", tasks)
+        servicer = NodeServicer("x86_64-linux", tasks)
         stream: FakeStream[csi_pb2.NodeUnpublishVolumeRequest, csi_pb2.NodeUnpublishVolumeResponse] = FakeStream(
             unpublish_request(tmp_path, "csi-1")
         )
@@ -127,7 +127,7 @@ async def test_unpublish_evicts_its_volume_lock(tmp_path: Path, sweeps: Sweeps) 
     key in the map for the process lifetime."""
     NodeServicer.volume_locks._locks.clear()
     async with anyio.create_task_group() as tasks:
-        servicer = NodeServicer("x86_64-linux", "nixkube", tasks)
+        servicer = NodeServicer("x86_64-linux", tasks)
         stream: FakeStream[csi_pb2.NodeUnpublishVolumeRequest, csi_pb2.NodeUnpublishVolumeResponse] = FakeStream(
             unpublish_request(tmp_path, "csi-evict")
         )
@@ -140,7 +140,7 @@ async def test_unpublish_evicts_its_volume_lock(tmp_path: Path, sweeps: Sweeps) 
 async def test_a_burst_of_unpublishes_sweeps_once_for_all_of_them(tmp_path: Path, sweeps: Sweeps) -> None:
     volumes = [f"csi-{i}" for i in range(30)]
     async with anyio.create_task_group() as tasks:
-        servicer = NodeServicer("x86_64-linux", "nixkube", tasks)
+        servicer = NodeServicer("x86_64-linux", tasks)
         async with anyio.create_task_group() as burst:
             for volume in volumes:
                 stream: FakeStream[csi_pb2.NodeUnpublishVolumeRequest, csi_pb2.NodeUnpublishVolumeResponse] = (
@@ -181,7 +181,7 @@ async def test_a_burst_of_unpublishes_starts_few_worker_threads(
 
     monkeypatch.setattr(server, "_take_down", take_down)
     async with anyio.create_task_group() as tasks:
-        servicer = NodeServicer("x86_64-linux", "nixkube", tasks)
+        servicer = NodeServicer("x86_64-linux", tasks)
         async with anyio.create_task_group() as burst:
             for i in range(30):
                 stream: FakeStream[csi_pb2.NodeUnpublishVolumeRequest, csi_pb2.NodeUnpublishVolumeResponse] = (

@@ -32,10 +32,6 @@ in
           metadata.labels = cfg.labels;
           inherit spec;
         };
-        "nix.csi.store" = lib.mkIf cfg.node.compat {
-          metadata.labels = cfg.labels;
-          inherit spec;
-        };
       };
   };
 }

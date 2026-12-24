@@ -26,6 +26,7 @@ from ..cache import schedule_copy_to_cache
 from ..constants import (
     CSI_COMPOSEFS,
     CSI_GCROOTS,
+    CSI_PLUGIN_NAME,
     CSI_SOCKET_PATH,
     CSI_VOLUMES,
     HOST_STORE,
@@ -83,7 +84,6 @@ from .cleanup import TARGET_FILE, cleanup_stale_entries, collect_active_volume_h
 from .identity import IdentityServicer
 from .storedisk import STORE_VOLUME_ATTRIBUTE, StoreDisk, StoreDiskError, store_disk
 
-_NIXKUBE_DRIVERS = {"nixkube", "nix.csi.store"}
 PRESENTATION_ATTRIBUTE = "presentation"
 """A volume attribute: `farm` asks for one read-only bind per store path, published as the volume's `nix`
 directory, to be mounted at `/nix` with no `subPath` and `readOnly: true`. Absent: nixkube chooses."""
@@ -112,7 +112,7 @@ async def check_csi_volume_mounts(pod: Pod) -> None:
     all_containers = spec.get("containers", []) + spec.get("initContainers", [])
 
     for volume in spec.get("volumes", []):
-        if volume.get("csi", {}).get("driver") not in _NIXKUBE_DRIVERS:
+        if volume.get("csi", {}).get("driver") != CSI_PLUGIN_NAME:
             continue
         vol_name = volume["name"]
 
@@ -331,9 +331,8 @@ class NodeServicer(csi_grpc.NodeBase):
     # (nixidae/security#37).
     volume_locks: ClassVar[KeyedLocks] = KeyedLocks()
 
-    def __init__(self, system: str, plugin_name: str, tasks: anyio.abc.TaskGroup):
+    def __init__(self, system: str, tasks: anyio.abc.TaskGroup):
         self.system = system
-        self.plugin_name = plugin_name
         # Required, and not defaulted to None: a servicer with nowhere to put
         # a background copy would drop every copy silently.
         self.tasks = tasks
@@ -546,18 +545,6 @@ class NodeServicer(csi_grpc.NodeBase):
                     await check_csi_volume_mounts(pod)
             except Exception:
                 log.warning("csi_mount_check_failed", exc_info=True)
-
-            # Emit deprecation warning if using compatibility driver
-            if self.plugin_name == "nix.csi.store":
-                try:
-                    await report_event(
-                        pod,
-                        reason=EventReason.DEPRECATED_DRIVER_NAME,
-                        note="Using deprecated nix.csi.store driver. Please migrate to nixkube driver.",
-                        event_type="Warning",
-                    )
-                except Exception:
-                    log.warning("deprecation_warning_failed", exc_info=True)
 
             # Build primary package from volume attributes
             try:
@@ -820,23 +807,21 @@ class NodeServicer(csi_grpc.NodeBase):
         raise GRPCError(Status.UNIMPLEMENTED, "NodeUnstageVolume not implemented")
 
 
-async def csi_serve(plugin_name: str | None = None, socket_path: Path | None = None) -> None:
+async def csi_serve(socket_path: Path | None = None) -> None:
     logger = structlog.get_logger("nixkube.csi.serve")
     if socket_path is None:
         socket_path = Path(CSI_SOCKET_PATH)
-    if plugin_name is None:
-        plugin_name = "nixkube"
     await anyio.Path(socket_path.parent).mkdir(parents=True, exist_ok=True)
     await anyio.Path(socket_path).unlink(missing_ok=True)
 
-    identity_servicer = IdentityServicer(plugin_name)
+    identity_servicer = IdentityServicer()
 
     # The group the handlers put their background copies in. Cancelled on the
     # way out, so a copy dies with the server that started it instead of
     # outliving a restart.
     async with anyio.create_task_group() as tasks:
         # Pod will be fetched and cached on first use via get_nixkube_pod()
-        node_servicer = NodeServicer(get_current_system(), plugin_name, tasks)
+        node_servicer = NodeServicer(get_current_system(), tasks)
 
         server = Server(
             [

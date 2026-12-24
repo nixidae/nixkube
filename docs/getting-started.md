@@ -13,8 +13,7 @@ Put this in `deployment.nix`:
 ```
 
 `hostSystem` is the architecture that renders the manifest. `nixkube.systems`
-names the architectures of the nodes. `node.compat` registers the old driver
-name `nix.csi.store`, which a new deployment does not need.
+names the architectures of the nodes.
 
 `buildPods.enable` installs the seccomp profile that the builder pods need for
 their sandbox. `builds = false` leaves out the pods that run one build each,

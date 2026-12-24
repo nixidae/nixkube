@@ -16,7 +16,6 @@ from .build_pods import install_profiles
 from .cache import cache_probe_loop
 from .constants import (
     APPSTARTER_WANTED,
-    ENABLE_COMPAT_DRIVER,
     HOST_MOUNT_PATH,
     HOST_STORE,
     KUBE_NODE_NAME,
@@ -179,7 +178,7 @@ async def async_main() -> None:
     Loads logging configuration from /etc/nix/logging.json (ConfigMap-mounted).
     Runs run_setup() to its end first, then spawns supervised tasks for the
     store server, the GC loop (on a host store the retire loop), the CSI
-    server(s), and optionally the NRI plugin.
+    server, and optionally the NRI plugin.
 
     One task group holds all of them, so a `CrashLoopError` out of any one
     cancels the rest and exits the process, and Kubernetes restarts the pod
@@ -218,10 +217,6 @@ async def async_main() -> None:
     log_effective_app_config()
 
     logger.info("nri_plugin", enabled=NRI_ENABLED)
-    logger.info(
-        "csi_drivers",
-        drivers=["nixkube"] + (["nix.csi.store"] if ENABLE_COMPAT_DRIVER else []),
-    )
 
     if METRICS_ENABLED:
         metrics.serve(port=METRICS_PORT, addr=METRICS_ADDR)
@@ -262,20 +257,10 @@ async def async_main() -> None:
         tg.start_soon(metrics.LoopLagMonitor().run, name="loop-lag")
         tg.start_soon(
             supervised,
-            lambda: csi_serve(plugin_name="nixkube", socket_path=Path("/csi/nixkube/csi.sock")),
+            lambda: csi_serve(socket_path=Path("/csi/nixkube/csi.sock")),
             "csi",
             name="csi",
         )
-        if ENABLE_COMPAT_DRIVER:
-            tg.start_soon(
-                supervised,
-                lambda: csi_serve(
-                    plugin_name="nix.csi.store",
-                    socket_path=Path("/csi/nix.csi.store/csi.sock"),
-                ),
-                "csi-compat",
-                name="csi-compat",
-            )
         if NRI_ENABLED:
             tg.start_soon(supervised, nri_serve, "nri", name="nri")
 

@@ -18,15 +18,6 @@ in
     enable = (lib.mkEnableOption "node DaemonSet (CSI driver and NRI plugin)") // {
       default = true;
     };
-    compat = (lib.mkEnableOption "nix.csi.store CSI driver (for backwards compatibility)") // {
-      default = true;
-      apply =
-        value:
-        if value then
-          lib.warn "nixkube.node.compat: CSI compatibility driver (nix.csi.store) is enabled. This is deprecated and will be removed in a future release. Please migrate to the nixkube driver name." value
-        else
-          value;
-    };
     tolerations = lib.mkOption {
       description = ''
         Taints the node DaemonSet tolerates, as a Kubernetes `tolerations`
@@ -412,7 +403,6 @@ in
                           # Also what rolls the DaemonSet when the mode changes:
                           # nixkube installs or removes the profile only at start.
                           BUILD_PODS_ENABLED.value = lib.boolToString cfg.buildPods.enable;
-                          ENABLE_COMPAT_DRIVER.value = lib.boolToString cfg.node.compat;
                           NRI_ENABLED.value = "true";
                           NRI_VM_RUNTIME_HANDLERS.value = lib.concatStringsSep "," cfg.nri.vmRuntimeHandlers;
                           NRI_EXCLUDE_RUNTIME_HANDLERS.value = lib.concatStringsSep "," cfg.nri.excludeRuntimeHandlers;
@@ -514,45 +504,6 @@ in
                         requests = {
                           memory = "128Mi";
                           cpu = "100m";
-                        };
-                      };
-                    };
-                    csi-node-driver-registrar-nix-csi = lib.mkIf cfg.node.compat {
-                      image = "registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.1";
-                      args = [
-                        "--v=5"
-                        "--csi-address=/csi/nix.csi.store/csi.sock"
-                        "--kubelet-registration-path=/var/lib/kubelet/plugins/nix.csi.store/csi.sock"
-                      ];
-                      env = lib.mkNamedList {
-                        KUBE_NODE_NAME.valueFrom.fieldRef.fieldPath = "spec.nodeName";
-                      };
-                      volumeMounts = lib.mkNamedList {
-                        csi-socket.mountPath = "/csi";
-                        kubelet.mountPath = "/var/lib/kubelet";
-                        registration.mountPath = "/registration";
-                      };
-                      resources = {
-                        requests = {
-                          memory = "10Mi";
-                          cpu = "10m";
-                        };
-                      };
-                    };
-                    livenessprobe-nix-csi = lib.mkIf cfg.node.compat {
-                      image = "registry.k8s.io/sig-storage/livenessprobe:v2.20.1";
-                      args = [
-                        "--csi-address=/csi/nix.csi.store/csi.sock"
-                        "--health-port=9809"
-                      ];
-                      volumeMounts = lib.mkNamedList {
-                        csi-socket.mountPath = "/csi";
-                        registration.mountPath = "/registration";
-                      };
-                      resources = {
-                        requests = {
-                          memory = "10Mi";
-                          cpu = "10m";
                         };
                       };
                     };

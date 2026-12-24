@@ -165,7 +165,6 @@ under every such name, on the node's loopback. Options:
 | Build pods: PriorityClasses -2 and -1, `activeDeadlineSeconds`, owner references, `DisruptionTarget` conditions | Required. Native sidecars are not needed. |
 | The nixkube.nixidae.org/v1alpha1 CRD, Leases and `events.k8s.io/v1` | Required for the NixOS host rollout. |
 | `net.ipv6.bindv6only=0` | Fallback: the metrics listener binds IPv4. |
-| The compat driver `nix.csi.store` | Optional and deprecated (`nixkube.node.compat`). |
 
 A build pod opens a connection to central, and central reads the result of the
 build from it. Central watches the pod's status to learn why a pod ended with no

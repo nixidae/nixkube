@@ -46,7 +46,6 @@ rec {
             };
             nixkube = {
               enable = true;
-              node.compat = false;
               cache.enable = true;
               discardStringContext = false;
               systems = {

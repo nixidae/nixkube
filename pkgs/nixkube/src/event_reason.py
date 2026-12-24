@@ -14,7 +14,6 @@ from enum import StrEnum
 class EventReason(StrEnum):
     BUILD_FAILED = "NixBuildFailed"
     BUILD_SUCCEEDED = "NixBuildSucceeded"
-    DEPRECATED_DRIVER_NAME = "NixDeprecatedDriverName"
     FARM_SUB_PATH = "NixFarmSubPath"
     INTERNAL_ERROR = "NixInternalError"
     KERNEL_INCOMPATIBLE = "NixKernelIncompatible"

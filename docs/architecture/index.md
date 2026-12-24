@@ -117,7 +117,6 @@ The rest is optional:
 | [Build pods](../build-pods.md) | `nixkube.buildPods.builds` | on, with the option above | One pod for each build. |
 | The host's store in place of an own one | `nixkube.hostStore.enable` | off | Less disk on NixOS nodes. |
 | [Updates of NixOS nodes](../guides/nixos-rollout.md) | `nixkube.nixosHost.enable` | off | The *NixOS controller*, which switches the nodes to a new NixOS configuration. |
-| The old driver name `nix.csi.store` | `nixkube.node.compat` | on | Old pods keep working. |
 
 So `nixkube.enable` alone is an error: turn on `nixkube.buildPods.enable`, or turn
 off `nixkube.pynixd.enable`. The CSI driver and the NRI plugin are always both on.

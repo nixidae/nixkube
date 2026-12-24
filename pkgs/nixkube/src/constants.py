@@ -96,10 +96,6 @@ PYNIXD_ENABLED = os.environ.get("PYNIXD_ENABLED", "false") == "true"
 # Set via NRI_ENABLED environment variable (default: true)
 NRI_ENABLED = os.environ.get("NRI_ENABLED", "true") == "true"
 
-# Whether to enable compatibility driver (nix.csi.store alongside nixkube)
-# Set via ENABLE_COMPAT_DRIVER environment variable (default: false)
-ENABLE_COMPAT_DRIVER = os.environ.get("ENABLE_COMPAT_DRIVER", "false") == "true"
-
 # Prometheus metrics endpoint.
 #
 # On by default: a DaemonSet that cannot be scraped is one nobody can see, and

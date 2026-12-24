@@ -454,12 +454,12 @@ ghalib.evalWorkflow {
           env.DIGEST = "\${{ steps.digest.outputs.digest }}";
           run = ''
             nix build --show-trace --file . --argstr releaseDigest "$DIGEST" internal.kubenixRelease.manifestYAMLFile
-            cp result nix-csi-deployment.yaml
+            cp result nixkube-deployment.yaml
           '';
         }
         {
           name = "Assert the release manifest is deployable";
-          run = "nix run --file . internal.assert-cached -- nix-csi-deployment.yaml";
+          run = "nix run --file . internal.assert-cached -- nixkube-deployment.yaml";
         }
         # **The release lives in nixidae/nixkube, where its users look.**
         # The tag there is `v<version>`, on the commit that repository holds
@@ -483,7 +483,7 @@ ghalib.evalWorkflow {
             token = "\${{ secrets.JOSH_EXPORT_TOKEN }}";
             tag_name = "\${{ steps.exported.outputs.tag }}";
             target_commitish = "\${{ steps.exported.outputs.commit }}";
-            files = "nix-csi-deployment.yaml";
+            files = "nixkube-deployment.yaml";
             draft = false;
             prerelease = false;
           };

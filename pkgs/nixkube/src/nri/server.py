@@ -234,7 +234,7 @@ class NriPlugin(NriPluginBase):
         )
         # Pods of a Synchronize that comes in parts, until the last part: a container's pod may be in an earlier one.
         self.sync_pods: dict[str, nri_pb2.PodSandbox] = {}
-        # Find nri-wait binary on PATH (available as nix-csi dependency)
+        # Find nri-wait binary on PATH (a dependency of the nixkube package)
         self.nri_wait_bin = shutil.which("wait")
         logger.debug("nri_wait_resolved", binary=self.nri_wait_bin)
 
@@ -318,7 +318,7 @@ class NriPlugin(NriPluginBase):
             await stream.send_message(nri_pb2.CreateContainerResponse(adjust=adjust))
             return
 
-        # Check if /nix is already mounted (e.g., by nix-csi) to avoid collision
+        # Check if /nix is already mounted (e.g., by a CSI volume) to avoid collision
         if any(m.destination == "/nix" for m in req.container.mounts):
             if sandboxed is not None:
                 raise GRPCError(Status.FAILED_PRECONDITION, "the build sandbox mounts a /nix of its own")

@@ -864,9 +864,7 @@ let
       # By name, because `PodMonitor` itself stays: `pynixd.nix` emits one for
       # the controller and the builders, and those are not node pods.
       assert (nsOf on).PodMonitor ? "nixkube";
-      assert (driversOf on) ? "nixkube";
-      # The legacy name goes with the node: `cfg.node.compat` gates it.
-      assert (driversOf on) ? "nix.csi.store";
+      assert lib.attrNames (driversOf on) == [ "nixkube" ];
       assert !((nsOf off) ? DaemonSet);
       assert !(((nsOf off).PodMonitor or { }) ? "nixkube");
       assert !((driversOf off) ? "nixkube");

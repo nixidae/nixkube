@@ -978,8 +978,6 @@ async def test(vms: Machines) -> None:
         await check_store_split(api, cp, nixos=not settings["foreignHost"])
 
     if settings["pynixd"]:
-        # The `Wait for nix-csi cache pod` step of `test-kind-cache`.
-        #
         # pynixd is a StatefulSet whose claim names no StorageClass, so
         # it only runs on a cluster with a default one -- see
         # `services.vivarium-k8s.persistentVolumes` in nix/uml/ci.nix. The
