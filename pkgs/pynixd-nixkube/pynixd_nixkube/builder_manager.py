@@ -396,7 +396,7 @@ class BuilderManager:
 
     @contextlib.asynccontextmanager
     async def running(self) -> AsyncIterator["BuilderManager"]:
-        """Run the five loops for as long as the block lasts.
+        """Run the loops for as long as the block lasts.
 
         A block, and not `start()` / `stop()`: a task group's lifetime *is* a
         block, and holding one open across two calls needs a task whose only
@@ -412,13 +412,7 @@ class BuilderManager:
 
         async with anyio.create_task_group() as tasks:
             self._tasks = tasks
-            for loop in (
-                self._watch_jobs,
-                self._watch_queue,
-                self._reap_idle,
-                self._watch_nodes,
-                self._periodic_reconcile,
-            ):
+            for loop in self._loops():
                 tasks.start_soon(loop, name=loop.__name__)
             log.info(
                 "builder_manager_started",
@@ -433,6 +427,11 @@ class BuilderManager:
                 tasks.cancel_scope.cancel()
                 self._tasks = None
                 log.info("builder_manager_stopped")
+
+    def _loops(self) -> list[Callable[[], Coroutine[Any, Any, None]]]:
+        loops = [self._watch_jobs, self._watch_queue, self._reap_idle, self._periodic_reconcile]
+        # It starts a probe pod on each node, to learn what a builder Job can build there.
+        return [*loops, self._watch_nodes] if self.max_builders > 0 else loops
 
     def _detach(
         self,

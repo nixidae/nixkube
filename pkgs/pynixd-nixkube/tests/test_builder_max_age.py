@@ -204,6 +204,11 @@ def manager(
     return m
 
 
+def test_no_node_is_probed_for_builders_that_may_not_start() -> None:
+    assert "_watch_nodes" in {loop.__name__ for loop in manager()._loops()}
+    assert "_watch_nodes" not in {loop.__name__ for loop in manager(max_builders=0)._loops()}
+
+
 @pytest.mark.asyncio
 async def test_the_last_builder_is_replaced_first_and_retired_when_idle(monkeypatch: pytest.MonkeyPatch) -> None:
     m = manager(min_builders=1, max_builders=1, max_age=6 * HOUR)
