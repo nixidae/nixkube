@@ -64,12 +64,12 @@ def _patch_type_aliases() -> None:
     original: Callable[..., object] = _loader._make_props_from_imported_object  # noqa: SLF001 -- the patch target
 
     # The keywords are Sphinx's own, passed through unchanged.
-    def patched(im: _loader._ImportedObject, **kwargs: object) -> object:  # noqa: SLF001
+    def patched(im: _loader._ImportedObject, **kwargs: object) -> object:  # noqa: SLF001 -- its argument
         if kwargs.get("objtype") == "type" and isinstance(im.obj, typing.TypeAliasType) and not _evaluates(im.obj):
             im.obj = _AliasView(im.obj)
         return original(im, **kwargs)
 
-    _loader._make_props_from_imported_object = patched  # noqa: SLF001
+    _loader._make_props_from_imported_object = patched  # noqa: SLF001 -- the patch target
 
 
 def _napoleon_except_inline_types(
