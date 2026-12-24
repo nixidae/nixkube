@@ -115,6 +115,7 @@ The rest is optional:
 | The cluster's pynixd, with builder pods | `nixkube.pynixd.enable` | on | A cache near the nodes, and builds. It needs `nixkube.buildPods.enable`. |
 | The permission for a build to make its sandbox (a seccomp profile) | `nixkube.buildPods.enable` | off | What a builder pod and a build pod need on a node. |
 | [Build pods](../build-pods.md) | `nixkube.buildPods.builds` | on, with the option above | One pod for each build. |
+| [A builder on every node](../node-builders.md) | `nixkube.nodeBuilders.enable` | off | Builds that start at once. It needs build pods. |
 | The host's store in place of an own one | `nixkube.hostStore.enable` | off | Less disk on NixOS nodes. |
 | [Updates of NixOS nodes](../guides/nixos-rollout.md) | `nixkube.nixosHost.enable` | off | The *NixOS controller*, which switches the nodes to a new NixOS configuration. |
 

@@ -83,6 +83,9 @@ itself, or gives it to a long-lived builder, when one has room. When those are
 busy, the build can still go to a pod. For one client, central runs at most
 the client's `max-jobs` builds itself.
 
+A cluster with many small builds wants [a builder on every node](node-builders.md).
+The build pods then get what does not fit there.
+
 To keep a build out of pods completely:
 
 - Set `nixkube.buildPods.mandatoryFeatures`, for example to

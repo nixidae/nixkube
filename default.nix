@@ -606,6 +606,67 @@ let
           ];
       pkgs.runCommand "build-pods-toggle" { } "echo ok > $out";
 
+    /*
+      The builder on each node takes no privilege and no critical class, and the pod that asks the scheduler for its
+      builds' memory is another one, which goes first. nixidae/nixidae#1544.
+    */
+    nodeBuildersShape =
+      let
+        instance =
+          enable:
+          (kubenixInstance {
+            module.nixkube = {
+              buildPods = {
+                enable = true;
+                builds = true;
+              };
+              nodeBuilders.enable = enable;
+            };
+          }).config;
+        inherit (instance false) kubernetes;
+        off = kubernetes.resources;
+        on = (instance true).kubernetes.resources;
+        names = resources: lib.attrNames resources.nixkube.DaemonSet;
+        added = lib.subtractLists (names off) (names on);
+        pod = name: on.nixkube.DaemonSet.${name}.spec.template.spec;
+        builder = pod "nixkube-node-builder";
+        room = pod "nixkube-node-builder-room";
+        containers = spec: spec.containers ++ spec.initContainers or [ ];
+        priority = name: on.none.PriorityClass.${name}.value;
+        config = builtins.fromJSON on.nixkube.ConfigMap.nixkube-node-builder.data."config.json";
+        central = (instance true).nixkube.pynixd.controller.settings;
+      in
+      assert
+        added == [
+          "nixkube-node-builder"
+          "nixkube-node-builder-room"
+        ];
+      assert lib.all (c: !(c.securityContext.privileged or false)) (
+        containers builder ++ containers room
+      );
+      assert !(lib.any (v: v ? hostPath) (builder.volumes ++ room.volumes));
+      assert !(builder.hostPID or false) && !(builder.hostNetwork or false);
+      # An ordinary pod (0) preempts the room first, then a build pod, then the builder with all of its builds.
+      assert
+        priority room.priorityClassName < priority "pynixd-build"
+        && priority "pynixd-build" < priority builder.priorityClassName
+        && priority builder.priorityClassName < 0;
+      assert config.stores.local.pressure.memory_floor_mb == 2048;
+      assert config.stores.local.pressure.pod_request.container == (lib.head room.containers).name;
+      assert config.reverse_initiator.enabled;
+      # The next pod starts beside the one that still builds.
+      assert
+        on.nixkube.DaemonSet.nixkube-node-builder.spec.updateStrategy.rollingUpdate == {
+          maxSurge = 1;
+          maxUnavailable = 0;
+        };
+      # The account of a pod that runs builds reads no Secret.
+      assert lib.all (
+        rule: !(lib.elem "secrets" rule.resources)
+      ) on.nixkube.Role.nixkube-node-builder.rules;
+      assert central.builder-max == 0;
+      pkgs.runCommand "node-builders-shape" { } "echo ok > $out";
+
     pynixdBindsEveryInterface =
       let
         resources =
@@ -2120,6 +2181,7 @@ let
         haPairRoutesEveryPort
         haPairSpreadsOverNodes
         buildPodsToggle
+        nodeBuildersShape
         onlyTheNodeNamesAStore
         pynixdProbesSurviveAPush
         sourcesAreLocked

@@ -42,6 +42,10 @@ What changes for a person who runs nixkube.
 - New: `nixkube.pynixd.replicas = 2` runs a second pynixd that takes over when the first
   one stops. It needs a bucket and a PostgreSQL database:
   [Run two pynixd](guides/high-availability.md).
+- New: [a builder on every node](node-builders.md), with
+  `nixkube.nodeBuilders.enable`. A build starts there without a new pod.
+- New: the annotation `nixkube.nixidae.org/delegate-cgroup` gives a container without
+  privilege its own cgroup to write.
 - New: a container can [ask for store paths while it runs](guides/nri.md). It is
   off until `nixkube.nri.storeRequests.namespaces` names a namespace.
 - NRI leaves pods of confidential runtimes alone, such as Contrast and Kata with

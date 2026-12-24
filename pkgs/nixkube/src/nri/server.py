@@ -330,7 +330,7 @@ class NriPlugin(NriPluginBase):
             )
             logger.debug("nix_already_mounted", cgroup_delegated=delegated)
             NRI_CONTAINERS_SEEN.labels(result="already_mounted").inc()
-            mounts = delegation_mounts() if delegated else []
+            mounts = delegation_mounts(req.pod.linux.cgroup_parent) if delegated else []
             resp = nri_pb2.CreateContainerResponse(adjust=nri_pb2.ContainerAdjustment(mounts=mounts))
             await stream.send_message(resp)
             return

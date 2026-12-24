@@ -31,8 +31,9 @@ does not build the paths that the object names, as long as
 `nixkube.discardStringContext` is on.
 
 `nixkube.nixidae.org/delegate-cgroup` names one container of a pod in nixkube's
-own namespace. That container can make cgroups below its own, with no privilege.
-The pod mounts a `/nix` of its own. [The builder on each node](build-pods.md)
+own namespace. That container can make cgroups below its own, with no privilege. It
+also reads the memory limit and use of all pods of its node, in `/run/nixkube/kubepods`.
+The pod mounts a `/nix` of its own. [The builder on every node](node-builders.md)
 uses it.
 
 ## Attributes of a volume

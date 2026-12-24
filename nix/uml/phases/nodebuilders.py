@@ -1,8 +1,9 @@
 """The builder that stays on each node (`kubenix/node-builders.nix`). nixidae/nixidae#1544.
 
-- its container has no privilege, and still bounds its builds: `memory.max` of their cgroup keeps the floor free
+- its container has no privilege, and still bounds its builds: `memory.max` of their cgroup keeps the floor free, of the
+  node's memory and of what the kubelet gives all pods, which is less
 - central's build starts there, and no build pod runs
-- the pod asks the scheduler for what its builds hold, and gives it back
+- the placeholder pod asks the scheduler for what the builds hold, and gives it back
 - a build that eats memory without end is ended alone: the node keeps its floor within a sample, no pod is evicted
   or loses a container, and central tries it in a build pod
 - a DaemonSet that replaces its pod while a build runs lets that build end: one build, no second try
@@ -29,31 +30,37 @@ if TYPE_CHECKING:
 
 CENTRAL_NIX: Final = ("env", "NIX_REMOTE=unix:///run/pynixd/pynixd.sock")
 NAME: Final = "nixkube-node-builder"
-SELECTOR: Final = "app.kubernetes.io/component=node-builder"
+COMPONENT: Final = "node-builder"
+ROOM: Final = "node-builder-room"
 BUILD_PODS: Final = "pynixd.nixidae.org/build=true"
 FLOOR_MIB: Final = 1024
-BASE_MIB: Final = 256
+SLACK_MIB: Final = 200
+BASE_MIB: Final = 1
 HOLD_MIB: Final = 700
 HOLD_SECONDS: Final = 25
 EATER: Final = (
     "for i in 1 2 3 4 5 6 7 8; do (head -c 1024m /dev/zero; sleep 60) | tail -c 1024m > /dev/null & done; wait"
 )
 """8 GiB on a node of 4. Not `tail /dev/zero`, whose one buffer the kernel refuses before the node is short."""
+RESERVED_MIB: Final = 1024
+"""What the kubelet keeps for the system, as production nodes do. The guest's system uses less, so the pods meet their
+common limit while the node still has memory free."""
+KUBELET: Final = "/var/lib/kubelet/config.yaml"
 REPLACE_SECONDS: Final = 40
 """How long the build runs whose builder is replaced under it."""
 
 
-async def _builder(api: kr8s.asyncio.Api) -> Pod:
-    """The pod on `cp` that is not on its way out."""
-    async for pod in api.get("pods", namespace=NAMESPACE, label_selector=SELECTOR):
+async def _pods(api: kr8s.asyncio.Api, namespace: str, selector: str = "") -> list[Pod]:
+    return [pod async for pod in api.get("pods", namespace=namespace, label_selector=selector) if isinstance(pod, Pod)]
+
+
+async def _on_cp(api: kr8s.asyncio.Api, component: str) -> Pod:
+    """The pod of *component* on `cp` that is not on its way out."""
+    for pod in await _pods(api, NAMESPACE, f"app.kubernetes.io/component={component}"):
         manifest = raw(pod)
-        if (
-            isinstance(pod, Pod)
-            and manifest["spec"]["nodeName"] == "cp"
-            and not manifest["metadata"].get("deletionTimestamp")
-        ):
+        if manifest["spec"].get("nodeName") == "cp" and not manifest["metadata"].get("deletionTimestamp"):
             return pod
-    raise MachineError("[cp] no node builder runs on cp")
+    raise MachineError(f"[cp] no {component} runs on cp")
 
 
 def _expression(settings: Settings, name: str, script: str) -> str:
@@ -74,12 +81,13 @@ async def _build(central: Pod, expression: str) -> tuple[int, str, float]:
 
 
 async def _build_pods(api: kr8s.asyncio.Api) -> set[str]:
-    return {pod.name async for pod in api.get("pods", namespace=NAMESPACE, label_selector=BUILD_PODS)}
+    return {pod.name for pod in await _pods(api, NAMESPACE, BUILD_PODS)}
 
 
 async def _watch_build_pods(api: kr8s.asyncio.Api, seen: set[str]) -> None:
     async for _event, pod in api.watch("pods", namespace=NAMESPACE, label_selector=BUILD_PODS):
-        seen.add(pod.name)
+        if isinstance(pod, Pod):
+            seen.add(pod.name)
 
 
 async def _requests_mib(pod: Pod) -> int:
@@ -96,7 +104,7 @@ async def _asks(pod: Pod, fits: Callable[[int], bool]) -> tuple[bool, str]:
 async def _restarts(api: kr8s.asyncio.Api) -> dict[str, tuple[int, str]]:
     """Each pod's container restarts and the reason of its end, but a build pod's, which ends by itself."""
     found = {}
-    async for pod in api.get("pods", namespace="all"):
+    for pod in await _pods(api, "all"):
         manifest = raw(pod)
         if manifest["metadata"].get("labels", {}).get("pynixd.nixidae.org/build") == "true":
             continue
@@ -115,8 +123,30 @@ async def _lowest_memory(cp: Machine, seconds: list[int]) -> None:
         seconds.extend(int(value) // 1024 for value in re.findall(r"(\d+) kB", said))
 
 
+async def _reserve(api: kr8s.asyncio.Api, cp: Machine) -> None:
+    await cp.succeed(
+        f"grep -v '^systemReserved' {KUBELET} > /tmp/kubelet;"
+        f" echo 'systemReserved: {{memory: {RESERVED_MIB}Mi}}' >> /tmp/kubelet;"
+        f" cat /tmp/kubelet > {KUBELET}; systemctl restart kubelet"
+    )
+
+    async def limited() -> tuple[bool, str]:
+        pods, node = await _pods_limit_mib(cp), await _node_mib(cp)
+        return pods <= node - RESERVED_MIB, f"all pods may use {pods} MiB of the node's {node}"
+
+    await until("the kubelet limits all pods together", limited, 60, cp)
+
+
+async def _node_mib(cp: Machine) -> int:
+    return int((await cp.succeed("grep MemTotal /proc/meminfo")).stdout.split()[1]) // 1024
+
+
+async def _pods_limit_mib(cp: Machine) -> int:
+    return int((await cp.succeed("cat /sys/fs/cgroup/kubepods.slice/memory.max")).stdout) >> 20
+
+
 async def _check_bounds(api: kr8s.asyncio.Api, cp: Machine) -> None:
-    pod = await _builder(api)
+    pod = await _on_cp(api, COMPONENT)
     context = raw(pod)["spec"]["containers"][0].get("securityContext", {})
     if context.get("privileged") or context.get("capabilities"):
         raise MachineError(f"[cp] the node builder asks for a privilege: {context}")
@@ -126,7 +156,20 @@ async def _check_bounds(api: kr8s.asyncio.Api, cp: Machine) -> None:
     limit = (await cp.succeed(find)).stdout.strip()
     if not limit.isdigit():
         raise MachineError(f"[cp] the builds have no memory limit: {limit!r}\n{await pod_logs(pod, 'pynixd')}")
-    print(f"[nixkube] the node builder {pod.name} has no privilege, and its builds a limit of {int(limit) >> 20} MiB")
+    pods = (
+        await cp.succeed(
+            "cd /sys/fs/cgroup/kubepods.slice; cat memory.max memory.current;"
+            " awk '/^(active|inactive)_file / { sum += $2 } END { print sum }' memory.stat"
+        )
+    ).stdout.split()
+    most, current, cache = (int(value) >> 20 for value in pods)
+    print(
+        f"[nixkube] the node builder {pod.name} has no privilege, and its builds a limit of {int(limit) >> 20} MiB;"
+        f" all pods hold {current - cache} of {most} MiB"
+    )
+    # Two samples of a node that is not still.
+    if int(limit) >> 20 > most - (current - cache) - FLOOR_MIB + SLACK_MIB:
+        raise MachineError("[cp] the builds may pass the limit that the kubelet sets for all pods")
 
 
 async def _check_starts_here(api: kr8s.asyncio.Api, settings: Settings, central: Pod) -> None:
@@ -141,17 +184,20 @@ async def _check_starts_here(api: kr8s.asyncio.Api, settings: Settings, central:
 
 
 async def _check_request_follows(api: kr8s.asyncio.Api, cp: Machine, settings: Settings, central: Pod) -> None:
-    pod = await _builder(api)
+    pod = await _on_cp(api, ROOM)
     script = f"(head -c {HOLD_MIB}m /dev/zero; sleep {HOLD_SECONDS}) | tail -c {HOLD_MIB}m > /dev/null; echo > $out"
     async with anyio.create_task_group() as building:
         building.start_soon(_build, central, _expression(settings, "holds", script))
         began = time.monotonic()
         await until(
-            "the pod asks for its build's memory", partial(_asks, pod, lambda m: m >= BASE_MIB + HOLD_MIB), 60, cp
+            "the placeholder asks for its build's memory",
+            partial(_asks, pod, lambda m: m >= BASE_MIB + HOLD_MIB),
+            60,
+            cp,
         )
-        print(f"[nixkube] the pod asked for its build's memory after {time.monotonic() - began:.1f} s")
+        print(f"[nixkube] the placeholder asked for a build's memory after {time.monotonic() - began:.1f} s")
     began = time.monotonic()
-    await until("the pod gives the memory back", partial(_asks, pod, lambda m: m == BASE_MIB), 90, cp)
+    await until("the placeholder gives the memory back", partial(_asks, pod, lambda m: m == BASE_MIB), 90, cp)
     print(f"[nixkube] and gave it back {time.monotonic() - began:.1f} s after the build")
 
 
@@ -179,7 +225,7 @@ async def _check_eater(api: kr8s.asyncio.Api, cp: Machine, settings: Settings, c
 
 
 async def _check_replaced(api: kr8s.asyncio.Api, cp: Machine, settings: Settings, central: Pod) -> None:
-    old = await _builder(api)
+    old = await _on_cp(api, COMPONENT)
     result: list[tuple[int, str, float]] = []
 
     async def build() -> None:
@@ -194,7 +240,7 @@ async def _check_replaced(api: kr8s.asyncio.Api, cp: Machine, settings: Settings
         await daemon_set.patch({"spec": {"template": template}})
 
         async def second() -> tuple[bool, str]:
-            new = await _builder(api)
+            new = await _on_cp(api, COMPONENT)
             return new.name != old.name, new.name
 
         await until("the next pod runs beside the old one", second, 120, cp)
@@ -220,7 +266,7 @@ async def test(vms: Machines) -> None:
     done = await central.exec([*CENTRAL_NIX, "nix-store", "--realise", busybox], container="pynixd", check=False)
     if done.returncode:
         raise MachineError(f"[cp] central has no busybox: {done.stderr.decode()}")
-    pod = await _builder(api)
+    pod = await _on_cp(api, COMPONENT)
 
     async def registered() -> tuple[bool, str]:
         log = await pod_logs(central, "pynixd")
@@ -228,6 +274,7 @@ async def test(vms: Machines) -> None:
 
     await until(f"{pod.name} registers with central", registered, 120, cp)
     checks: list[Awaitable[None]] = [
+        _reserve(api, cp),
         _check_bounds(api, cp),
         _check_starts_here(api, settings, central),
         _check_request_follows(api, cp, settings, central),

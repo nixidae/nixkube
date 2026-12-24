@@ -63,6 +63,7 @@ let
         monitor = true;
         pressure = {
           memory_floor_mb = own.memoryFloor;
+          shared_cgroup = "/run/nixkube/kubepods";
           pod_request = {
             selector = "app.kubernetes.io/component=node-builder-room";
             container = "room";
@@ -222,6 +223,7 @@ in
                     {
                       name = "nix";
                       mountPath = "/nix";
+                      subPath = "nix";
                     }
                   ];
                   resources.requests = {
