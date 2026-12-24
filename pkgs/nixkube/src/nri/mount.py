@@ -563,9 +563,9 @@ def _mount_worker(
         # /nix is mounted now, so /nix/store/... source paths are reachable.
         # Resolve symlinks after chroot so they follow the container's view.
         #
-        # Read-only: the source is a store path, which is on a read-only
-        # filesystem anyway, so a legitimate mount loses nothing; and the
-        # source is held to the store, never a node file (nixidae/security#31).
+        # Read-only: the source is a store path, on a read-only filesystem, so a
+        # legitimate mount loses nothing; the source is held to the store
+        # (nixidae/security#31).
         for src, dst in store_mounts:
             src = src.resolve()
             if src.is_dir():

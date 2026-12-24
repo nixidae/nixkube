@@ -190,10 +190,9 @@ async def build_pod_packages(pod: Pod, gc_root: Path) -> set[Path]:
 def _refuse_option_like(kind: str, value: str) -> None:
     """Refuse a tenant build input that begins with ``-``.
 
-    *store_path* and *flake_ref* become positional arguments of ``nix``. A value
-    that begins with ``-`` is read as an option, not a target, so a tenant could
-    inject build options such as a disabled sandbox or ``--impure`` eval
-    (nixidae/security#33).
+    *store_path* and *flake_ref* become positional arguments of ``nix``, where a
+    value that begins with ``-`` is read as an option rather than a target. See
+    nixidae/security#33.
     """
     if value.startswith("-"):
         raise BuildError(f"{kind} {value!r} must not begin with '-'")

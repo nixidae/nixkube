@@ -120,12 +120,10 @@ class StoreMountRefused(ValueError):
 def _checked_mount(container_path: str, source: str) -> tuple[Path, Path]:
     """One store mount, held to what the node may bind into a container.
 
-    The bind runs as the node's root, so the source must be a store path (with
-    an optional subpath) or a path under `/nix/var/result`, which the mount
-    worker resolves inside the container. A source anywhere else is a node
-    file, socket or device, not a store path, and binding it hands the pod a
-    piece of the node. A `..` in either side climbs out of the store or the
-    destination. Both are refused (nixidae/security#31).
+    The source must be a store path (with an optional subpath) or a path under
+    `/nix/var/result`, which the mount worker resolves inside the container. Any
+    other source, a `..` in the source, a relative destination or a `..` in the
+    destination is refused. See nixidae/security#31.
 
     NRI builds no flake reference and no expression, so neither is a source.
     """
