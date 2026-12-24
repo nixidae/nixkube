@@ -13,6 +13,10 @@ What changes for a person who runs nixkube.
   `/nix/var/result`, and mounts it read-only. With another source, the container
   does not start.
 - A CSI volume whose store path or `flakeRef` begins with `-` is refused.
+- A `nixExpr` downloads only from GitHub, GitLab and SourceHut, and reads no file
+  and no environment variable of the node. Write
+  [`fetchTree`](guides/csi.md#what-an-expression-can-use) for
+  `fetchTarball "https://..."`.
 - `nixkube.cache` is `nixkube.pynixd`. The old name works, with a warning.
 - `nixkube.pynixd.builder.daemon` is gone. A builder runs no Nix daemon, and
   needs `nixkube.buildPods.enable` for its sandbox.

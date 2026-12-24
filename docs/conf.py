@@ -12,6 +12,7 @@ from sphinx_shared import (
     html_theme as html_theme,
     intersphinx_mapping as intersphinx_mapping,
     myst_enable_extensions as myst_enable_extensions,
+    myst_heading_anchors as myst_heading_anchors,
     smartquotes as smartquotes,
     templates_path as templates_path,
 )

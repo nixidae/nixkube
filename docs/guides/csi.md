@@ -25,7 +25,7 @@ nixkube uses the first of these attributes that the volume has:
 | --- | --- |
 | `x86_64-linux`, `aarch64-linux` | A store path for nodes of that system. |
 | `flakeRef` | A flake reference, such as `github:nixos/nixpkgs/nixos-unstable#hello`. |
-| `nixExpr` | A Nix expression that gives a derivation. |
+| `nixExpr` | A Nix expression that gives a derivation. [It has limits](#what-an-expression-can-use). |
 
 nixkube evaluates `flakeRef` and `nixExpr` when the pod starts. That can take
 minutes, and the result can change between two starts. Use a store path where
@@ -43,6 +43,34 @@ volumes:
       volumeAttributes:
         flakeRef: github:nixos/nixpkgs/nixos-unstable#hello
 ```
+
+## What an expression can use
+
+A `nixExpr` can download from GitHub, GitLab and SourceHut, with `fetchTree`:
+
+```yaml
+volumeAttributes:
+  nixExpr: |
+    let
+      nixpkgs = builtins.fetchTree {
+        type = "github";
+        owner = "NixOS";
+        repo = "nixpkgs";
+        rev = "7dd199b0e2993e37b4775ed66b1c291699608c9f";
+      };
+    in
+    (import nixpkgs { }).hello
+```
+
+It cannot use these:
+
+- **Any other address.** `fetchTarball "https://..."` is refused, also for GitHub.
+- **A file of the node.** It can read only itself and what it downloads.
+- **An environment variable.** `builtins.getEnv` gives an empty string.
+- **`<nixpkgs>`.** The node has no search path for Nix.
+
+The limits are for the evaluation. The expression can still build a package that
+downloads its source with `pkgs.fetchurl`.
 
 ## One mount for each path
 

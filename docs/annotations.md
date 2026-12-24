@@ -36,7 +36,7 @@ does not build the paths that the object names, as long as
 | --- | --- |
 | `x86_64-linux`, `aarch64-linux` | The store path for a node of that system. |
 | `flakeRef` | A flake reference, which the node builds. |
-| `nixExpr` | A Nix expression, which the node builds. |
+| `nixExpr` | A Nix expression, which the node builds. It can use [only some sources](guides/csi.md#what-an-expression-can-use). |
 | `bundleKey` | A key of the pod's [NixKubeBundle](bundles.md). Its store path is the package of the volume. |
 | `presentation` | `farm`: [one mount for each store path](store-presentation.md). |
 | `storeVolume` | The name of an `emptyDir` volume of the pod. With `presentation: farm`, new store paths go to that volume. |
