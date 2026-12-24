@@ -121,6 +121,22 @@ async def test_an_unpublish_answers_and_leaves_the_loop_free_while_it_sweeps(tmp
     assert gaps[0] < FREE, f"the loop stood still for {gaps[0]:.2f}s"
 
 
+async def test_unpublish_evicts_its_volume_lock(tmp_path: Path, sweeps: Sweeps) -> None:
+    """The handler's `guard` drops the volume-id key, so the lock map keeps no
+    entry per unpublish (nixidae/security#37). The old `defaultdict` left the
+    key in the map for the process lifetime."""
+    NodeServicer.volume_locks._locks.clear()
+    async with anyio.create_task_group() as tasks:
+        servicer = NodeServicer("x86_64-linux", "nixkube", tasks)
+        stream: FakeStream[csi_pb2.NodeUnpublishVolumeRequest, csi_pb2.NodeUnpublishVolumeResponse] = FakeStream(
+            unpublish_request(tmp_path, "csi-evict")
+        )
+        with anyio.fail_after(BLOCK / 2):
+            await servicer.NodeUnpublishVolume(stream)  # type: ignore[arg-type]
+        assert NodeServicer.volume_locks._locks == {}, "the volume lock was not evicted"
+        tasks.cancel_scope.cancel()
+
+
 async def test_a_burst_of_unpublishes_sweeps_once_for_all_of_them(tmp_path: Path, sweeps: Sweeps) -> None:
     volumes = [f"csi-{i}" for i in range(30)]
     async with anyio.create_task_group() as tasks:

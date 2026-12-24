@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import contextlib
 import socket
 import time
-from collections import defaultdict
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from functools import partial, wraps
 from pathlib import Path
 from typing import Any, ClassVar
@@ -278,12 +278,58 @@ def _take_down(target_path: Path, volume_root: Path) -> bool:
     return mounted
 
 
+class KeyedLocks:
+    """A lock per key, removed once no caller holds or waits on it.
+
+    Reference counting holds the map at the number of keys in use, not the
+    number ever seen, so a tenant-controlled key space (a unique ``nixExpr``
+    per pod) cannot grow it without bound (nixidae/security#37).
+
+    Each key keeps one ``anyio.Lock``, so a task that takes one key's lock
+    twice raises rather than deadlocks.
+    """
+
+    def __init__(self) -> None:
+        self._locks: dict[str, tuple[anyio.Lock, int]] = {}
+
+    def ref(self, key: str) -> anyio.Lock:
+        """Return the key's lock and count one more holder. Pair with `unref`.
+
+        The count rises before the caller awaits the lock, so a second caller
+        keeps the object alive while the first holds it. The event loop is
+        single threaded, so these map operations never interleave with an
+        await.
+        """
+        entry = self._locks.get(key)
+        lock, count = entry if entry is not None else (anyio.Lock(), 0)
+        self._locks[key] = (lock, count + 1)
+        return lock
+
+    def unref(self, key: str) -> None:
+        """Drop one holder of the key's lock, removing it at zero."""
+        lock, count = self._locks[key]
+        if count <= 1:
+            del self._locks[key]
+        else:
+            self._locks[key] = (lock, count - 1)
+
+    @contextlib.asynccontextmanager
+    async def guard(self, key: str) -> AsyncIterator[None]:
+        """Hold the key's lock for the block, then drop the reference."""
+        lock = self.ref(key)
+        try:
+            async with lock:
+                yield
+        finally:
+            self.unref(key)
+
+
 class NodeServicer(csi_grpc.NodeBase):
-    # `NodePublishVolume` takes the volume lock and then, inside it, a lock
-    # keyed on the build and one keyed on the pod uid. Those three key spaces
-    # do not overlap. If one ever did, `anyio.Lock` raises where a semaphore of
-    # one hangs, and a handler that raises is one kubelet retries.
-    volume_locks: ClassVar[defaultdict[str, anyio.Lock]] = defaultdict(anyio.Lock)
+    # `NodePublishVolume` takes the per-volume lock, then nests a lock on the
+    # build input and one on the pod uid, all in `volume_locks`. It evicts an
+    # idle key, so the build-input key (tenant text) does not grow the map
+    # (nixidae/security#37).
+    volume_locks: ClassVar[KeyedLocks] = KeyedLocks()
 
     def __init__(self, system: str, plugin_name: str, tasks: anyio.abc.TaskGroup):
         self.system = system
@@ -413,9 +459,15 @@ class NodeServicer(csi_grpc.NodeBase):
         start_time: float,
     ) -> None:
         """`NodePublishVolume` past its argument checks, inside its span: each step a child span."""
-        lock = self.volume_locks[request.volume_id]
-        with step("volume lock"):
-            await lock.acquire()
+        lock = self.volume_locks.ref(request.volume_id)
+        try:
+            with step("volume lock"):
+                await lock.acquire()
+        except BaseException:
+            # Cancelled while waiting for the lock: drop the reference, so the
+            # key is evicted rather than left behind.
+            self.volume_locks.unref(request.volume_id)
+            raise
         try:
             gc_root = CSI_GCROOTS / request.volume_id
             volume_root = CSI_VOLUMES / request.volume_id
@@ -518,7 +570,7 @@ class NodeServicer(csi_grpc.NodeBase):
                 # Use first non-None value as lock key (same priority as build_primary_package)
                 lock_key = store_path or flake_ref or nix_expr or "null"
                 with step("primary package"):
-                    async with self.volume_locks[lock_key]:
+                    async with self.volume_locks.guard(lock_key):
                         primary_package = await build_primary_package(
                             store_path,
                             flake_ref,
@@ -538,7 +590,7 @@ class NodeServicer(csi_grpc.NodeBase):
             else:
                 try:
                     with step("pod packages"):
-                        async with self.volume_locks[pod_uid]:
+                        async with self.volume_locks.guard(pod_uid):
                             package_paths = await build_pod_packages(pod, gc_root)
                 except CSIError as e:
                     e.pod = pod
@@ -676,6 +728,7 @@ class NodeServicer(csi_grpc.NodeBase):
             schedule_copy_to_cache(self.tasks, package_paths)
         finally:
             lock.release()
+            self.volume_locks.unref(request.volume_id)
 
     @csi_error_handler
     async def NodeUnpublishVolume(
@@ -693,7 +746,7 @@ class NodeServicer(csi_grpc.NodeBase):
         )
         log.info("unpublishing_volume")
 
-        async with self.volume_locks[request.volume_id]:
+        async with self.volume_locks.guard(request.volume_id):
             target_path = Path(request.target_path)
             volume_root = CSI_VOLUMES / request.volume_id
 
