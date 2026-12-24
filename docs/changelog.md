@@ -18,8 +18,8 @@ What changes for a person who runs nixkube.
   gives an empty string. Write
   [`fetchTree`](guides/csi.md#what-an-expression-can-use) for
   `fetchTarball "https://..."`.
-- A node runs at most 8 builds of a `flakeRef`, a `nixExpr` or a composefs image
-  at the same time. The others wait.
+- A node runs at most 8 builds of a `flakeRef` or a `nixExpr` at the same time, and
+  at most 8 builds of a composefs image. The others wait.
 - `nixkube.cache` is `nixkube.pynixd`. The old name works, with a warning.
 - `nixkube.pynixd.builder.daemon` is gone. A builder runs no Nix daemon, and
   needs `nixkube.buildPods.enable` for its sandbox.

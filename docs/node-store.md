@@ -54,8 +54,10 @@ At most 24 builds and downloads run in the client at the same time. Short calls,
 such as the readiness check, have 8 more threads. A download that hangs does not
 stop them.
 
-At most 8 `nix build` processes run at the same time. Another one waits, and
-fails when it has no turn after `nixkube.nodeBuildTimeout`, 5 minutes by default.
+At most 8 `nix build` processes for `flakeRef` and `nixExpr` run at the same
+time, and at most 8 more for composefs images. So a slow expression does not stop
+the mount of a store path. A build above its limit waits, and fails when it has
+no turn after `nixkube.nodeBuildTimeout`, 5 minutes by default.
 
 Each operation is a span in the trace of its volume, with the name
 `store <operation>`. An NRI mount has no trace.
