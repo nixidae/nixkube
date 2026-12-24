@@ -30,6 +30,11 @@ is a suffix, so `nixkube/app-sidecar` also applies to the container `app`
 does not build the paths that the object names, as long as
 `nixkube.discardStringContext` is on.
 
+`nixkube.nixidae.org/delegate-cgroup` names one container of a pod in nixkube's
+own namespace. That container can make cgroups below its own, with no privilege.
+The pod mounts a `/nix` of its own. [The builder on each node](build-pods.md)
+uses it.
+
 ## Attributes of a volume
 
 | Attribute | Value |

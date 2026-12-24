@@ -1767,6 +1767,31 @@ let
           ];
         };
 
+        # One builder that stays on every node, and build pods for what does not fit it. nixidae/nixidae#1544.
+        #
+        #     NIXKUBE_UML_PHASES=cluster,deploy,nodebuilders \
+        #       nix run --file . internal.umlMatrix.qemu-containerd-nodebuilders.driver -- --out ./o
+        qemu-containerd-nodebuilders = pkgs.callPackage ./nix/uml {
+          inherit sources umlImages;
+          manifest = kubenixInstance {
+            module.imports = [
+              ./kubenix/ci
+              ./nix/uml/manifest.nix
+              ./nix/uml/node-builders.nix
+            ];
+          };
+          matrixCell = {
+            backend = "qemu";
+            cri = "containerd";
+            kata = false;
+          };
+          attrPath = [
+            "internal"
+            "umlMatrix"
+            "qemu-containerd-nodebuilders"
+          ];
+        };
+
         # CSI volumes as hardlink trees, which every node whose kernel fails
         # the composefs probe still uses. Issue #68.
         uml-containerd-hardlinks = pkgs.callPackage ./nix/uml {

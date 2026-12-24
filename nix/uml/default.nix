@@ -326,6 +326,7 @@ vivarium.mkTest (
     cri = if matrixCell != null then matrixCell.cri else config.resolved.cri.value;
     kata = if matrixCell != null then matrixCell.kata else config.resolved.kata.value == "1";
     hostStore = manifest.config.nixkube.hostStore.enable;
+    nodeBuilders = manifest.config.nixkube.nodeBuilders.enable;
     erofs = if matrixCell != null then matrixCell.erofs or true else true;
     hostSource = import ./host-source.nix {
       inherit
@@ -519,6 +520,13 @@ vivarium.mkTest (
         hoststore = {
           script = ./phases/hoststore.py;
           after = [ "workloads" ];
+        };
+      }
+      // lib.optionalAttrs nodeBuilders {
+        # The builder that stays on each node. nixidae/nixidae#1544.
+        nodebuilders = {
+          script = ./phases/nodebuilders.py;
+          after = [ "deploy" ];
         };
       }
     );

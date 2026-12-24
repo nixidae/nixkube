@@ -32,6 +32,7 @@ from ..constants import (
     HOST_STORE,
     KUBE_NODE_NAME,
     KUBELET_PODS_PATH,
+    NAMESPACE,
     NIXKUBE_REGISTRY_CONTENT,
     NIXKUBE_REGISTRY_PORT,
     NODE_ROOT,
@@ -96,6 +97,7 @@ from .bundle import (
     parse_values,
     substitute_container,
 )
+from .cgroup import delegates, delegation_mounts
 from .cleanup import garbage_collect_stale_volumes, schedule_garbage_collection
 from .mount import OciConfig, kernel_supports_ro, kernel_supports_rw, mount_in_container, rootfs_of
 from .pod_store import (
@@ -323,9 +325,13 @@ class NriPlugin(NriPluginBase):
         if any(m.destination == "/nix" for m in req.container.mounts):
             if sandboxed is not None:
                 raise GRPCError(Status.FAILED_PRECONDITION, "the build sandbox mounts a /nix of its own")
-            logger.debug("nix_already_mounted")
+            delegated = delegates(
+                req.pod.annotations, req.container.name, namespace=req.pod.namespace, own_namespace=NAMESPACE
+            )
+            logger.debug("nix_already_mounted", cgroup_delegated=delegated)
             NRI_CONTAINERS_SEEN.labels(result="already_mounted").inc()
-            resp = nri_pb2.CreateContainerResponse(adjust=nri_pb2.ContainerAdjustment())
+            mounts = delegation_mounts() if delegated else []
+            resp = nri_pb2.CreateContainerResponse(adjust=nri_pb2.ContainerAdjustment(mounts=mounts))
             await stream.send_message(resp)
             return
 
