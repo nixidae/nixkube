@@ -1806,6 +1806,36 @@ let
             seed = "local?root=/data";
           };
         };
+        centralHA = {
+          buildPods = centralBuildPods;
+          pynixd.trustClusterKey = true;
+          pynixd.replicas = 2;
+          # The pods' shared bucket is a node directory, which the init container does not mount: it boots from the
+          # image's own `cacheEnv` when its claim lacks one.
+          pynixd.bootSubstituters = [ ];
+          pynixd.extraVolumes.ha-bucket.hostPath = {
+            path = "/var/lib/pynixd-bucket";
+            type = "Directory";
+          };
+          pynixd.extraVolumeMounts.ha-bucket.mountPath = "/bucket";
+          # The lease's events (`lease_taken`, `lease_released`) are INFO: what the test reads when a step is slow.
+          pynixd.controller.settings.log_level = "INFO";
+          pynixd.controller.settings.stores.local = {
+            type = "local-socket";
+            store_path = "/data/central";
+            managed = true;
+            no_schedule = true;
+            bucket = {
+              type = "local-binary-cache";
+              path = "/bucket";
+              secret_key = "/etc/nix-key/nix_ed25519";
+            };
+            postgres = {
+              conninfo = "postgresql://pynixd@10.117.0.1/pynixd";
+              lease = { };
+            };
+          };
+        };
         onCrio =
           test:
           test.extend {
@@ -1867,6 +1897,15 @@ let
           };
           migrateTo = centralBucket;
         };
+        # Two central pods, one serving: the bucket and a PostgreSQL lease on the node. The holder points the
+        # Services at itself (pynixd's docs/design/kubernetes-ha-routing.md). `./nix/uml/ci_ha.py`.
+        central-ha = {
+          cache = true;
+          subnet = 117;
+          nixkube = centralHA;
+          script = ./nix/uml/ci_ha.py;
+          nodeModule = ./nix/uml/ci-ha-node.nix;
+        };
       };
 
     /**
@@ -1883,6 +1922,8 @@ let
         subnet,
         nixkube,
         migrateTo ? null,
+        script ? ./nix/uml/ci.py,
+        nodeModule ? { },
       }:
       let
         modules = if cache then ciModules.one else ciModules.two;
@@ -1891,7 +1932,7 @@ let
         name = "nixkube-ci-${name}";
         instance = kubenixCIGuest (modules ++ [ { inherit nixkube; } ]);
         migration = lib.mapNullable (to: kubenixCIGuest (modules ++ [ { nixkube = to; } ])) migrateTo;
-        inherit foreignHost;
+        inherit foreignHost script nodeModule;
         lan = {
           network = "nixkube-ci-${name}";
           address = "10.${toString subnet}.0.1/24";

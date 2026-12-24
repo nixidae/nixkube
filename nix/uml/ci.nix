@@ -51,6 +51,10 @@
   foreignHost ? false,
   # A second deployment the test redeploys with, after the first one's checks.
   migration ? null,
+  # The phase that deploys and checks: `./ci_ha.py` for an HA pair.
+  script ? ./ci.py,
+  # More of the node, such as a database the deployment names.
+  nodeModule ? { },
 }:
 let
   vivariumSet = import sources.vivarium { inherit pkgs sources; };
@@ -107,7 +111,7 @@ vivarium.mkTest {
       ];
   };
   phases.test = {
-    script = ./ci.py;
+    inherit script;
     after = [ "boot" ];
   };
   # The node test's helpers; vivarium's Kubernetes recipe brings the kr8s they use.
@@ -122,6 +126,7 @@ vivarium.mkTest {
   nodes.cp =
     { config, ... }:
     {
+      imports = [ nodeModule ];
       services.vivarium-k8s = {
         enable = true;
         role = "control-plane";
@@ -171,9 +176,9 @@ vivarium.mkTest {
           kubeadm node has none, which is the one thing this test needs
           that the kind job got for free.
 
-          One volume, because there is one claim.
+          One volume per pod, as each has its own claim.
         */
-        persistentVolumes = if pynixd then 1 else 0;
+        persistentVolumes = if pynixd then instance.config.nixkube.pynixd.replicas else 0;
       };
 
       /*
@@ -229,6 +234,7 @@ vivarium.mkTest {
     # The nix `appstarter` puts on its PATH, which the image carries; the image's own PATH has none.
     appstarterNix = lib.getExe' pkgs.nix "nix";
     system = pkgs.stdenv.hostPlatform.system;
+    replicas = instance.config.nixkube.pynixd.replicas;
     inherit
       centralBuilds
       buildPodFeatures

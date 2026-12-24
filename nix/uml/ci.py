@@ -22,7 +22,6 @@ import hashlib
 import json
 import os
 import shlex
-import subprocess
 import time
 from datetime import UTC, datetime
 
@@ -37,9 +36,9 @@ from kr8s.asyncio.objects import (
     Pod,
     PodTemplate,
     Secret,
-    Service,
     StatefulSet,
 )
+from nixkube_ci import central_client, run, wait_for_pods
 from nixkube_uml import (
     NAMESPACE,
     Manifest,
@@ -47,7 +46,6 @@ from nixkube_uml import (
     delete,
     listed,
     logs,
-    pod_ready,
     pod_state,
     pod_summary,
     raw,
@@ -55,24 +53,6 @@ from nixkube_uml import (
 from src.event_reason import EventReason
 from vivarium_k8s import KUBE_DNS, KUBE_PROXY, bring_up, kubeconfig_path, until
 from vivarium_runner import Machine, Machines
-
-
-def run(script: str, kubeconfig: str, *args: str) -> None:
-    """One of CI's deployment scripts, run the way CI runs it."""
-    env = dict(os.environ, KUBECONFIG=kubeconfig)
-    done = subprocess.run(
-        [f"{script}/bin/kubenixDeploy", *args],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if done.returncode != 0:
-        raise AssertionError(
-            f"{script}/bin/kubenixDeploy exited {done.returncode}\n"
-            f"--- stdout ---\n{done.stdout[-4000:]}\n"
-            f"--- stderr ---\n{done.stderr[-4000:]}"
-        )
 
 
 async def check_store_split(api: kr8s.asyncio.Api, cp: Machine, nixos: bool) -> None:
@@ -342,18 +322,6 @@ async def check_copied_to_pynixd(api: kr8s.asyncio.Api, cp: Machine) -> None:
 
 async def scheduled(api: kr8s.asyncio.Api) -> list[Event]:
     return await listed(Event, api, namespace=NAMESPACE, field_selector={"reason": "Scheduled"})
-
-
-async def central_client(api: kr8s.asyncio.Api, cp: Machine) -> tuple[str, str]:
-    """The `nix-command` CLI on *cp* with `NIX_SSHOPTS` for central, and central's store URI, as the cluster key,
-    which `trustClusterKey` trusts."""
-    service = await Service.get("pynixd", namespace=NAMESPACE, api=api)
-    secret = await Secret.get("ssh-key", namespace=NAMESPACE, api=api)
-    key = base64.b64decode(raw(secret)["data"]["id_ed25519"]).decode()
-    await cp.succeed(f"install -m 600 /dev/stdin /root/central-key <<'EOF'\n{key}EOF")
-    store = shlex.quote(f"ssh-ng://nix@{raw(service)['spec']['clusterIP']}?ssh-key=/root/central-key")
-    ssh = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
-    return f"NIX_SSHOPTS={shlex.quote(ssh)} nix --extra-experimental-features nix-command", store
 
 
 async def check_central_builds(api: kr8s.asyncio.Api, cp: Machine, settings: Manifest) -> str:
@@ -1067,20 +1035,6 @@ def node_line(node: Node) -> str:
     conditions = raw(node).get("status", {}).get("conditions", [])
     ready = any(c["type"] == "Ready" and c["status"] == "True" for c in conditions)
     return f"{node.name} {'Ready' if ready else 'NotReady'}"
-
-
-async def wait_for_pods(api: kr8s.asyncio.Api, cp: Machine, selector: dict[str, str]) -> None:
-    """Every pod the selector matches runs, and is ready."""
-
-    def up(pod: Pod) -> bool:
-        ready, total = pod_ready(raw(pod)).split("/")
-        return pod_state(raw(pod)) == "Running" and ready == total
-
-    async def ready() -> tuple[bool, str]:
-        pods = await listed(Pod, api, namespace=NAMESPACE, label_selector=selector)
-        return bool(pods) and all(up(p) for p in pods), pod_summary(pods)
-
-    await until(f"pods {selector}", ready, 300, cp)
 
 
 async def succeeded(api: kr8s.asyncio.Api) -> set[str]:
