@@ -102,6 +102,19 @@ kubelet tries a CSI volume again. The builds of `flakeRef` and `nixExpr` have on
 limit, and composefs images have another. When it occurs often for the first
 kind, build in CI and give the pods [store paths](pod-store.md).
 
+## The node pods restart again and again
+
+`the kubelet at ... did not say where the container runtime listens` in the log of a
+node pod says that nixkube cannot find the container runtime. This is normal on a
+Kubernetes before 1.33. Name the socket in your deployment:
+
+```nix
+nixkube.node.criSocket = "/run/containerd/containerd.sock";
+```
+
+For CRI-O, it is `/run/crio/crio.sock`. Some distributions have the socket in another
+place.
+
 ## Look at the node
 
 nixkube runs as a DaemonSet. Find its pod on the node of your pod, and read the

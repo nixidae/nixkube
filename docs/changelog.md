@@ -55,9 +55,12 @@ What changes for a person who runs nixkube.
   `fetchTarball "https://..."`.
 - A node runs at most 8 builds of a `flakeRef` or a `nixExpr` at the same time, and
   at most 8 builds of a composefs image. The others wait.
-- The node pods and the builder pods have fewer rights in the cluster. A node pod
-  asks the kubelet for the container runtime's socket, which needs Kubernetes 1.33.
-  On an older cluster, set `nixkube.node.criSocket`.
+- The node pods and the builder pods have fewer rights in the cluster. The node pods
+  have a ServiceAccount of their own, `nixkube-node`. If you gave the account
+  `nixkube` more rights for them, give those to `nixkube-node`.
+- **nixkube needs Kubernetes 1.33.** On 1.30 to 1.32, set `nixkube.node.criSocket`
+  before you update. Without it, the node pods restart again and again, and no pod
+  gets a store. nixkube does not work on a version before 1.30.
 - `nixkube.cache` is `nixkube.pynixd`. The old name works, with a warning.
 - `nixkube.pynixd.builder.daemon` is gone. A builder runs no Nix daemon, and
   needs `nixkube.buildPods.enable` for its sandbox.

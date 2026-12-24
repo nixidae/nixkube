@@ -110,9 +110,9 @@ What each mount path gives a pod. `ro` and `rw` are the NRI modes.
   with zero layers ("mkdirat rootfs/proc"), with or without nixkube.
   Lillecarl/containerd#2 fixes it. CRI-O is not affected.
 - nixkube finds the runtime's socket from the kubelet's `configz`
-  (`containerRuntimeEndpoint`), which it asks directly. It needs RBAC on
-  `nodes/configz`, which the kubelet knows from Kubernetes 1.33. On an older
-  cluster, set `nixkube.node.criSocket`.
+  (`containerRuntimeEndpoint`). It asks the kubelet directly, with the right to
+  read `nodes/configz` and nothing else of the kubelet. The kubelet knows that
+  right from Kubernetes 1.33. On an older cluster, set `nixkube.node.criSocket`.
 
 ## NRI
 
@@ -156,6 +156,8 @@ under every such name, on the node's loopback. Options:
 
 | needs | without it |
 | --- | --- |
+| Kubernetes 1.33 | On 1.30 to 1.32, set `nixkube.node.criSocket`, or the node pods restart again and again. |
+| Kubernetes 1.30 | Required. The manifest has a `ValidatingAdmissionPolicy`, which lets a node pod change its own Node only. It reads the node's name from the pod's token. |
 | CSI ephemeral inline volumes | Required. nixkube serves no persistent volume. |
 | The CSIDriver with `fsGroupPolicy: None` | nixkube renders it. With `File`, the kubelet chowns the whole closure: about 3.4 s per pod (measured). |
 | The kubelet's root at `/var/lib/kubelet` | Required. The DaemonSet mounts it as a hostPath. |
@@ -194,6 +196,9 @@ test runs them.
 The runtime table was measured with `nix/uml` on Kubernetes 1.37, containerd
 2.3.4, CRI-O 1.36.5, runc 1.4.3, crun 1.29.1, youki 0.7.0, gVisor 20260406
 and Kata 4.2.0 on nested QEMU.
+
+No test runs an older Kubernetes. The versions 1.30 and 1.33 above come from the
+source of Kubernetes.
 
 The pins today are Kubernetes 1.37.1, containerd 2.4.1, CRI-O 1.37.2, runc
 1.5.2, crun 1.30.1, youki 0.7.0 and gVisor 20260406, with Linux 7.2.9 in the
