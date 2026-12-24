@@ -100,8 +100,9 @@ article .toctree-wrapper > ul > li > ul:has(> li:nth-child(9))::after {
   color: var(--color-foreground-muted);
 }
 
-/* An option name in a reference table stays on one line. */
-table.docutils td:first-child code.literal { white-space: nowrap; }
+/* An option name in a reference table stays on one line. Code of four words or more is a message, and wraps:
+   unwrapped, it pushes the next column off the page. Sphinx puts each word in a `.pre`. */
+table.docutils td:first-child code.literal:not(:has(.pre + .pre + .pre + .pre)) { white-space: nowrap; }
 
 /* A Nix option (nixidae_options.py): a divider between options, the name
    in code, and its fields in two columns. */
