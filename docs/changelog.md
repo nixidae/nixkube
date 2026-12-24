@@ -44,6 +44,9 @@ What changes for a person who runs nixkube.
   [Run two pynixd](guides/high-availability.md).
 - New: [a builder on every node](node-builders.md), with
   `nixkube.nodeBuilders.enable`. A build starts there without a new pod.
+- New: `nixkube.buildPods.limitMemory` makes the memory request of a build pod its
+  limit. It is on with node builders.
+- With `builder-max = 0`, central starts no probe pod on the nodes.
 - New: the annotation `nixkube.nixidae.org/delegate-cgroup` gives a container without
   privilege its own cgroup to write.
 - New: a container can [ask for store paths while it runs](guides/nri.md). It is

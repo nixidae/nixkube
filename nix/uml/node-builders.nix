@@ -17,5 +17,7 @@
     };
     # A build pod takes any build here: what the node's builder could not hold goes there.
     buildPods.mandatoryFeatures = lib.mkForce [ ];
+    # What a guest of 4 GiB has beside its control plane.
+    buildPods.memoryBytes = 1024 * 1024 * 1024;
   };
 }

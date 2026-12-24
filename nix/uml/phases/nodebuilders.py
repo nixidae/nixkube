@@ -4,8 +4,8 @@
   node's memory and of what the kubelet gives all pods, which is less
 - central's build starts there, and no build pod runs
 - the placeholder pod asks the scheduler for what the builds hold, and gives it back
-- a build that eats memory without end is ended alone: the node keeps its floor within a sample, no pod is evicted
-  or loses a container, and central tries it in a build pod
+- a build that eats memory without end is ended alone: no pod is evicted or loses a container. Central tries it in a build
+  pod, whose limit ends it too
 - a DaemonSet that replaces its pod while a build runs lets that build end: one build, no second try
 """
 
@@ -18,6 +18,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Final
 
 import anyio
+from httpx_ws import WebSocketUpgradeError
 from kr8s.asyncio.objects import DaemonSet, Pod
 from nixkube_uml import NAMESPACE, Settings, cluster, logs as pod_logs, raw
 from vivarium_k8s import until, wait_rolled_out
@@ -36,13 +37,13 @@ BUILD_PODS: Final = "pynixd.nixidae.org/build=true"
 FLOOR_MIB: Final = 1024
 SLACK_MIB: Final = 200
 BASE_MIB: Final = 1
-HOLD_MIB: Final = 700
+HOLD_MIB: Final = 400
 HOLD_SECONDS: Final = 25
 EATER: Final = (
     "for i in 1 2 3 4 5 6 7 8; do (head -c 1024m /dev/zero; sleep 60) | tail -c 1024m > /dev/null & done; wait"
 )
 """8 GiB on a node of 4. Not `tail /dev/zero`, whose one buffer the kernel refuses before the node is short."""
-RESERVED_MIB: Final = 1024
+RESERVED_MIB: Final = 768
 """What the kubelet keeps for the system, as production nodes do. The guest's system uses less, so the pods meet their
 common limit while the node still has memory free."""
 KUBELET: Final = "/var/lib/kubelet/config.yaml"
@@ -123,7 +124,7 @@ async def _lowest_memory(cp: Machine, seconds: list[int]) -> None:
         seconds.extend(int(value) // 1024 for value in re.findall(r"(\d+) kB", said))
 
 
-async def _reserve(api: kr8s.asyncio.Api, cp: Machine) -> None:
+async def _reserve(cp: Machine, central: Pod) -> None:
     await cp.succeed(
         f"grep -v '^systemReserved' {KUBELET} > /tmp/kubelet;"
         f" echo 'systemReserved: {{memory: {RESERVED_MIB}Mi}}' >> /tmp/kubelet;"
@@ -134,7 +135,16 @@ async def _reserve(api: kr8s.asyncio.Api, cp: Machine) -> None:
         pods, node = await _pods_limit_mib(cp), await _node_mib(cp)
         return pods <= node - RESERVED_MIB, f"all pods may use {pods} MiB of the node's {node}"
 
+    async def answers() -> tuple[bool, str]:
+        try:
+            await central.exec(["true"], container="pynixd")
+        except WebSocketUpgradeError as error:
+            return False, str(error)
+        return True, ""
+
     await until("the kubelet limits all pods together", limited, 60, cp)
+    # A kubelet that just started answers 404 for the pods it has not read yet.
+    await until("the kubelet knows central's pod", answers, 60, cp)
 
 
 async def _node_mib(cp: Machine) -> int:
@@ -179,6 +189,10 @@ async def _check_starts_here(api: kr8s.asyncio.Api, settings: Settings, central:
         if code:
             raise MachineError(f"[cp] the {attempt} build on the node builder failed:\n{said}")
         print(f"[nixkube] the {attempt} small build took {seconds:.2f} s, from the request to central's store")
+    if jobs := await _pods(api, NAMESPACE, "job-name"):
+        started = [pod.name for pod in jobs if pod.name.startswith("nixkube-builder-")]
+        if started:
+            raise MachineError(f"[cp] central started builder Jobs beside the DaemonSet: {started}")
     if made := await _build_pods(api) - before:
         raise MachineError(f"[cp] a small build went to a build pod: {made}")
 
@@ -220,6 +234,8 @@ async def _check_eater(api: kr8s.asyncio.Api, cp: Machine, settings: Settings, c
     )
     if hurt:
         raise MachineError(f"[cp] a build hurt other pods: {hurt}")
+    if "out of memory at its limit" not in said:
+        raise MachineError(f"[cp] the build pod's limit did not end the build:\n{said}")
     if not pods - earlier:
         raise MachineError(f"[cp] the build that did not fit the node builder reached no build pod:\n{said}")
 
@@ -274,7 +290,7 @@ async def test(vms: Machines) -> None:
 
     await until(f"{pod.name} registers with central", registered, 120, cp)
     checks: list[Awaitable[None]] = [
-        _reserve(api, cp),
+        _reserve(cp, central),
         _check_bounds(api, cp),
         _check_starts_here(api, settings, central),
         _check_request_follows(api, cp, settings, central),

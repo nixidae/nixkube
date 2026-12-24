@@ -522,6 +522,7 @@ let
     pod_cores = pods.cores;
     cpu_share = pods.cpuShare;
     pod_memory_bytes = pods.memoryBytes;
+    limit_memory = pods.limitMemory;
     farm.volume = "nix";
     priority_classes = [
       pods.priorityClassName
@@ -648,6 +649,16 @@ in
       '';
       type = lib.types.nullOr lib.types.ints.positive;
       default = 16 * 1024 * 1024 * 1024;
+    };
+    limitMemory = lib.mkOption {
+      description = ''
+        A build pod's memory request is its limit too, so a build never takes memory that the scheduler gave to
+        another pod. A build that reaches the limit starts again in a pod of twice the size, up to `memoryBytes`, and
+        fails there.
+      '';
+      type = lib.types.bool;
+      default = cfg.nodeBuilders.enable;
+      defaultText = lib.literalExpression "config.nixkube.nodeBuilders.enable";
     };
     systemFeatures = lib.mkOption {
       description = "The features a build pod offers: its store's `system_features`, and the pod's Nix `system-features`.";

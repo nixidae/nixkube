@@ -32,6 +32,10 @@ it [its own cgroup to write](annotations.md), so it can limit its builds.
   limit that the kubelet sets for all pods, when it reserves memory for the system. pynixd moves one limit over all
   builds of the node, so that other pods keep this room. A build that takes the rest
   is killed alone. Central then tries it on another builder or in a build pod.
+- **Build pods stay in their size.** With node builders on, the memory request of a build
+  pod is also its limit (`nixkube.buildPods.limitMemory`). A build that reaches it starts
+  again in a pod of twice the size. At `nixkube.buildPods.memoryBytes` it fails. Set that
+  below the free memory of a node.
 - **The scheduler sees the builds.** The builder changes the request of the second pod
   while its builds grow and shrink. So the scheduler puts no pod on memory that a
   build uses.
