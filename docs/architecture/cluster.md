@@ -92,7 +92,7 @@ pynixd does not sign the paths that it has from before.
 **A flake or an expression in a volume** builds on the node of the pod. The node
 does not send this build to pynixd.
 
-**A build that a client sends to pynixd** goes to one of four places. The client is
+**A build that a client sends to pynixd** goes to one of these places. The client is
 you, your CI, or the NixOS controller (see the end of this page). pynixd compares the
 places and picks one, as [Build pods](../build-pods.md) describes.
 
@@ -101,6 +101,9 @@ places and picks one, as [Build pods](../build-pods.md) describes.
   a build waits and no builder pod of its system works, pynixd starts one. It does
   not start a second one because the first is busy. It connects to the pod over SSH,
   and replaces each pod after six hours.
+- *A node builder*, a builder pod on every node, when you turn it on. It takes the place
+  of the builder pods above, and build pods then get only what it cannot build.
+  [A build runs on a node builder](node-builder.md) follows one build there.
 - *A build pod*, for one build. The pod opens the connection to pynixd and shows a
   one-time password for this build. Its priority is below zero, so Kubernetes
   removes it when an ordinary pod needs the room. pynixd then builds again.

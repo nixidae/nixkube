@@ -1,0 +1,29 @@
+// One build on a node builder, and where it goes when the kernel ends it for memory.
+// Solid edges: the build. Dashed edges: the result.
+digraph node_builder {
+  rankdir = TB;
+  nodesep = 0.4;
+  ranksep = 0.45;
+  node [shape = box, style = "rounded,filled"];
+
+  client  [label = "A client asks for a build", fillcolor = "#dbeafe"];
+  place   [label = "pynixd picks a node\nwith room for it", fillcolor = "#dcfce7", file = "pkgs/pynixd-nixkube/pynixd_nixkube/central_main.py", symbol = "_main"];
+  wait    [label = "The build waits for a\nnode with twice that\nmemory free", fillcolor = "#dcfce7"];
+  builder [label = "The node builder\nruns the build", fillcolor = "#dcfce7", file = "pkgs/pynixd-nixkube/pynixd_nixkube/builder_main.py", symbol = "_main"];
+  store   [label = "pynixd's store", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+  kill    [label = "The builds of the node reach their limit:\nthe kernel ends one build", fillcolor = "#ede9fe"];
+  why     [label = "Could this node ever\ngive it twice what it held?", shape = diamond, style = filled, fillcolor = "#dcfce7"];
+  pod     [label = "A build pod,\ntwice as large", fillcolor = "#dcfce7", file = "kubenix/build-pods.nix"];
+  fail    [label = "The build fails at\nthe largest pod size", fillcolor = "#fee2e2"];
+
+  client -> place;
+  place -> builder [label = "  inputs\l"];
+  builder -> store [style = dashed, label = "  outputs\l"];
+  builder -> kill;
+  kill -> why;
+  why -> wait [label = "yes: others took\nthe memory  "];
+  wait -> place [constraint = false];
+  why -> pod [label = "  no: it is too large\l"];
+  pod -> store [style = dashed, constraint = false];
+  pod -> fail;
+}

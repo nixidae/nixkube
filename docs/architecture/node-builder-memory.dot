@@ -1,0 +1,41 @@
+// The cgroups of a node with a node builder. A box in a box is a cgroup in a cgroup.
+// Solid edges: who sets a limit or a request. Dashed edges: what it reads.
+digraph node_builder_memory {
+  rankdir = TB;
+  compound = true;
+  nodesep = 0.45;
+  ranksep = 0.55;
+  node [shape = box, style = "rounded,filled"];
+
+  scheduler [label = "The scheduler", fillcolor = "#dbeafe"];
+  kubelet   [label = "The kubelet", fillcolor = "#dbeafe"];
+
+  subgraph cluster_pods {
+    label = "All pods: the limit is the node less what the kubelet reserves";
+    labelloc = b;
+    style = rounded;
+
+    other [label = "Your pods", fillcolor = "#ede9fe"];
+    room  [label = "The placeholder pod\nholds nothing,\nrequests what builds hold", fillcolor = "#dcfce7", file = "kubenix/node-builders.nix"];
+
+    subgraph cluster_builder {
+      label = "The node builder's container: no limit";
+      style = rounded;
+
+      pynixd [label = "The builder's pynixd", fillcolor = "#dcfce7", file = "pkgs/pynixd-nixkube/pynixd_nixkube/builder_main.py", symbol = "_main"];
+
+      subgraph cluster_builds {
+        label = "All builds: the limit that moves";
+        style = "rounded,filled";
+        fillcolor = "#fef3c7";
+        a [label = "Build 1", fillcolor = "#ffffff"];
+        b [label = "Build 2", fillcolor = "#ffffff"];
+      }
+    }
+  }
+
+  kubelet -> other [lhead = cluster_pods, label = "  sets the limit\l"];
+  scheduler -> room [style = dashed, label = "  reads the request\l"];
+  pynixd -> room [constraint = false];
+  pynixd -> a [lhead = cluster_builds, label = "  sets the limit,\l  twice a second\l"];
+}

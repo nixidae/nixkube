@@ -11,6 +11,7 @@ how. This one has the words and the map. You do not need to know Nix.
 csi-volume
 nri-container
 cluster
+node-builder
 ```
 
 ## The words
@@ -54,7 +55,8 @@ About nixkube:
 - **pynixd**: the cluster's own cache and build server. Some pages and options
   call it *central*. nixkube can run without it.
 - **Builder pod** and **build pod**: a builder pod stays and takes many builds. A
-  build pod runs one build and ends.
+  build pod runs one build and ends. A **node builder** is a builder pod that runs on
+  every node.
 - **Bundle**, or `NixKubeBundle`: an object in the cluster that lists the store
   paths of a container for each system. A pod names the bundle and not the paths.
 
@@ -86,6 +88,7 @@ leave out the boxes with a dashed border.
 | What happens when a pod has a nixkube volume? | [A pod starts with a CSI volume](csi-volume.md) |
 | What happens when a container names a store path and has no volume? | [A container starts with NRI](nri-container.md) |
 | How does a node start, where do paths come from, who builds, who deletes? | [The parts in the cluster](cluster.md) |
+| How can builds share a node with my pods? | [A build runs on a node builder](node-builder.md) |
 | How does a pod see only its own paths? | [How a pod sees the store](../store-presentation.md) |
 | What does pynixd do with a build? | [pynixd's architecture pages](https://nixidae.org/pynixd/architecture/index.html) |
 
