@@ -187,6 +187,18 @@ async def build_pod_packages(pod: Pod, gc_root: Path) -> set[Path]:
     return pod_store_paths
 
 
+def _refuse_option_like(kind: str, value: str) -> None:
+    """Refuse a tenant build input that begins with ``-``.
+
+    *store_path* and *flake_ref* become positional arguments of ``nix``. A value
+    that begins with ``-`` is read as an option, not a target, so a tenant could
+    inject build options such as a disabled sandbox or ``--impure`` eval
+    (nixidae/security#33).
+    """
+    if value.startswith("-"):
+        raise BuildError(f"{kind} {value!r} must not begin with '-'")
+
+
 async def build_primary_package(
     store_path: str | None,
     flake_ref: str | None,
@@ -200,10 +212,12 @@ async def build_primary_package(
     ``docs/guides/csi.md`` says. A build that fails tries no other.
     """
     if store_path is not None:
+        _refuse_option_like("store path", store_path)
         logger.debug("building_store_path", store_path=store_path)
         return await build_store_path(store_path, gc_root)
 
     if flake_ref is not None:
+        _refuse_option_like("flake reference", flake_ref)
         logger.debug("building_flake_ref", flake_ref=flake_ref)
         return await build_flake_ref(flake_ref, gc_root)
 

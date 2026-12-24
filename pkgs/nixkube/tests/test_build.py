@@ -12,7 +12,7 @@ import pytest
 from prometheus_client import REGISTRY
 
 from src.errors import BuildError
-from src.nix import build, build_store_path, fetch_packages, open_node_store
+from src.nix import build, build_primary_package, build_store_path, fetch_packages, open_node_store
 from src.nix.build import out_links
 from src.tracing import TRACER
 
@@ -120,6 +120,30 @@ async def test_builds_leave_the_pool_threads_for_other_calls(tmp_path: Path, mon
             tg.cancel_scope.cancel()
     finally:
         server.close()
+
+
+class TestOptionInjection:
+    """A tenant build input that begins with '-' is read by nix as an option, not a target.
+    `build_primary_package` refuses it before any nix runs (nixidae/security#33).
+
+    Without the guard, `flakeRef: "--option sandbox false"` or `storePath: "--impure"` reached
+    the `nix build` argv and ran with the node daemon's identity.
+    """
+
+    async def test_an_option_like_flake_ref_is_refused(self) -> None:
+        with pytest.raises(BuildError, match="must not begin with '-'"):
+            await build_primary_package(None, "--option sandbox false", None, Path("/tmp/gc"))
+
+    async def test_an_option_like_store_path_is_refused(self) -> None:
+        with pytest.raises(BuildError, match="must not begin with '-'"):
+            await build_primary_package("--impure", None, None, Path("/tmp/gc"))
+
+    async def test_a_leading_dash_short_option_is_refused(self) -> None:
+        with pytest.raises(BuildError, match="must not begin with '-'"):
+            await build_primary_package(None, "-I", None, Path("/tmp/gc"))
+
+    async def test_no_primary_source_is_allowed(self) -> None:
+        assert await build_primary_package(None, None, None, Path("/tmp/gc")) is None
 
 
 async def test_the_build_is_a_span_of_the_publish(
