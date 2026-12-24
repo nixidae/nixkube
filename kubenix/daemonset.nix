@@ -18,6 +18,17 @@ in
     enable = (lib.mkEnableOption "node DaemonSet (CSI driver and NRI plugin)") // {
       default = true;
     };
+    criSocket = lib.mkOption {
+      description = ''
+        The path of the container runtime's CRI socket on the nodes. `null`
+        asks each node's kubelet, which needs Kubernetes 1.33 or later: an
+        older kubelet lets no account read its configuration without the
+        right to run commands in every pod.
+      '';
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/run/containerd/containerd.sock";
+    };
     tolerations = lib.mkOption {
       description = ''
         Taints the node DaemonSet tolerates, as a Kubernetes `tolerations`
@@ -217,7 +228,7 @@ in
                 # either side could delete the other's live roots.
                 // lib.optionalAttrs (store == "host") { hostPID = true; }
                 // {
-                  serviceAccountName = "nixkube";
+                  serviceAccountName = "nixkube-node";
                   priorityClassName = "system-node-critical";
                   initContainers = lib.mkNumberedList (
                     lib.optionalAttrs (store != null) { "0" = hostCheck store; }
@@ -414,6 +425,7 @@ in
                           NRI_SWEEP_INTERVAL_SECONDS.value = toString cfg.nri.sweepInterval;
                           HOME.value = "/nix/var/nixkube/root";
                           HOST_MOUNT_PATH.value = cfg.hostMountPath;
+                          KUBE_HOST_IP.valueFrom.fieldRef.fieldPath = "status.hostIP";
                           KUBE_NAMESPACE.valueFrom.fieldRef.fieldPath = "metadata.namespace";
                           KUBE_NODE_NAME.valueFrom.fieldRef.fieldPath = "spec.nodeName";
                           KUBE_POD_IP.valueFrom.fieldRef.fieldPath = "status.podIP";
@@ -431,6 +443,9 @@ in
                         # Unset rather than empty: the apiserver drops an empty value.
                         // lib.optionalAttrs (cfg.nri.storeRequests.namespaces != [ ]) {
                           NRI_STORE_REQUEST_NAMESPACES.value = lib.concatStringsSep "," cfg.nri.storeRequests.namespaces;
+                        }
+                        // lib.optionalAttrs (cfg.node.criSocket != null) {
+                          CRI_SOCKET.value = cfg.node.criSocket;
                         }
                         // lib.optionalAttrs (cfg.tracing.endpoint != null) {
                           OTEL_EXPORTER_OTLP_TRACES_ENDPOINT.value = cfg.tracing.endpoint;

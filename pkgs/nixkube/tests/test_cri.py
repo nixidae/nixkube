@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import anyio
+import httpx
 import pytest
 
 from cri import cri_grpc
@@ -84,3 +85,40 @@ async def test_a_socket_error_still_names_the_socket(monkeypatch: pytest.MonkeyP
 
     with pytest.raises(RuntimeError, match=str(SOCKET)):
         await cri.list_container_ids(SOCKET)
+
+
+def _kubelet(answer: Callable[[httpx.Request], httpx.Response]) -> httpx.AsyncClient:
+    return httpx.AsyncClient(base_url="https://10.0.0.1:10250", transport=httpx.MockTransport(answer))
+
+
+@pytest.mark.asyncio
+async def test_the_kubelet_names_the_runtimes_socket() -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        assert (request.url.path, request.headers["Authorization"]) == ("/configz", "Bearer token")
+        return httpx.Response(200, json={"kubeletconfig": {"containerRuntimeEndpoint": "unix:///run/crio/crio.sock"}})
+
+    async with _kubelet(answer) as client:
+        assert await cri.runtime_endpoint(client, "token") == "unix:///run/crio/crio.sock"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(403, text="Forbidden"),
+        httpx.Response(200, text="not json"),
+        httpx.Response(200, json={"kubeletconfig": {}}),
+        httpx.Response(200, json={"kubeletconfig": {"containerRuntimeEndpoint": ""}}),
+        httpx.Response(200, json=[]),
+    ],
+)
+async def test_a_kubelet_that_does_not_say_names_the_option(response: httpx.Response) -> None:
+    async with _kubelet(lambda _request: response) as client:
+        with pytest.raises(RuntimeError, match=r"nixkube\.node\.criSocket"):
+            await cri.runtime_endpoint(client, "token")
+
+
+@pytest.mark.asyncio
+async def test_the_option_asks_nobody(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cri, "CRI_SOCKET", "unix:///run/k3s/containerd/containerd.sock")
+    assert await cri.get_cri_socket() == Path("/run/k3s/containerd/containerd.sock")

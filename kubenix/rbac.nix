@@ -11,7 +11,9 @@ in
 {
   config = lib.mkIf cfg.enable {
     kubernetes.resources.none = {
-      ClusterRole.nixkube = {
+      # The node DaemonSet's account. It holds this role and nothing in the
+      # namespace: the node pod builds for tenants.
+      ClusterRole.nixkube-node = {
         metadata.labels = cfg.labels;
         rules = [
           {
@@ -28,12 +30,91 @@ in
             resources = [ "nixkubebundles" ];
             verbs = [ "get" ];
           }
-          # Kubelet configz via API server proxy for CRI socket discovery
+          # The kubelet's own `/configz`, for the CRI socket. Not
+          # `nodes/proxy`: the kubelet takes that for a command in any pod.
           {
             apiGroups = [ "" ];
-            resources = [ "nodes/proxy" ];
+            resources = [ "nodes/configz" ];
             verbs = [ "get" ];
           }
+          # The host check, the userns probe and NRI label their own node.
+          # `ValidatingAdmissionPolicy.nixkube-node` refuses any other.
+          {
+            apiGroups = [ "" ];
+            resources = [ "nodes" ];
+            verbs = [
+              "get"
+              "list"
+              "patch"
+            ];
+          }
+          # Report events using events.k8s.io/v1 API across all namespaces
+          {
+            apiGroups = [ "events.k8s.io" ];
+            resources = [ "events" ];
+            verbs = [
+              "get"
+              "list"
+              "create"
+              "patch"
+            ];
+          }
+        ];
+      };
+      ClusterRoleBinding.nixkube-node = {
+        metadata.labels = cfg.labels;
+        subjects = lib.mkNamedList {
+          nixkube-node = {
+            kind = "ServiceAccount";
+            inherit (cfg) namespace;
+          };
+        };
+        roleRef = {
+          kind = "ClusterRole";
+          name = "nixkube-node";
+          apiGroup = "rbac.authorization.k8s.io";
+        };
+      };
+
+      # RBAC cannot say "its own node". The token says which node its pod is on.
+      ValidatingAdmissionPolicy.nixkube-node = {
+        metadata.labels = cfg.labels;
+        spec = {
+          failurePolicy = "Fail";
+          matchConstraints.resourceRules = [
+            {
+              apiGroups = [ "" ];
+              apiVersions = [ "v1" ];
+              operations = [ "UPDATE" ];
+              resources = [ "nodes" ];
+            }
+          ];
+          matchConditions = [
+            {
+              name = "from-the-node-daemonset";
+              expression = "request.userInfo.username == 'system:serviceaccount:${cfg.namespace}:nixkube-node'";
+            }
+          ];
+          validations = [
+            {
+              expression = "request.name in request.userInfo.extra[?'authentication.kubernetes.io/node-name'].orValue([])";
+              message = "a nixkube node pod changes its own node alone";
+            }
+          ];
+        };
+      };
+      ValidatingAdmissionPolicyBinding.nixkube-node = {
+        metadata.labels = cfg.labels;
+        spec = {
+          policyName = "nixkube-node";
+          validationActions = [ "Deny" ];
+        };
+      };
+
+      # The controllers beside pynixd.
+      ClusterRole.nixkube = {
+        metadata.labels = cfg.labels;
+        rules = [
           # Builder manager discovers cluster node architectures, and writes
           # the probe result back as a label and an annotation.
           {
@@ -88,7 +169,11 @@ in
       };
     };
     kubernetes.resources.${cfg.namespace} = {
+      # The init Job, which makes the Secrets, and pynixd with its controllers.
       ServiceAccount.nixkube = {
+        metadata.labels = cfg.labels;
+      };
+      ServiceAccount.nixkube-node = {
         metadata.labels = cfg.labels;
       };
 

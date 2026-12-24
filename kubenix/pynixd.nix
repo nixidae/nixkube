@@ -828,7 +828,8 @@ in
             "prometheus.io/path" = "/metrics";
           };
           spec = {
-            serviceAccountName = "nixkube";
+            # A builder calls no Kubernetes API, and it runs builds.
+            automountServiceAccountToken = false;
             restartPolicy = "Never";
             nodeSelector."nixkube/userns" = "true";
             affinity = {

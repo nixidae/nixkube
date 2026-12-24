@@ -110,8 +110,9 @@ What each mount path gives a pod. `ro` and `rw` are the NRI modes.
   with zero layers ("mkdirat rootfs/proc"), with or without nixkube.
   Lillecarl/containerd#2 fixes it. CRI-O is not affected.
 - nixkube finds the runtime's socket from the kubelet's `configz`
-  (`containerRuntimeEndpoint`), through the API server. It needs RBAC on
-  `nodes/proxy`.
+  (`containerRuntimeEndpoint`), which it asks directly. It needs RBAC on
+  `nodes/configz`, which the kubelet knows from Kubernetes 1.33. On an older
+  cluster, set `nixkube.node.criSocket`.
 
 ## NRI
 

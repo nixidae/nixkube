@@ -1,20 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0
 
-import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Final
 
 import anyio
 import grpclib.client
-import kr8s
+import httpx
 import structlog
+from kr8s.asyncio.objects import Node
 
 from cri import cri_grpc, cri_pb2
 
-from .constants import CRI_LIST_TIMEOUT_SECONDS
+from .constants import CRI_LIST_TIMEOUT_SECONDS, CRI_SOCKET, KUBE_HOST_IP, KUBE_NODE_NAME
 
 logger = structlog.get_logger("nixkube.cri")
+
+TOKEN: Final = Path("/var/run/secrets/kubernetes.io/serviceaccount/token")
+KUBELET_TIMEOUT_SECONDS: Final = 10.0
 
 
 @asynccontextmanager
@@ -27,44 +31,46 @@ async def cri_channel(cri_socket: Path) -> AsyncIterator[grpclib.client.Channel]
         channel.close()
 
 
-async def get_cri_socket() -> Path:
+async def runtime_endpoint(client: httpx.AsyncClient, token: str) -> str:
+    """The kubelet's own `containerRuntimeEndpoint`, from its `/configz`.
+
+    From the kubelet, not through the API server's node proxy: that asks for `nodes/proxy`, and the kubelet takes
+    `nodes/proxy` for a command in any pod. Raises RuntimeError without an answer.
     """
-    Get the CRI socket path for the node via kubelet configz.
-
-    Queries the kubelet's containerRuntimeEndpoint through the Kubernetes API server
-    proxy (/api/v1/nodes/{node-name}/proxy/configz). This is the authoritative source
-    of the container runtime configuration.
-
-    Returns the CRI socket as a Path object (e.g., Path("unix:///var/run/containerd/containerd.sock"))
-
-    Raises RuntimeError if unable to query the API server or parse the response.
-    """
-    node_name = os.environ.get("KUBE_NODE_NAME")
-    if not node_name:
-        raise RuntimeError("KUBE_NODE_NAME environment variable not set")
-
     try:
-        api = await kr8s.asyncio.api()
-        async with api.call_api(
-            "GET",
-            url=f"nodes/{node_name}/proxy/configz",
-        ) as response:
-            config = response.json()
-            endpoint = config.get("kubeletconfig", {}).get("containerRuntimeEndpoint")
+        response = await client.get("/configz", headers={"Authorization": f"Bearer {token}"})
+        response.raise_for_status()
+        endpoint = response.json()["kubeletconfig"]["containerRuntimeEndpoint"]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
+        raise RuntimeError(
+            f"the kubelet at {client.base_url} did not say where the container runtime listens ({error!r});"
+            " nixkube.node.criSocket names it"
+        ) from error
+    if not isinstance(endpoint, str) or not endpoint:
+        raise RuntimeError("the kubelet names no containerRuntimeEndpoint; nixkube.node.criSocket names it")
+    return endpoint
 
-            if not endpoint:
-                raise RuntimeError("containerRuntimeEndpoint not found in kubelet configz")
 
-            # Strip unix:// prefix if present
-            endpoint = endpoint.removeprefix("unix://")
+async def get_cri_socket() -> Path:
+    """The CRI socket's path on the node: `nixkube.node.criSocket`, or what the kubelet says it uses.
 
-            logger.info("cri_socket_discovered", socket=endpoint)
-            return Path(endpoint)
-
-    except RuntimeError:
-        raise
-    except Exception as e:
-        raise RuntimeError(f"Failed to query kubelet configz for node {node_name}: {e}") from e
+    Raises RuntimeError when neither names one.
+    """
+    if CRI_SOCKET:
+        return Path(CRI_SOCKET.removeprefix("unix://"))
+    if not KUBE_HOST_IP:
+        raise RuntimeError("KUBE_HOST_IP environment variable not set")
+    node = await Node.get(KUBE_NODE_NAME)
+    port = node.raw["status"]["daemonEndpoints"]["kubeletEndpoint"]["Port"]
+    host = f"[{KUBE_HOST_IP}]" if ":" in KUBE_HOST_IP else KUBE_HOST_IP
+    # Unverified: a kubelet's serving certificate is self-signed by default. The address is the pod's own node.
+    async with httpx.AsyncClient(
+        base_url=f"https://{host}:{port}", verify=False, timeout=KUBELET_TIMEOUT_SECONDS, trust_env=False
+    ) as client:
+        endpoint = await runtime_endpoint(client, (await anyio.Path(TOKEN).read_text()).strip())
+    socket = Path(endpoint.removeprefix("unix://"))
+    logger.info("cri_socket_discovered", socket=str(socket))
+    return socket
 
 
 async def list_container_ids(cri_socket: Path) -> set[str]:

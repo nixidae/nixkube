@@ -1313,7 +1313,7 @@ let
       # `$rules` is bound before the map, because inside `map` the input is
       # the triple being tested and not the document.
       missing=$(jq -r '
-        [ (.items // [.])[] | select(.kind == "ClusterRole") | .rules[] ] as $rules
+        [ (.items // [.])[] | select(.kind == "ClusterRole" and .metadata.name == "nixkube") | .rules[] ] as $rules
         | def granted($group; $resource; $verb):
             [ $rules[]
               | select(.apiGroups | index($group))

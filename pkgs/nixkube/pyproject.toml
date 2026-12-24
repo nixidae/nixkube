@@ -43,6 +43,8 @@ dependencies = [
   # httpx and kr8s.
   "h11",
   "cryptography",
+  # The kubelet's `/configz` (`cri.py`). kr8s speaks to the API server alone.
+  "httpx",
 ]
 
 [project.scripts]

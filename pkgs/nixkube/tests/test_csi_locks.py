@@ -11,9 +11,9 @@ from types import SimpleNamespace
 import anyio
 import pytest
 import structlog
+from kr8s.asyncio.objects import Pod
 
 from csi import csi_pb2
-from kr8s.asyncio.objects import Pod
 from src.csi import server
 from src.csi.server import KeyedLocks, NodeServicer
 

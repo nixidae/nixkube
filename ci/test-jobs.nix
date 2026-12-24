@@ -21,6 +21,8 @@ rec {
     "env-ssl"
     "nri-hello-ro"
     "nri-hello-rw"
+    # Finishes sandboxed or not: `check_sandbox` in nix/uml/ci.py reads which.
+    "sandbox-probe"
   ];
 
   # The ones that have to *not* finish.

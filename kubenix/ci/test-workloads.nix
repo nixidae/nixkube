@@ -18,6 +18,15 @@ let
 
   subPath = spath: lib.removePrefix "/" (toString spath);
 
+  # What the node container has that a build must not see, after the control.
+  sandboxProbePaths = [
+    "/etc/passwd"
+    "/etc/nix-key"
+    "/etc/ssh-key"
+    "/var/run/secrets/kubernetes.io/serviceaccount"
+    "/host"
+  ];
+
   containers = lib.mkNamedList {
     hello = {
       image = "ghcr.io/nixidae/nixkube/scratch:1.0.2";
@@ -308,6 +317,61 @@ in
                   secret = builtins.readFile "/etc/nix-key/nix_ed25519";
                 in
                 builtins.seq (builtins.stringLength secret) pkgs.hello-unfree
+              '';
+          };
+        };
+      };
+    };
+
+    # The build of a tenant expression runs in Nix's sandbox. This one's
+    # program prints which of these paths its builder saw; `check_sandbox` in
+    # nix/uml/ci.py reads the log. `/etc/passwd` is the control: the sandbox
+    # has one. It has `expr-hello`'s inputs, so the cache guest serves it.
+    Job.sandbox-probe = {
+      metadata.labels = labels // {
+        "app.kubernetes.io/component" = "ci-test";
+      };
+      spec.template.spec = {
+        restartPolicy = "Never";
+        containers = lib.mkNamedList {
+          hello = {
+            image = "ghcr.io/nixidae/nixkube/scratch:1.0.2";
+            command = [ "sandbox-probe" ];
+            volumeMounts = lib.mkNamedList {
+              nixkube = {
+                mountPath = "/nix";
+                subPath = "nix";
+              };
+            };
+          };
+        };
+        volumes = lib.mkNamedList {
+          nixkube.csi = {
+            driver = "nixkube";
+            readOnly = true;
+            volumeAttributes.nixExpr = # nix
+              ''
+                let
+                  nixpkgs = builtins.fetchTree {
+                    type = "github";
+                    owner = "${pin.owner}";
+                    repo = "${pin.repo}";
+                    rev = "${pin.rev}";
+                  };
+                  pkgs = import nixpkgs { config = { allowUnfree = true; }; };
+                in
+                pkgs.hello-unfree.overrideAttrs (_: {
+                  installPhase = '''
+                    mkdir -p $out/bin
+                    {
+                      echo "#!${"$"}{pkgs.runtimeShell}"
+                      for path in ${lib.concatStringsSep " " sandboxProbePaths}; do
+                        if [ -e "$path" ]; then echo "echo saw $path"; else echo "echo missed $path"; fi
+                      done
+                    } > $out/bin/sandbox-probe
+                    chmod +x $out/bin/sandbox-probe
+                  ''';
+                })
               '';
           };
         };

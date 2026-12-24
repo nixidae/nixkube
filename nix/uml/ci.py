@@ -35,6 +35,7 @@ from kr8s.asyncio.objects import (
     Node,
     PersistentVolumeClaim,
     Pod,
+    PodTemplate,
     Secret,
     Service,
     StatefulSet,
@@ -159,6 +160,152 @@ async def check_store_server(api: kr8s.asyncio.Api, server: str) -> None:
             f"pynixd on {socket} has no healthy local store: {stores}"
         )
     print(f"[test] {server} serves the node's store, in {pod.name}")
+
+
+async def check_sandbox(api: kr8s.asyncio.Api) -> None:
+    """A tenant expression's builder sees the sandbox's `/etc/passwd` and nothing of the node container."""
+    [pod] = [
+        p
+        for p in await listed(Pod, api, namespace=NAMESPACE, label_selector={"job-name": "sandbox-probe"})
+        if raw(p)["status"].get("phase") == "Succeeded"
+    ]
+    said = [line.split(" ", 1) for line in (await logs(pod)).splitlines() if line]
+    saw = [path for verdict, path in said if verdict == "saw"]
+    missed = [path for verdict, path in said if verdict == "missed"]
+    assert missed, f"the probe tested no path: {said}"
+    assert saw == ["/etc/passwd"], f"a build on the node saw {saw}, and missed {missed}"
+    print(f"[test] a build on the node saw {saw}, and missed {missed}")
+
+
+async def check_fence(api: kr8s.asyncio.Api) -> None:
+    """The expression that reads a node key is refused for that read, not for an unrelated failure."""
+    notes = [
+        str(raw(e).get("message"))
+        for e in await listed(Event, api, namespace=NAMESPACE)
+        if raw(e)["involvedObject"].get("name", "").startswith("secret-expr-hello-")
+    ]
+    refused = [note for note in notes if "/etc/nix-key/nix_ed25519" in note and "restricted mode" in note]
+    assert refused, "no event says that the fence refused the read:\n" + "\n".join(notes)
+    print("[test] the fence refused the read of a node key")
+
+
+# What the account of a pod that builds for a tenant must not hold: the verbs, then the resource.
+FORBIDDEN = (
+    (("get", "list", "create", "update", "patch", "delete"), "secrets", ""),
+    (("create", "update", "patch", "delete"), "configmaps", ""),
+    (("create", "update", "patch", "delete"), "pods", ""),
+    (("create", "get"), "pods", "exec"),
+    (("create",), "serviceaccounts", "token"),
+    # The kubelet takes either verb for a command in any pod of the node.
+    (("get", "create"), "nodes", "proxy"),
+)
+
+
+async def allowed(api: kr8s.asyncio.Api, account: str, verb: str, resource: str, sub: str, group: str = "") -> bool:
+    """Whether the API server lets *account* of nixkube's namespace do this there."""
+    attributes = {"namespace": NAMESPACE, "verb": verb, "resource": resource, "subresource": sub, "group": group}
+    review = {
+        "apiVersion": "authorization.k8s.io/v1",
+        "kind": "SubjectAccessReview",
+        "spec": {
+            "user": f"system:serviceaccount:{NAMESPACE}:{account}",
+            "groups": ["system:serviceaccounts", f"system:serviceaccounts:{NAMESPACE}", "system:authenticated"],
+            "resourceAttributes": attributes,
+        },
+    }
+    async with api.call_api(
+        "POST", version="authorization.k8s.io/v1", url="subjectaccessreviews", json=review
+    ) as response:
+        return bool(response.json()["status"]["allowed"])
+
+
+async def check_accounts(api: kr8s.asyncio.Api) -> None:
+    """A pod that builds for a tenant holds no token, or one that can neither read nor change what the cluster
+    trusts. The pods: each node DaemonSet's, and the builder Jobs' template."""
+    specs = {
+        f"DaemonSet/{d.name}": raw(d)["spec"]["template"]["spec"]
+        for d in await listed(
+            DaemonSet, api, namespace=NAMESPACE, label_selector={"app.kubernetes.io/component": "node"}
+        )
+    } | {
+        f"PodTemplate/{t.name}": raw(t)["template"]["spec"]
+        for t in await listed(PodTemplate, api, namespace=NAMESPACE)
+        if t.name == "nixkube-builder"
+    }
+    assert specs, "no pod that builds for a tenant"
+    # The control: the account that makes the secrets can, so a review that always says no fails here.
+    assert await allowed(api, "nixkube", "create", "secrets", ""), "the review denies what the init Job does"
+    held = []
+    for name, spec in specs.items():
+        if spec.get("automountServiceAccountToken") is False:
+            continue
+        account = spec.get("serviceAccountName", "default")
+        held += [
+            f"{name} ({account}): {verb} {'/'.join(filter(None, (resource, sub)))}"
+            for verbs, resource, sub in FORBIDDEN
+            for verb in verbs
+            if await allowed(api, account, verb, resource, sub)
+        ]
+        # A Job starts a pod with any account of the namespace.
+        if await allowed(api, account, "create", "jobs", "", group="batch"):
+            held.append(f"{name} ({account}): create jobs")
+    assert not held, "a pod that builds for a tenant holds:\n" + "\n".join(held)
+    print(f"[test] {', '.join(sorted(specs))} hold no power over the cluster's trust")
+
+
+OTHER_NODE = "another-node"
+
+
+async def check_own_node(api: kr8s.asyncio.Api) -> None:
+    """The node pod's token changes the pod's own Node, and no other."""
+    pods = await listed(Pod, api, namespace=NAMESPACE, label_selector={"app.kubernetes.io/component": "node"})
+    [pod] = [p for p in pods if pod_state(raw(p)) == "Running"]
+    # The taint keeps every pod of the deployment off it.
+    taint = {"key": "nixkube-test/absent", "effect": "NoSchedule"}
+    other = Node(
+        {"apiVersion": "v1", "kind": "Node", "metadata": {"name": OTHER_NODE}, "spec": {"taints": [taint]}}, api=api
+    )
+
+    async def patched(name: str) -> str:
+        curl = (
+            "d=/var/run/secrets/kubernetes.io/serviceaccount; curl -s --cacert $d/ca.crt"
+            ' -H "Authorization: Bearer $(cat $d/token)" -H "Content-Type: application/merge-patch+json"'
+            """ -X PATCH -d '{"metadata":{"annotations":{"nixkube-test/patched":"yes"}}}'"""
+            f" https://$KUBERNETES_SERVICE_HOST:$KUBERNETES_SERVICE_PORT/api/v1/nodes/{name}"
+        )
+        return (await pod.exec(["sh", "-c", curl], container="nix-node")).stdout.decode()
+
+    own = raw(pod)["spec"]["nodeName"]
+    await other.create()
+    try:
+        assert json.loads(await patched(own))["kind"] == "Node", f"the node pod cannot change {own}"
+        answer = json.loads(await patched(OTHER_NODE))
+        assert answer["kind"] == "Status" and answer["code"] in (403, 422), f"it changed {OTHER_NODE}: {answer}"
+        assert "its own node alone" in answer["message"], answer
+    finally:
+        await other.delete()
+    print(f"[test] the token of {pod.name} changes {own}, and not {OTHER_NODE}")
+
+
+async def check_hook_sockets(api: kr8s.asyncio.Api, cp: Machine) -> None:
+    """Only root reaches the sockets the NRI hook reports through. The NRI jobs show that the hook does."""
+    pods = await listed(Pod, api, namespace=NAMESPACE, label_selector={"app.kubernetes.io/component": "node"})
+    [pod] = [p for p in pods if pod_state(raw(p)) == "Running"]
+    spec = raw(pod)["spec"]
+    [volume] = [
+        m["name"]
+        for c in spec["containers"]
+        if c["name"] == "nix-node"
+        for m in c["volumeMounts"]
+        if m["mountPath"] == "/nix"
+    ]
+    [root] = [v["hostPath"]["path"] for v in spec["volumes"] if v["name"] == volume]
+    found = await cp.succeed(f"find {root}/var/nixkube -maxdepth 2 -type s -name 'wait-*.sock'")
+    sockets = found.stdout.split()
+    assert len(sockets) == 2, f"expected the hook's two sockets, found {sockets}"
+    for socket in sockets:
+        await cp.fail(f"setpriv --reuid 65534 --regid 65534 --clear-groups test -e {socket}")
+    print(f"[test] only root reaches {', '.join(sockets)}")
 
 
 async def check_copied_to_pynixd(api: kr8s.asyncio.Api, cp: Machine) -> None:
@@ -1013,6 +1160,11 @@ async def test(vms: Machines) -> None:
     assert mounts, "the jobs completed and the CSI driver reported no NixVolumeMount"
     print(f"[test] the CSI driver reported {len(mounts)} NixVolumeMount events")
 
+    await check_sandbox(api)
+    await check_fence(api)
+    await check_accounts(api)
+    await check_own_node(api)
+    await check_hook_sockets(api, cp)
     await check_store_server(api, settings["storeServer"])
     if settings["pynixd"]:
         await check_copied_to_pynixd(api, cp)
