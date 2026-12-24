@@ -23,7 +23,7 @@ import anyio
 import huggorm
 import structlog
 
-from ..constants import NIX_BUILD_TIMEOUT, NODE_CLI_BUILDS, NODE_STORE_BUILDS
+from ..constants import NIX_BUILD_TIMEOUT, NODE_CLI_BUILDS, NODE_COMPOSEFS_BUILDS, NODE_STORE_BUILDS
 from ..errors import BuildError, CommandTimeoutError, SubprocessError
 from ..metrics import NIX_BUILD_DURATION, NIX_BUILDS
 from ..store import extract_store_name, extract_store_paths
@@ -44,6 +44,7 @@ NIX_EXPR_ALLOWED_URIS: Final = "github: gitlab: sourcehut:"
 
 _slots: anyio.CapacityLimiter | None = None
 _cli_slots: anyio.CapacityLimiter | None = None
+_composefs_slots: anyio.CapacityLimiter | None = None
 
 
 def _build_slots() -> anyio.CapacityLimiter:
@@ -57,13 +58,26 @@ def _build_slots() -> anyio.CapacityLimiter:
 
 
 def _cli_build_slots() -> anyio.CapacityLimiter:
-    """At most `NODE_CLI_BUILDS` `nix build` evaluator subprocesses run at
-    once. A cancelled `run_console` kills and reaps its child, so this bounds
+    """At most `NODE_CLI_BUILDS` tenant `nix build` evaluator subprocesses run
+    at once: the pool for a tenant-controlled `flakeRef` or `nixExpr`. A
+    cancelled `run_console` kills and reaps its child, so this bounds
     processes, not just slots. The wait for a slot is cancellable."""
     global _cli_slots  # noqa: PLW0603 -- one limiter per process, made on first use inside the loop
     if _cli_slots is None:
         _cli_slots = anyio.CapacityLimiter(NODE_CLI_BUILDS)
     return _cli_slots
+
+
+def _composefs_build_slots() -> anyio.CapacityLimiter:
+    """At most `NODE_COMPOSEFS_BUILDS` composefs image builds run at once. The
+    composefs expression is node-written and every mount needs it, so it gets a
+    pool apart from the tenant one: a tenant fan-out that fills
+    `_cli_build_slots` cannot then block an unrelated mount's image build, and
+    a storePath mount never waits on a tenant build (nixidae/security#36)."""
+    global _composefs_slots  # noqa: PLW0603 -- one limiter per process, made on first use inside the loop
+    if _composefs_slots is None:
+        _composefs_slots = anyio.CapacityLimiter(NODE_COMPOSEFS_BUILDS)
+    return _composefs_slots
 
 
 def out_links(out_link: Path, count: int) -> list[Path]:
@@ -112,16 +126,17 @@ async def _run_nix_build(
     timeout_msg: str,
     error_msg: str,
     kind: str,
+    slots: anyio.CapacityLimiter,
 ) -> Path:
     """Run `nix build` with given args and translate errors to BuildError.
 
-    The build runs under `_cli_build_slots`, so at most `NODE_CLI_BUILDS`
-    evaluator subprocesses run at once. `kind` says which volume attribute
-    asked for this build. It is a metric label, so it is one of a fixed few
-    words and never the path itself.
+    `slots` is the pool this build holds while it runs: the tenant pool for a
+    `flakeRef`/`nixExpr`, the composefs pool for an image. A cancelled run
+    kills and reaps its child, so a slot bounds a process. `kind` says which
+    volume attribute asked for this build. It is a metric label, so it is one
+    of a fixed few words and never the path itself.
     """
     started = time.monotonic()
-    slots = _cli_build_slots()
     try:
         with anyio.fail_after(timeout):
             await slots.acquire()
@@ -174,6 +189,7 @@ async def build_flake_ref(
         timeout_msg=f"Build timeout for flake {flake_ref} after {timeout}s",
         error_msg=f"Failed to build flake {flake_ref}",
         kind="flake_ref",
+        slots=_cli_build_slots(),
     )
 
 
@@ -226,6 +242,7 @@ async def build_nix_expr(
                 'flake-style forge reference such as fetchTree { type = "github"; ... }'
             ),
             kind="nix_expr",
+            slots=_cli_build_slots(),
         )
 
 

@@ -127,7 +127,9 @@ class TestConcurrentBuildCap:
     """`flakeRef` and `nixExpr` build through one `nix build` evaluator
     subprocess each, with no memory limit on the node pod. `_cli_build_slots`
     bounds them, so a tenant fanning out pods with distinct expressions cannot
-    run unbounded evaluators and starve the node (nixidae/security#36)."""
+    run unbounded evaluators and starve the node. composefs images build
+    through a pool of their own, so a tenant fan-out never blocks an unrelated
+    mount's image or a storePath mount (nixidae/security#36)."""
 
     async def test_distinct_builds_do_not_exceed_the_cap(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         cap = 3
@@ -184,6 +186,42 @@ class TestConcurrentBuildCap:
             await held.wait()
             with pytest.raises(BuildError, match="no free build slot"):
                 await build.build_flake_ref("flake#queued", tmp_path / "queued", timeout=0.05)
+            tg.cancel_scope.cancel()
+
+    async def test_a_composefs_build_proceeds_while_tenant_slots_are_full(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """composefs holds a pool apart from the tenant one. With the tenant
+        pool full of hung builds, a composefs image still builds, so a
+        storePath mount (which needs its image) never waits on a tenant build.
+        Shared pools would queue it and `fail_after` would fire."""
+        monkeypatch.setattr(build, "_cli_slots", anyio.CapacityLimiter(1))
+        monkeypatch.setattr(build, "_composefs_slots", anyio.CapacityLimiter(1))
+        image = "/nix/store/" + "0" * 32 + "-img"
+        tenant_running = anyio.Event()
+
+        async def fake(*args: object, **_kwargs: object) -> SubprocessResult:
+            if any("composefs-img" in str(arg) for arg in args):
+                return SubprocessResult(0, image, "", "", 0.0)
+            tenant_running.set()
+            await anyio.sleep_forever()
+            raise AssertionError  # unreachable
+
+        monkeypatch.setattr(build, "try_console", fake)
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(build_primary_package, None, "flake#held", None, tmp_path / "held")
+            await tenant_running.wait()
+            with anyio.fail_after(2):
+                out = await build._run_nix_build(
+                    ["--print-out-paths", "composefs-img"],
+                    timeout=5,
+                    timeout_msg="composefs timeout",
+                    error_msg="composefs failed",
+                    kind="composefs_image",
+                    slots=build._composefs_build_slots(),
+                )
+            assert out == Path(image)
             tg.cancel_scope.cancel()
 
 

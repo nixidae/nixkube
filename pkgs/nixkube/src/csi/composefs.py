@@ -42,7 +42,7 @@ from ..constants import CSI_ROOT, MNT_DETACH, MS_RDONLY, NIX_BUILD_TIMEOUT
 from ..errors import MountError
 from ..metrics import COMPOSEFS_AVAILABLE
 from ..mountattr import UserNamespace, bind_idmapped, own_upper
-from ..nix.build import _run_nix_build
+from ..nix.build import _composefs_build_slots, _run_nix_build
 from . import loop
 
 logger = structlog.get_logger("nixkube.csi.composefs")
@@ -125,6 +125,7 @@ async def build_image(roots: set[Path], primary: Path | None, out_link: Path) ->
         timeout_msg=f"composefs image timeout after {NIX_BUILD_TIMEOUT}s",
         error_msg="Failed to build the volume's composefs image",
         kind="composefs_image",
+        slots=_composefs_build_slots(),
     )
 
 

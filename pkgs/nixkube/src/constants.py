@@ -71,15 +71,21 @@ NIX_BUILD_TIMEOUT: float = _parse_float_env("NIX_BUILD_TIMEOUT", "300")
 NODE_STORE_THREADS: int = _parse_int_env("NODE_STORE_THREADS", "32")
 NODE_STORE_BUILDS: int = _parse_int_env("NODE_STORE_BUILDS", "24")
 
-# A tenant `flakeRef` or `nixExpr`, and every composefs image, builds through
-# one `nix build` subprocess: a full evaluator in the node pod, which has no
-# memory limit. A tenant that fans out pods with distinct expressions runs one
-# evaluator per pod, so without a cap the node thrashes and every other
-# tenant's mount on the node waits (nixidae/security#36). This bounds the
-# concurrent evaluator subprocesses. It is below `NODE_STORE_BUILDS` because an
-# evaluator is heavier than a daemon realisation. A guest memory measurement
-# can tune it; override with NODE_CLI_BUILDS.
+# A tenant `flakeRef` or `nixExpr` builds through one `nix build` subprocess:
+# a full evaluator in the node pod, which has no memory limit. A tenant that
+# fans out pods with distinct expressions runs one evaluator per pod, so
+# without a cap the node thrashes (nixidae/security#36). This bounds the
+# concurrent tenant evaluator subprocesses. It is below `NODE_STORE_BUILDS`
+# because an evaluator is heavier than a daemon realisation. A guest memory
+# measurement can tune it; override with NODE_CLI_BUILDS.
 NODE_CLI_BUILDS: int = _parse_int_env("NODE_CLI_BUILDS", "8")
+
+# Every composefs mount builds its image through a `nix build` too. The image
+# expression is node-written, and every presentation-composefs mount needs it,
+# so it gets a pool apart from the tenant one: a tenant fan-out that fills
+# NODE_CLI_BUILDS must not block an unrelated mount's image, and a storePath
+# mount must never wait on a tenant build. Override with NODE_COMPOSEFS_BUILDS.
+NODE_COMPOSEFS_BUILDS: int = _parse_int_env("NODE_COMPOSEFS_BUILDS", "8")
 
 NAMESPACE = os.environ.get("KUBE_NAMESPACE", "nixkube")
 
