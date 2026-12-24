@@ -71,6 +71,12 @@ let
   # the scrape discovery all have to name the same number.
   pynixdHttpPort = 8080;
 
+  # Two replicas share one store: a PostgreSQL lease picks the one that serves, and it points the
+  # selector-less Services at itself (pynixd's docs/design/kubernetes-ha-routing.md).
+  ha = cfg.pynixd.replicas > 1;
+  haServices = [ "pynixd" ] ++ lib.optional (cfg.pynixd.loadBalancerPort != null) "pynixd-lb";
+  localStore = cfg.pynixd.controller.settings.stores.local or { };
+
   pynixdLabels = cfg.labels // {
     "app.kubernetes.io/component" = "pynixd";
   };
@@ -224,6 +230,17 @@ in
         type = lib.types.ints.positive;
         default = 60;
       };
+    };
+    replicas = lib.mkOption {
+      description = ''
+        pynixd pods. Above one they are an HA pair: the local store needs a
+        `bucket` and a PostgreSQL database with a `lease`
+        (`controller.settings.stores.local`). The lease holder serves and
+        writes the EndpointSlices of the `pynixd` Services; the other pod
+        waits. Every pod gets its own PVC, for the closure it boots from.
+      '';
+      type = lib.types.ints.positive;
+      default = 1;
     };
     storageClassName = lib.mkOption {
       description = "StorageClass for the pynixd PVC. null uses the cluster's default StorageClass.";
@@ -420,6 +437,13 @@ in
         ++ lib.optional cfg.pynixd.trustClusterKey "/etc/ssh-dynauth/authorized_keys";
       })
       config.nixkube.pynixd.settings
+      (lib.mkIf ha {
+        stores.local.postgres.lease.kubernetes = {
+          services = haServices;
+          # The container's port: pynixd listens on 22 (`PYNIXD_SSH_PORT`).
+          ports.ssh = 22;
+        };
+      })
     ];
     # shared settings -> builder settings
     nixkube.pynixd.builder.settings = lib.mkMerge [
@@ -456,6 +480,11 @@ in
     };
 
     assertions = [
+      {
+        assertion =
+          !ha || ((localStore.postgres.lease or null) != null && (localStore.bucket or null) != null);
+        message = "nixkube.pynixd.replicas > 1 needs controller.settings.stores.local.bucket and stores.local.postgres.lease: two pods serve one store only through a shared bucket and database, and the lease picks the one that writes.";
+      }
       {
         assertion = cfg.buildPods.enable;
         message = "nixkube.pynixd needs nixkube.buildPods.enable: a builder pod runs no Nix daemon, and pynixd sandboxes its builds under the seccomp profile the node DaemonSet installs (nixidae/nixidae#1855). Under RuntimeDefault, Nix's daemon built with no sandbox, silently (measured on sg1). For the profile alone, with no build pods: buildPods = { enable = true; builds = false; }.";
@@ -504,7 +533,7 @@ in
         metadata.annotations."nixkube/discard" = "true";
         spec = {
           serviceName = "pynixd";
-          replicas = 1;
+          inherit (cfg.pynixd) replicas;
           selector.matchLabels = pynixdLabels;
           template = {
             metadata.labels = pynixdLabels;
@@ -621,37 +650,43 @@ in
                     "pynixd-nixkube-central"
                   ];
                   inherit image;
-                  env = lib.mkNamedList {
-                    PYNIXD_ENABLED.value = lib.boolToString cfg.pynixd.enable;
-                    # PYNIXD_SSH_HOST is deliberately absent. It is set in
-                    # config.json instead -- see nixkube.pynixd.settings above.
-                    PYNIXD_SSH_PORT.value = "22";
-                    PYNIXD_HTTP_PORT.value = toString pynixdHttpPort;
-                    PYNIXD_SSH_HOST_KEY.value = "/etc/ssh-key/id_ed25519";
-                    HOME.value = "/data/var/nixkube/root";
-                    PYNIXD_KUBE_NAMESPACE.valueFrom.fieldRef.fieldPath = "metadata.namespace";
-                    # Each build pod names this pod as its owner, so the build pods go when it does.
-                    PYNIXD_POD_NAME.valueFrom.fieldRef.fieldPath = "metadata.name";
-                    PYNIXD_POD_UID.valueFrom.fieldRef.fieldPath = "metadata.uid";
-                    PYNIXD_POD_NAMESPACE.valueFrom.fieldRef.fieldPath = "metadata.namespace";
-                    # From the settings, not literals.
-                    #
-                    # NixkubeCentralSettings reads these three from the
-                    # environment only -- it has no config-file source, unlike
-                    # PynixdSettings. So a literal here silently wins over
-                    # anything an operator puts in nixkube.pynixd.settings, and
-                    # the option to cap builders did nothing whatever its
-                    # priority.
-                    PYNIXD_BUILDER_MAX.value = toString cfg.pynixd.controller.settings.builder-max;
-                    PYNIXD_BUILDER_MIN.value = toString cfg.pynixd.controller.settings.builder-min;
-                    PYNIXD_IDLE_TIMEOUT.value = toString cfg.pynixd.controller.settings.idle-timeout;
-                    PYNIXD_BUILDER_STARTUP_TIMEOUT.value = toString cfg.pynixd.controller.settings.builder-startup-timeout;
-                    PYNIXD_BUILDER_BACKOFF_CAP.value = toString cfg.pynixd.controller.settings.builder-backoff-cap;
-                    PYNIXD_BUILDER_MAX_AGE.value = toString cfg.pynixd.controller.settings.builder-max-age;
-                    PYNIXD_SCHEDULE_MODE.value = "scheduler";
-                    PYNIXD_SYSTEMS.value = lib.concatStringsSep "," (builtins.attrNames enabledSystems);
-                    PYNIXD_CONFIG.value = "/etc/pynixd-config/config.json";
-                  };
+                  env = lib.mkNamedList (
+                    {
+                      PYNIXD_ENABLED.value = lib.boolToString cfg.pynixd.enable;
+                      # PYNIXD_SSH_HOST is deliberately absent. It is set in
+                      # config.json instead -- see nixkube.pynixd.settings above.
+                      PYNIXD_SSH_PORT.value = "22";
+                      PYNIXD_HTTP_PORT.value = toString pynixdHttpPort;
+                      PYNIXD_SSH_HOST_KEY.value = "/etc/ssh-key/id_ed25519";
+                      HOME.value = "/data/var/nixkube/root";
+                      PYNIXD_KUBE_NAMESPACE.valueFrom.fieldRef.fieldPath = "metadata.namespace";
+                      # Each build pod names this pod as its owner, so the build pods go when it does.
+                      PYNIXD_POD_NAME.valueFrom.fieldRef.fieldPath = "metadata.name";
+                      PYNIXD_POD_UID.valueFrom.fieldRef.fieldPath = "metadata.uid";
+                      PYNIXD_POD_NAMESPACE.valueFrom.fieldRef.fieldPath = "metadata.namespace";
+                      # From the settings, not literals.
+                      #
+                      # NixkubeCentralSettings reads these three from the
+                      # environment only -- it has no config-file source, unlike
+                      # PynixdSettings. So a literal here silently wins over
+                      # anything an operator puts in nixkube.pynixd.settings, and
+                      # the option to cap builders did nothing whatever its
+                      # priority.
+                      PYNIXD_BUILDER_MAX.value = toString cfg.pynixd.controller.settings.builder-max;
+                      PYNIXD_BUILDER_MIN.value = toString cfg.pynixd.controller.settings.builder-min;
+                      PYNIXD_IDLE_TIMEOUT.value = toString cfg.pynixd.controller.settings.idle-timeout;
+                      PYNIXD_BUILDER_STARTUP_TIMEOUT.value = toString cfg.pynixd.controller.settings.builder-startup-timeout;
+                      PYNIXD_BUILDER_BACKOFF_CAP.value = toString cfg.pynixd.controller.settings.builder-backoff-cap;
+                      PYNIXD_BUILDER_MAX_AGE.value = toString cfg.pynixd.controller.settings.builder-max-age;
+                      PYNIXD_SCHEDULE_MODE.value = "scheduler";
+                      PYNIXD_SYSTEMS.value = lib.concatStringsSep "," (builtins.attrNames enabledSystems);
+                      PYNIXD_CONFIG.value = "/etc/pynixd-config/config.json";
+                    }
+                    // lib.optionalAttrs ha {
+                      # The lease holder writes this address into the Services' EndpointSlices.
+                      PYNIXD_POD_IP.valueFrom.fieldRef.fieldPath = "status.podIP";
+                    }
+                  );
                   ports = lib.mkNamedList {
                     ssh.containerPort = 22;
                     # The probes are httpGet on this port; see `probes` above,
@@ -758,10 +793,65 @@ in
         };
       };
 
+      # A drain keeps one pod: the standby takes the lease when the holder goes.
+      PodDisruptionBudget.pynixd = lib.mkIf ha {
+        metadata.labels = pynixdLabels;
+        spec = {
+          minAvailable = 1;
+          selector.matchLabels = pynixdMatchLabels;
+        };
+      };
+      # The lease holder's writes. `create` takes no resourceNames: Kubernetes knows no name before the object.
+      Role.nixkube-pynixd-ha = lib.mkIf ha {
+        metadata.labels = pynixdLabels;
+        rules = [
+          {
+            apiGroups = [ "discovery.k8s.io" ];
+            resources = [ "endpointslices" ];
+            verbs = [ "create" ];
+          }
+          {
+            apiGroups = [ "discovery.k8s.io" ];
+            resources = [ "endpointslices" ];
+            resourceNames = map (service: "${service}-holder") haServices;
+            verbs = [
+              "get"
+              "update"
+            ];
+          }
+          {
+            apiGroups = [ "coordination.k8s.io" ];
+            resources = [ "leases" ];
+            verbs = [ "create" ];
+          }
+          {
+            apiGroups = [ "coordination.k8s.io" ];
+            resources = [ "leases" ];
+            resourceNames = [ "pynixd" ];
+            verbs = [
+              "get"
+              "update"
+            ];
+          }
+        ];
+      };
+      RoleBinding.nixkube-pynixd-ha = lib.mkIf ha {
+        metadata.labels = pynixdLabels;
+        subjects = lib.mkNamedList {
+          nixkube.kind = "ServiceAccount";
+        };
+        roleRef = {
+          kind = "Role";
+          name = "nixkube-pynixd-ha";
+          apiGroup = "rbac.authorization.k8s.io";
+        };
+      };
+
       Service.pynixd = {
         metadata.labels = pynixdLabels;
         spec = {
-          selector = pynixdMatchLabels;
+          # With HA, no selector: the lease holder writes the Service's EndpointSlice.
+          selector = lib.mkIf (!ha) pynixdMatchLabels;
           ports = lib.mkNamedList {
             ssh = {
               port = 22;
@@ -774,7 +864,7 @@ in
       Service.pynixd-lb = lib.mkIf (cfg.pynixd.loadBalancerPort != null) {
         metadata.labels = pynixdLabels;
         spec = {
-          selector = pynixdMatchLabels;
+          selector = lib.mkIf (!ha) pynixdMatchLabels;
           ports = lib.mkNamedList {
             ssh = {
               port = cfg.pynixd.loadBalancerPort;
