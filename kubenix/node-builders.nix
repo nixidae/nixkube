@@ -260,6 +260,8 @@ in
             };
             spec = lib.recursiveUpdate spec {
               serviceAccountName = name;
+              # The template's builders call no API. This one writes the memory request of the placeholder.
+              automountServiceAccountToken = true;
               inherit (own) priorityClassName;
               inherit (cfg.node) tolerations;
               terminationGracePeriodSeconds = own.drainSeconds;

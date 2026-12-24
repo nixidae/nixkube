@@ -655,6 +655,8 @@ let
         && priority builder.priorityClassName < 0;
       assert config.stores.local.pressure.memory_floor_mb == 2048;
       assert config.stores.local.pressure.pod_request.container == (lib.head room.containers).name;
+      # It asks the API to resize the placeholder. Its template has no token.
+      assert builder.automountServiceAccountToken && !room.automountServiceAccountToken;
       # A builder that replaces another finds it by this label.
       assert
         config.stores.local.pressure.pod_request.builders == "app.kubernetes.io/component="
