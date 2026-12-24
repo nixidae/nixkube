@@ -50,8 +50,12 @@ in the process of the node. Two things are different:
 - `nix-store --load-db` writes the database of a volume's own store. huggorm
   cannot register a path that is already on the disk (nixidae/nixidae#1663).
 
-At most 24 builds and downloads run at the same time. Short calls, such as the
-readiness check, have 8 more threads. A download that hangs does not stop them.
+At most 24 builds and downloads run in the client at the same time. Short calls,
+such as the readiness check, have 8 more threads. A download that hangs does not
+stop them.
+
+At most 8 `nix build` processes run at the same time. Another one waits, and
+fails when it has no turn after `nixkube.nodeBuildTimeout`, 5 minutes by default.
 
 Each operation is a span in the trace of its volume, with the name
 `store <operation>`. An NRI mount has no trace.

@@ -95,6 +95,14 @@ $ ekn assert-cached manifest.yaml --substituter ssh-ng://nix@pynixd.example.com:
 Then set `ekn.cacheTo` and apply again.
 [Where the paths come from](pod-store.md) explains it.
 
+## No free build slot
+
+`no free build slot, the node is at its 8-build limit` says that the build of a
+`flakeRef`, a `nixExpr` or a composefs image waited too long for its turn. The
+limit is `nixkube.nodeBuildTimeout`, 5 minutes by default. The kubelet tries a
+CSI volume again. When it occurs often, build in CI and give the pods
+[store paths](pod-store.md).
+
 ## Look at the node
 
 nixkube runs as a DaemonSet. Find its pod on the node of your pod, and read the
