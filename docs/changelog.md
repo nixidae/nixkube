@@ -11,6 +11,34 @@ What changes for a person who runs nixkube.
   - **Options:** write `nixkube` for `nix-csi`. Delete each line that sets
     `nixkube.node.compat`, also to `false`.
   - **Release file:** `nixkube-deployment.yaml`, not `nix-csi-deployment.yaml`.
+- A node keeps nixkube's state under the new name too:
+  - `/nix/var/nix-csi` is `/nix/var/nixkube`, and `/nix/var/nix/gcroots/nix-csi`
+    is `/nix/var/nix/gcroots/nixkube`. The node pod moves them when it starts.
+    Pods continue to run, and you do nothing. If the move fails, the node pod
+    does not start, and its log says why. While Nix collects garbage on the node,
+    the move waits, and the node pod can restart until the collection ends.
+  - **Nodes with a store of nixkube's own**, which is each node that does not share
+    the store of its host (`nixkube.hostStore.enable`): the default of
+    `nixkube.hostMountPath` is `/var/lib/nixkube`. **To keep the store of these
+    nodes, set `nixkube.hostMountPath = "/var/lib/nix-csi"`.** With the new path,
+    each node downloads its store again, and nothing deletes the old one. After
+    the update, cordon and restart each node, and delete `/var/lib/nix-csi` on
+    it. Do not delete it before the restart: pods still read from it. A pod with
+    a farm volume stays in `Terminating` until the restart.
+  - **With `nixkube.hostStore.enable`:** the socket of nixkube's store server is
+    `/nix/var/nixkube/daemon-socket/socket`. Change the `hostPath` of a workload
+    that mounts its directory, **after you update nixkube**. A pod that already runs
+    keeps the socket. But when a pod with the new path starts on a node before
+    nixkube's update, the pods with the old path lose it: replace them.
+  - **The cluster's pynixd:** its home directory is `/data/var/nixkube/root`.
+    Change each `mountPath` in `nixkube.pynixd.extraVolumeMounts` that names
+    `/data/var/nix-csi`. That directory holds only caches, and you can delete it.
+  - **To go back to an older version:** pods that run keep their files. But the
+    old version does not find their state, so it does not clean up after them,
+    and a pod with a farm volume stays in `Terminating`. Replace these pods, and
+    each pod that mounts the directory of the socket, after each change of the
+    version. The next update moves what the old version wrote, and cleans up the
+    rest. It does not when `nixkube.hostMountPath` changes between the two.
 - New: a container can [ask for store paths while it runs](guides/nri.md). It is
   off until `nixkube.nri.storeRequests.namespaces` names a namespace.
 - NRI leaves pods of confidential runtimes alone, such as Contrast and Kata with

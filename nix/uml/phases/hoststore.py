@@ -21,7 +21,7 @@ from vivarium_runner import Machine, MachineError, Machines
 
 STILL_ALIVE = "since it is still alive"
 # kubenix/daemonset.nix, NIX_DAEMON_SOCKET_PATH of the host DaemonSet.
-OWN_SOCKET = "/nix/var/nix-csi/daemon-socket/socket"
+OWN_SOCKET = "/nix/var/nixkube/daemon-socket/socket"
 
 
 async def refuses_delete(cp: Machine, path: str, why: str) -> None:

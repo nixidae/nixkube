@@ -158,7 +158,7 @@ in
     hostMountPath = lib.mkOption {
       description = "Where on the host to put nixkube store, / is untested and not recommended";
       type = lib.types.path;
-      default = "/var/lib/nix-csi";
+      default = "/var/lib/nixkube";
     };
 
     hostStore.enable = lib.mkOption {
@@ -175,7 +175,7 @@ in
 
         The store is shared, the daemon is not. nixkube runs its own
         store server on the host's /nix, at
-        /nix/var/nix-csi/daemon-socket/socket, with nixkube's substituters,
+        /nix/var/nixkube/daemon-socket/socket, with nixkube's substituters,
         keys and SSH configuration; the host's daemon cannot reach those.
         The two coordinate through the store's own locks, as any two Nix
         processes on one store do. The pod shares the host's pid namespace,
@@ -186,7 +186,7 @@ in
         In host mode the host owns garbage collection, unless
         `hostStore.gc.enable` gives it to the node's pynixd. nixkube keeps its
         GC roots, under /nix/var/nix/gcroots, correct and never sweeps or
-        copies the store. Its state (/nix/var/nix-csi) lives in the host's
+        copies the store. Its state (/nix/var/nixkube) lives in the host's
         /nix/var.
       '';
       type = lib.types.bool;

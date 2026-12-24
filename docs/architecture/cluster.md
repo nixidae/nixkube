@@ -16,7 +16,7 @@ that runs before the main one.
 ```
 
 1. **The kubelet starts the node pod.** The pod keeps its store on the disk of the
-   node, in `/var/lib/nix-csi`. A second start of the pod finds it there.
+   node, in `/var/lib/nixkube`. A second start of the pod finds it there.
 2. **The init container downloads nixkube's programs.** The manifest names their
    store path. The init container looks in its own image, then in the cluster's
    pynixd and in the public caches. When pynixd does not answer, it waits and tries

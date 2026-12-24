@@ -294,7 +294,7 @@ in
       default = { };
       example = lib.literalExpression ''
         {
-          my-builder-key.mountPath = "/data/var/nix-csi/root/.ssh";
+          my-builder-key.mountPath = "/data/var/nixkube/root/.ssh";
         }
       '';
     };
@@ -628,7 +628,7 @@ in
                     PYNIXD_SSH_PORT.value = "22";
                     PYNIXD_HTTP_PORT.value = toString pynixdHttpPort;
                     PYNIXD_SSH_HOST_KEY.value = "/etc/ssh-key/id_ed25519";
-                    HOME.value = "/data/var/nix-csi/root";
+                    HOME.value = "/data/var/nixkube/root";
                     PYNIXD_KUBE_NAMESPACE.valueFrom.fieldRef.fieldPath = "metadata.namespace";
                     # Each build pod names this pod as its owner, so the build pods go when it does.
                     PYNIXD_POD_NAME.valueFrom.fieldRef.fieldPath = "metadata.name";
@@ -878,7 +878,7 @@ in
                   # template was missed.
                   PYNIXD_SSH_HOST_KEY.value = "/etc/ssh-key/id_ed25519";
                   PYNIXD_IDLE_TIMEOUT.value = toString cfg.pynixd.controller.settings.idle-timeout;
-                  HOME.value = "/nix/var/nix-csi/root";
+                  HOME.value = "/nix/var/nixkube/root";
                   PYNIXD_CONFIG.value = "/nix/etc/builder-config/config.json";
                 };
                 ports = lib.mkNamedList {

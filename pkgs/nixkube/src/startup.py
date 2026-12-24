@@ -34,7 +34,7 @@ def _make_dirs() -> None:
         ("/tmp", 0o1777),
         ("/var/tmp", 0o1777),
         ("/var/log", 0o755),
-        ("/nix/var/nix-csi", 0o755),
+        ("/nix/var/nixkube", 0o755),
     ]:
         os.makedirs(path, exist_ok=True)
         os.chmod(path, mode)
@@ -56,7 +56,7 @@ def _write_etc() -> None:
     nixbld_group_members = ",".join(f"nixbld{i}" for i in range(1, 33))
     _write_if_missing(
         etc / "passwd",
-        "root:x:0:0:root:/nix/var/nix-csi/root:/bin/sh\n"
+        "root:x:0:0:root:/nix/var/nixkube/root:/bin/sh\n"
         "nix:x:1000:1000:Nix worker user:/:/sbin/nologin\n"
         "nobody:x:65534:65534:Nobody:/:/sbin/nologin\n"
         f"{nixbld_passwd}\n",

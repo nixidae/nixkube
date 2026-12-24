@@ -118,7 +118,7 @@ in
   };
 
   # NRI wait Python application for OCI hooks
-  # Runs inside chroot(/var/lib/nix-csi), uses pyzmq for communication
+  # Runs inside chroot(/var/lib/nixkube), uses pyzmq for communication
   nri-wait = self.mkApp {
     name = "nri-wait";
     inherit (self) pythonSet;

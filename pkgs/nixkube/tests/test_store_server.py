@@ -22,7 +22,7 @@ from src.store_server import (
 )
 from src.subprocessing import SubprocessResult
 
-NODE_SOCKET = "/nix/var/nix-csi/daemon-socket/socket"
+NODE_SOCKET = "/nix/var/nixkube/daemon-socket/socket"
 
 
 def test_nix_daemon_listens_on_nix_socket_or_its_default() -> None:
@@ -134,7 +134,7 @@ async def test_each_server_takes_its_rule(
 
 
 def test_prepare_socket_makes_the_directory_and_drops_a_stale_socket(tmp_path: Path) -> None:
-    socket = tmp_path / "nix-csi" / "daemon-socket" / "socket"
+    socket = tmp_path / "nixkube" / "daemon-socket" / "socket"
     prepare_socket(socket)
     assert socket.parent.is_dir()
     socket.write_text("stale")

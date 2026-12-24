@@ -106,7 +106,7 @@ async def check_store_split(api: kr8s.asyncio.Api, cp: Machine, nixos: bool) -> 
         nix = "nix --extra-experimental-features nix-command"
         subs = (await cp.succeed(f"{nix} config show substituters")).stdout.strip()
         assert not subs, f"the guest's daemon substitutes from {subs!r}, which hides who fetched"
-        own = "/nix/var/nix-csi/daemon-socket/socket"
+        own = "/nix/var/nixkube/daemon-socket/socket"
         await cp.succeed(f"test -S {own} && {nix} store info --store unix://{own}")
         print(f"[test] the guest's daemon substitutes from nowhere; nixkube's serves {own}")
 
@@ -673,7 +673,7 @@ async def check_behind(api: kr8s.asyncio.Api, cp: Machine) -> None:
     print(f"[test] {pod.name} runs, is not Ready, did not restart; {', '.join(held)} held its rollout")
 
 
-NODE_SOCKET = "/nix/var/nix-csi/daemon-socket/socket"
+NODE_SOCKET = "/nix/var/nixkube/daemon-socket/socket"
 COEXIST = "/tmp/coexist"
 NIX = "nix --extra-experimental-features nix-command"
 

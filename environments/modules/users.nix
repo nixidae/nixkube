@@ -26,7 +26,7 @@
       enable = true;
       users.root = {
         shell = pkgs.runtimeShell;
-        homeDir = "/nix/var/nix-csi/root";
+        homeDir = "/nix/var/nixkube/root";
       };
       users.nix = {
         uid = 1000;

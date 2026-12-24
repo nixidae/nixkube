@@ -47,7 +47,16 @@ from typing import Any
 import anyio
 import kr8s.asyncio
 from kr8s.asyncio.objects import DaemonSet, Node, Pod
-from nixkube_uml import NAMESPACE, NODE_CONTAINER, PriorityClass, Settings, cluster, logs as pod_logs, raw
+from nixkube_uml import (
+    NAMESPACE,
+    NODE_CONTAINER,
+    PriorityClass,
+    Settings,
+    cluster,
+    logs as pod_logs,
+    raw,
+    set_node_env,
+)
 from vivarium_k8s import until, wait_rolled_out
 from vivarium_runner import Machine, MachineError, Machines
 
@@ -90,7 +99,7 @@ async def _profile_pod(api: kr8s.asyncio.Api, cp: Machine, settings: Settings) -
 
 FARM_MOUNT = "/mnt/csi"
 # The tmpfs farm's store, `<volume>/nix/store`, and the writable farm's store disk, `<volume>/nix`.
-FARM_POINT = re.compile(r"/nix-csi/volumes/[^/]+/nix(/store)?$")
+FARM_POINT = re.compile(r"/nixkube/volumes/[^/]+/nix(/store)?$")
 WROTE = "nixkube-farm-wrote"
 OUTPUT_BYTES = 4 << 20
 STATS_TIMEOUT = 3 * 60
@@ -1008,18 +1017,7 @@ async def _holds(node: Machine, settings: Settings) -> None:
 async def _set_mode(api: kr8s.asyncio.Api, cp: Machine, settings: Settings, *, enabled: bool) -> None:
     """Set `BUILD_PODS_ENABLED` on the node DaemonSet, and wait until every node runs the new pod."""
     daemonset = await DaemonSet.get(settings["nodeDaemonSet"], namespace=NAMESPACE, api=api)
-    containers = raw(daemonset)["spec"]["template"]["spec"]["containers"]
-    index = next(i for i, c in enumerate(containers) if c["name"] == "nix-node")
-    env = next(i for i, e in enumerate(containers[index]["env"]) if e["name"] == "BUILD_PODS_ENABLED")
-    path = f"/spec/template/spec/containers/{index}/env/{env}"
-    # A JSON patch with a test: a merge patch would replace the whole container list.
-    await daemonset.patch(
-        [
-            {"op": "test", "path": f"{path}/name", "value": "BUILD_PODS_ENABLED"},
-            {"op": "replace", "path": f"{path}/value", "value": "true" if enabled else "false"},
-        ],
-        type="json",
-    )
+    await set_node_env(daemonset, "BUILD_PODS_ENABLED", "true" if enabled else "false")
     await wait_rolled_out(daemonset, cp, ROLL_TIMEOUT)
 
 

@@ -73,7 +73,7 @@ writeShellApplication {
       16. \`ls -la /var/run/nri/\` — NRI socket existence (run inside Kind node with \`docker exec kind-control-plane ls -la /var/run/nri/\`)
 
       == Phase 6: Nix Store & Build ==
-      17. For Any Nix store path errors: check if the store path exists on the host with \`docker exec kind-control-plane ls -la /var/lib/nix-csi/nix/store/\`
+      17. For Any Nix store path errors: check if the store path exists on the host with \`docker exec kind-control-plane ls -la /var/lib/nixkube/nix/store/\`
       18. \`kubectl get events -n nixkube | grep -E 'Nix|Build|Mount' | tail -30\` — nixkube-specific error events
 
       Key diagnostic patterns to look for:

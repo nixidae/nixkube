@@ -37,6 +37,7 @@ from .constants import (
 )
 from .csi.server import csi_serve
 from .gc_task import gc_loop
+from .migrate import migrate
 from .nix import get_current_system
 from .nri.server import nri_serve
 from .retire import retire_loop
@@ -222,6 +223,8 @@ async def async_main() -> None:
         metrics.serve(port=METRICS_PORT, addr=METRICS_ADDR)
     await anyio.to_thread.run_sync(tracing.start)
 
+    # Before anything reads the state or serves a pod. An error ends the process (`migrate.py`).
+    await anyio.to_thread.run_sync(migrate)
     await run_setup()
     # Not fatal: a crash here would stop CSI and NRI on the node for a mode only
     # build pods use. A build pod without its profile fails at container

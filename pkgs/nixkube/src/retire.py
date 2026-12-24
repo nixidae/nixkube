@@ -19,7 +19,7 @@ same terms first, from pid 1's mountinfo.
 **A composefs volume has no source inside it.** Its EROFS layer is mounted
 detached, so no mountinfo line shows it, and the overlay's source reads
 `overlay`. Only the overlay's `lowerdir` names the volume's directory, as
-the separate DaemonSet saw it: `/nix/var/nix-csi/volumes/<id>/erofs`.
+the separate DaemonSet saw it: `/nix/var/nixkube/volumes/<id>/erofs`.
 `overlay_users` finds those. Measured on sg1, 2026-11-19: without it the
 store went under 46 running pods, whose files then failed to open.
 """
@@ -36,10 +36,11 @@ import anyio
 import anyio.to_thread
 import structlog
 
-from .constants import HOST_MOUNT_PATH, HOST_PROC_PATH, HOST_ROOT
+from .constants import CSI_ROOT, HOST_MOUNT_PATH, HOST_PROC_PATH, HOST_ROOT
 from .event_reason import EventReason
 from .events import report_event
 from .metrics import OLD_STORE_BYTES
+from .migrate import OLD, OLD_STORE, state_names
 from .mountinfo import unescape
 
 logger = structlog.get_logger("nixkube.retire")
@@ -102,7 +103,7 @@ def users(old: Located, mountinfos: Iterable[str]) -> list[str]:
 # Where the separate DaemonSet keeps each volume's and container's own
 # directory, as that pod sees it. The names under it are unique, so the
 # same name inside the old store means a mount from the old store.
-STATE_PREFIX = "/nix/var/nix-csi/"
+STATE_PREFIXES = (f"{CSI_ROOT}/", f"{OLD.state}/")
 
 
 def overlay_lowers(line: str) -> list[str]:
@@ -132,7 +133,8 @@ def overlay_users(in_old_store: Callable[[str], bool], mountinfos: Iterable[str]
     found = []
     for mountinfo in mountinfos:
         for line in mountinfo.splitlines():
-            if any(p.startswith(STATE_PREFIX) and in_old_store(p) for p in overlay_lowers(line)):
+            lowers = [p for p in overlay_lowers(line) if p.startswith(STATE_PREFIXES)]
+            if any(in_old_store(name) for p in lowers for name in state_names(p)):
                 found.append(unescape(line.split()[4]))
     return found
 
@@ -186,32 +188,42 @@ def _rmtree(path: Path) -> None:
     shutil.rmtree(path)
 
 
+async def _retired(host_path: Path) -> bool:
+    """Delete the old store at `host_path` if nothing mounts from it. Whether it is gone."""
+    held = await anyio.to_thread.run_sync(scan, str(host_path))
+    if held is None:
+        logger.warning("old_store_not_located", path=str(host_path))
+        return False
+    if held:
+        logger.info("old_store_in_use", path=str(host_path), mounts=len(held), first=held[0])
+        return False
+    await anyio.to_thread.run_sync(_rmtree, HOST_ROOT / host_path.relative_to("/"))
+    logger.info("old_store_retired", path=str(host_path))
+    await report_event(
+        None,
+        EventReason.OLD_STORE_RETIRED,
+        note=f"{host_path} held the separate store; nothing mounts from it now",
+    )
+    return True
+
+
 async def retire_loop() -> None:
-    """Delete the old store once nothing mounts from it, then stop."""
-    host_path = str(HOST_MOUNT_PATH)
-    if unsafe(host_path):
-        logger.error("old_store_unsafe_path", path=host_path)
-        return
-    old = HOST_ROOT / HOST_MOUNT_PATH.relative_to("/")
+    """Delete each old store once nothing mounts from it, then stop."""
+    waiting: list[Path] = []
+    for path in dict.fromkeys((HOST_MOUNT_PATH, OLD_STORE)):
+        if unsafe(str(path)):
+            logger.error("old_store_unsafe_path", path=str(path))
+        elif await anyio.Path(HOST_ROOT / path.relative_to("/")).exists():
+            waiting.append(path)
+    sizes: dict[Path, int] = {}
     measured = -SIZE_INTERVAL
-    while await anyio.Path(old).exists():
+    while waiting:
         if anyio.current_time() - measured >= SIZE_INTERVAL:
-            OLD_STORE_BYTES.set(await anyio.to_thread.run_sync(disk_usage, old))
+            for path in waiting:
+                sizes[path] = await anyio.to_thread.run_sync(disk_usage, HOST_ROOT / path.relative_to("/"))
             measured = anyio.current_time()
-        held = await anyio.to_thread.run_sync(scan, host_path)
-        if held is None:
-            logger.warning("old_store_not_located", path=host_path)
-        elif held:
-            logger.info("old_store_in_use", path=host_path, mounts=len(held), first=held[0])
-        else:
-            await anyio.to_thread.run_sync(_rmtree, old)
-            OLD_STORE_BYTES.set(0)
-            logger.info("old_store_retired", path=host_path)
-            await report_event(
-                None,
-                EventReason.OLD_STORE_RETIRED,
-                note=f"{host_path} held the separate store; nothing mounts from it now",
-            )
-            return
-        await anyio.sleep(RETIRE_INTERVAL)
+        waiting = [path for path in waiting if not await _retired(path)]
+        OLD_STORE_BYTES.set(sum(sizes[path] for path in waiting))
+        if waiting:
+            await anyio.sleep(RETIRE_INTERVAL)
     OLD_STORE_BYTES.set(0)

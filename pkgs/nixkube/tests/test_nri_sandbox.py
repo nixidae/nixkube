@@ -28,7 +28,7 @@ from src.nri.sandbox import (
 
 PODS = Path("/var/lib/kubelet/pods")
 FARM_SOURCE = "/var/lib/kubelet/pods/u/volumes/kubernetes.io~csi/nix/mount"
-BUSYBOX = Path("/var/lib/nix-csi/nix/store/x-busybox/bin/busybox")
+BUSYBOX = Path("/var/lib/nixkube/nix/store/x-busybox/bin/busybox")
 
 
 def _container(*mounts: nri_pb2.Mount) -> nri_pb2.Container:

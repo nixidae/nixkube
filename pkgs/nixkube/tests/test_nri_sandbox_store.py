@@ -32,7 +32,7 @@ from src.nri.sandbox import (
 
 SH = "/nix/store/00000000000000000000000000000001-busybox/bin/sh"
 LAUNCH = "/nix/store/00000000000000000000000000000002-pynixd-launcher/bin/pynixd-launcher"
-BUSYBOX = Path("/var/lib/nix-csi/nix/store/x-busybox/bin/busybox")
+BUSYBOX = Path("/var/lib/nixkube/nix/store/x-busybox/bin/busybox")
 REQUEST = SandboxRequest("build", network=False, shell=SH, launcher=LAUNCH)
 
 

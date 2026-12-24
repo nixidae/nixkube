@@ -495,7 +495,7 @@ class NodeServicer(csi_grpc.NodeBase):
             # using. Measured: a kubelet restart left the resident pod's
             # mount reading
             #
-            #     /nixkube/nix/var/nix-csi/volumes/csi-ff7e...//deleted
+            #     /nixkube/nix/var/nixkube/volumes/csi-ff7e...//deleted
             #
             # and the re-mount refused with ENOENT, because the kernel marks
             # an unlinked directory DCACHE_CANT_MOUNT and will not mount onto

@@ -62,7 +62,7 @@ def install_nss() -> None:
         ("/tmp", 0o1777),
         ("/var/tmp", 0o1777),
         ("/var/log", 0o755),
-        ("/data/var/nix-csi", 0o755),
+        ("/data/var/nixkube", 0o755),
     ):
         p = Path(path)
         p.mkdir(parents=True, exist_ok=True)

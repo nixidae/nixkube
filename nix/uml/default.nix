@@ -13,8 +13,9 @@
 # itself substitute from it and from nothing else, as a real cluster does
 # from its binary cache.
 #
-# The phases are cluster, deploy, workloads, chaos (a pytest phase, one test
-# per scenario), runtimes, host and report. By hand, with the guest held open on a failure:
+# The phases are cluster, deploy, workloads, migrate, chaos (a pytest phase, one
+# test per scenario), runtimes, host and report, and more beside them. By hand,
+# with the guest held open on a failure:
 #
 #     nix run --file . internal.umlTest.driverDebug -- --out ./o
 #     nix run --file . internal.umlTest.driver -- --out ./o -- -k runtime
@@ -496,6 +497,11 @@ vivarium.mkTest (
             tests = ./chaos;
             args = scenarioFilter config.resolved.scenarios.value;
           };
+          after = [ "migrate" ];
+        };
+        # After the phases that roll the DaemonSet or need its pods up: it takes the node pods down twice.
+        migrate = {
+          script = ./phases/migrate.py;
           after = [
             "buildpods"
             "storerequests"

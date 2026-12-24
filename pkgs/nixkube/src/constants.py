@@ -54,10 +54,10 @@ MOUNT_ALREADY_MOUNTED = 32
 # Paths we base everything on.
 # Remember that these are CSI pod paths not node paths.
 NIX_ROOT = Path("/")
-CSI_ROOT = NIX_ROOT / "nix/var/nix-csi"
+CSI_ROOT = NIX_ROOT / "nix/var/nixkube"
 CSI_VOLUMES = CSI_ROOT / "volumes"
 NRI_CONTAINERS = CSI_ROOT / "containers"
-CSI_GCROOTS = NIX_ROOT / "nix/var/nix/gcroots/nix-csi"
+CSI_GCROOTS = NIX_ROOT / "nix/var/nix/gcroots/nixkube"
 
 # Configurable via kubenix option: nodeBuildTimeout (default: 300)
 # Set via NIX_BUILD_TIMEOUT environment variable
@@ -248,9 +248,9 @@ NRI_RUNTIME_SOCKET = os.environ.get("NRI_RUNTIME_SOCKET", "/var/run/nri/nri.sock
 NRI_PLUGIN_NAME = os.environ.get("NRI_PLUGIN_NAME", "nixkube")
 NRI_PLUGIN_IDX = os.environ.get("NRI_PLUGIN_IDX", "69")
 
-# NRI host mount path for bind mounts (default: /var/lib/nix-csi)
+# NRI host mount path for bind mounts (default: /var/lib/nixkube)
 # Set via HOST_MOUNT_PATH environment variable from kubenix
-HOST_MOUNT_PATH = Path(os.environ.get("HOST_MOUNT_PATH", "/var/lib/nix-csi"))
+HOST_MOUNT_PATH = Path(os.environ.get("HOST_MOUNT_PATH", "/var/lib/nixkube"))
 
 # Where on the host this container's /nix comes from: what a path the
 # runtime resolves on the host -- an OCI hook, a VM share -- has to be

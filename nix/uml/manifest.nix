@@ -173,8 +173,8 @@ in
       came up in 34 seconds that way.
 
       It breaks one thing, and the thing it breaks is not small. The
-      driver's own state lives at `/nix/var/nix-csi` *inside the node
-      container*, which is this path plus `nix/var/nix-csi` on the node.
+      driver's own state lives at `/nix/var/nixkube` *inside the node
+      container*, which is this path plus `nix/var/nixkube` on the node.
       With `/` that is the guest's /nix -- an overlay, because a guest's
       whole /nix is one overlay mount over hostfs. NRI's read-write mode
       then asks the kernel for an overlay whose upperdir is on that

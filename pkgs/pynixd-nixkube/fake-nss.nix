@@ -20,7 +20,7 @@ let
 in
 dockerTools.fakeNss.override {
   extraPasswdLines = [
-    "nix:x:1000:1000:Nix worker user:/nix/var/nix-csi/root:/bin/sh"
+    "nix:x:1000:1000:Nix worker user:/nix/var/nixkube/root:/bin/sh"
     "sshd:x:993:992:SSH privilege separation user:/var/empty:/bin/sh"
   ]
   ++ nixbldPasswdLines;

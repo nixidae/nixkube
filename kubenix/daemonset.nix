@@ -138,7 +138,7 @@ in
       nodeDaemonSet =
         store:
         let
-          hostDaemonSocket = "/nix/var/nix-csi/daemon-socket/socket";
+          hostDaemonSocket = "/nix/var/nixkube/daemon-socket/socket";
           # Where the store server listens and every client dials.
           serverSocket = if store == "host" then hostDaemonSocket else "/nix/var/nix/daemon-socket/socket";
           storeLabel = lib.optionalAttrs (store != null) { "nixkube/store" = store; };
@@ -412,7 +412,7 @@ in
                           NIXKUBE_REGISTRY_PORT.value = toString cfg.nri.registry.port;
                           NRI_IMAGE_ANNOTATIONS.value = lib.concatStringsSep "," cfg.nri.registry.imageAnnotations;
                           NRI_SWEEP_INTERVAL_SECONDS.value = toString cfg.nri.sweepInterval;
-                          HOME.value = "/nix/var/nix-csi/root";
+                          HOME.value = "/nix/var/nixkube/root";
                           HOST_MOUNT_PATH.value = cfg.hostMountPath;
                           KUBE_NAMESPACE.valueFrom.fieldRef.fieldPath = "metadata.namespace";
                           KUBE_NODE_NAME.valueFrom.fieldRef.fieldPath = "spec.nodeName";

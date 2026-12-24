@@ -869,16 +869,16 @@ async def check_vm(api: kr8s.asyncio.Api, cp: Machine, settings: Settings, runti
 def state_dirs(settings: Settings) -> dict[str, str]:
     """Where the driver's own state lands on the node.
 
-    The driver's constants are pod paths -- CSI_ROOT is `/nix/var/nix-csi`
+    The driver's constants are pod paths -- CSI_ROOT is `/nix/var/nixkube`
     inside the node container -- and the container's /nix is the host's
     `<hostMountPath>/nix`. So on the node they sit under that.
     """
     # A host-store node's /nix is the host's own.
     root = "" if settings["hostStore"] else settings["hostMountPath"].rstrip("/")
     return {
-        "volumes": f"{root}/nix/var/nix-csi/volumes",
-        "containers": f"{root}/nix/var/nix-csi/containers",
-        "gcroots": f"{root}/nix/var/nix/gcroots/nix-csi",
+        "volumes": f"{root}/nix/var/nixkube/volumes",
+        "containers": f"{root}/nix/var/nixkube/containers",
+        "gcroots": f"{root}/nix/var/nix/gcroots/nixkube",
     }
 
 
@@ -952,6 +952,24 @@ NODE_LABELS = {"app.kubernetes.io/component": "node"}
 # that work below Kubernetes.
 NODE_CONTAINER = "$(crictl ps --quiet --name '^nix-node$')"
 NODE_SANDBOX = "$(crictl pods --quiet --name '^nix-node-')"
+
+
+async def set_node_env(daemonset: DaemonSet, name: str, value: str) -> None:
+    """Set one variable of the `nix-node` container in the DaemonSet, and wait for nothing."""
+    await daemonset.refresh()
+    containers = raw(daemonset)["spec"]["template"]["spec"]["containers"]
+    index = next(i for i, c in enumerate(containers) if c["name"] == "nix-node")
+    env = next(i for i, e in enumerate(containers[index]["env"]) if e["name"] == name)
+    path = f"/spec/template/spec/containers/{index}/env/{env}"
+    # A JSON patch with a test: a merge patch would replace the whole container list.
+    await daemonset.patch(
+        [
+            {"op": "test", "path": f"{path}/name", "value": name},
+            {"op": "replace", "path": f"{path}/value", "value": value},
+        ],
+        type="json",
+    )
+
 
 type Scenario = Callable[[kr8s.asyncio.Api, Machine, Settings], Awaitable[None]]
 
