@@ -1018,7 +1018,9 @@ class Controller:
         """Evict what `evictable` allows from `node`; returns what is still there.
 
         Through the eviction API, so a PodDisruptionBudget can refuse (429)
-        until the next pass. A pod that is terminating counts until it is gone.
+        until the next pass. `Pod.evict` names the uid, so a pod that took
+        the name since the listing is refused (409) too. A pod that is
+        terminating counts until it is gone.
         """
         remaining: list[str] = []
         async for pod in Pod.list(namespace=ALL, field_selector={"spec.nodeName": node}):
@@ -1030,28 +1032,16 @@ class Controller:
             remaining.append(f"{pod.namespace}/{pod.name}")
             if doc["metadata"].get("deletionTimestamp"):
                 continue
-            if pod.api is None:
-                raise RuntimeError(f"Pod {pod.namespace}/{pod.name} has no API client")
-            async with pod.api.call_api(
-                "POST",
-                version="v1",
-                url=f"pods/{pod.name}/eviction",
-                namespace=pod.namespace,
-                content=json.dumps(
-                    {
-                        "apiVersion": "policy/v1",
-                        "kind": "Eviction",
-                        "metadata": {"name": pod.name, "namespace": pod.namespace},
-                    }
-                ),
-                raise_for_status=False,
-            ) as resp:
-                if resp.status_code >= 400 and resp.status_code != 404:
-                    log.info(
-                        "eviction_refused",
-                        pod=f"{pod.namespace}/{pod.name}",
-                        status=resp.status_code,
-                    )
+            try:
+                await pod.evict()
+            except NotFoundError:
+                continue
+            except ServerError as error:
+                log.info(
+                    "eviction_refused",
+                    pod=f"{pod.namespace}/{pod.name}",
+                    status=error.response.status_code if error.response is not None else None,
+                )
         return remaining
 
     async def job_log(self, job: str) -> str:
