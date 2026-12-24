@@ -665,7 +665,8 @@ in
       description = ''
         A build pod gets only what no other builder can build, or what outgrew its node. A busy node builder then
         means that a build waits. With `false`, builds that wait for a node builder go to pods, and those take memory
-        that the node's other pods use but did not request. Set it to `false` while only some nodes have a node builder.
+        that the node's other pods use but did not request. A build that finds no memory on any node for 10 minutes
+        gets a pod too. Set it to `false` while only some nodes have a node builder.
       '';
       type = lib.types.bool;
       default = cfg.nodeBuilders.enable;
