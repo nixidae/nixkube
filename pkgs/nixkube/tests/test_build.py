@@ -11,6 +11,7 @@ import anyio
 import pytest
 from prometheus_client import REGISTRY
 
+from src.csi import composefs
 from src.errors import BuildError
 from src.nix import build, build_primary_package, build_store_path, fetch_packages, open_node_store
 from src.nix.build import NIX_EXPR_ALLOWED_URIS, nix_expr_args, out_links
@@ -194,14 +195,20 @@ class TestConcurrentBuildCap:
         """composefs holds a pool apart from the tenant one. With the tenant
         pool full of hung builds, a composefs image still builds, so a
         storePath mount (which needs its image) never waits on a tenant build.
-        Shared pools would queue it and `fail_after` would fire."""
+        Drives the real `composefs.build_image`, so it pins the wiring (which
+        pool that call passes), not only that two pools are independent. A
+        shared pool would queue the image and `fail_after` would fire."""
         monkeypatch.setattr(build, "_cli_slots", anyio.CapacityLimiter(1))
         monkeypatch.setattr(build, "_composefs_slots", anyio.CapacityLimiter(1))
+        # `tools()` reads these; the build itself is faked, so any path serves.
+        for var in ("NIXKUBE_PACKAGE", "NIXKUBE_COMPOSEFS", "NIXKUBE_NIX"):
+            monkeypatch.setenv(var, str(tmp_path / var.lower()))
         image = "/nix/store/" + "0" * 32 + "-img"
         tenant_running = anyio.Event()
 
         async def fake(*args: object, **_kwargs: object) -> SubprocessResult:
-            if any("composefs-img" in str(arg) for arg in args):
+            # The composefs image build names the derivation `nixkube-composefs`.
+            if any("nixkube-composefs" in str(arg) for arg in args):
                 return SubprocessResult(0, image, "", "", 0.0)
             tenant_running.set()
             await anyio.sleep_forever()
@@ -213,13 +220,8 @@ class TestConcurrentBuildCap:
             tg.start_soon(build_primary_package, None, "flake#held", None, tmp_path / "held")
             await tenant_running.wait()
             with anyio.fail_after(2):
-                out = await build._run_nix_build(
-                    ["--print-out-paths", "composefs-img"],
-                    timeout=5,
-                    timeout_msg="composefs timeout",
-                    error_msg="composefs failed",
-                    kind="composefs_image",
-                    slots=build._composefs_build_slots(),
+                out = await composefs.build_image(
+                    {Path("/nix/store/" + "1" * 32 + "-root")}, None, tmp_path / "img"
                 )
             assert out == Path(image)
             tg.cancel_scope.cancel()
