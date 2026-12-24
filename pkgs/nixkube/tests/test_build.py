@@ -14,6 +14,7 @@ from prometheus_client import REGISTRY
 from src.errors import BuildError
 from src.nix import build, build_primary_package, build_store_path, fetch_packages, open_node_store
 from src.nix.build import NIX_EXPR_ALLOWED_URIS, nix_expr_args, out_links
+from src.subprocessing import SubprocessResult
 from src.tracing import TRACER
 
 if TYPE_CHECKING:
@@ -120,6 +121,70 @@ async def test_builds_leave_the_pool_threads_for_other_calls(tmp_path: Path, mon
             tg.cancel_scope.cancel()
     finally:
         server.close()
+
+
+class TestConcurrentBuildCap:
+    """`flakeRef` and `nixExpr` build through one `nix build` evaluator
+    subprocess each, with no memory limit on the node pod. `_cli_build_slots`
+    bounds them, so a tenant fanning out pods with distinct expressions cannot
+    run unbounded evaluators and starve the node (nixidae/security#36)."""
+
+    async def test_distinct_builds_do_not_exceed_the_cap(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        cap = 3
+        monkeypatch.setattr(build, "_cli_slots", anyio.CapacityLimiter(cap))
+        live = 0
+        peak = 0
+        release = anyio.Event()
+
+        async def fake_build(*_args: object, **_kwargs: object) -> SubprocessResult:
+            nonlocal live, peak
+            live += 1
+            peak = max(peak, live)
+            try:
+                await release.wait()
+            finally:
+                live -= 1
+            return SubprocessResult(0, "/nix/store/" + "0" * 32 + "-x", "", "", 0.0)
+
+        monkeypatch.setattr(build, "try_console", fake_build)
+
+        async with anyio.create_task_group() as tg:
+            for index in range(cap * 2):
+                # Distinct values so the per-input lock never dedups them;
+                # mix flakeRef and nixExpr, both of which reach _run_nix_build.
+                if index % 2 == 0:
+                    tg.start_soon(build_primary_package, None, f"flake#{index}", None, tmp_path / f"gc{index}")
+                else:
+                    tg.start_soon(build_primary_package, None, None, f"expr{index}", tmp_path / f"gc{index}")
+            await anyio.wait_all_tasks_blocked()
+            # The cap is full and the rest wait their turn, not run beside them.
+            assert peak == cap
+            assert live == cap
+            release.set()
+
+        assert peak == cap
+
+    async def test_a_build_that_never_gets_a_slot_times_out(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A build that cannot acquire a slot within its timeout fails with a
+        clear message, not a build error that never ran."""
+        monkeypatch.setattr(build, "_cli_slots", anyio.CapacityLimiter(1))
+        held = anyio.Event()
+
+        async def hang(*_args: object, **_kwargs: object) -> SubprocessResult:
+            held.set()
+            await anyio.sleep_forever()
+            raise AssertionError  # unreachable
+
+        monkeypatch.setattr(build, "try_console", hang)
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(build_primary_package, None, "flake#held", None, tmp_path / "held")
+            await held.wait()
+            with pytest.raises(BuildError, match="no free build slot"):
+                await build.build_flake_ref("flake#queued", tmp_path / "queued", timeout=0.05)
+            tg.cancel_scope.cancel()
 
 
 class TestOptionInjection:

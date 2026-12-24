@@ -23,7 +23,7 @@ import anyio
 import huggorm
 import structlog
 
-from ..constants import NIX_BUILD_TIMEOUT, NODE_STORE_BUILDS
+from ..constants import NIX_BUILD_TIMEOUT, NODE_CLI_BUILDS, NODE_STORE_BUILDS
 from ..errors import BuildError, CommandTimeoutError, SubprocessError
 from ..metrics import NIX_BUILD_DURATION, NIX_BUILDS
 from ..store import extract_store_name, extract_store_paths
@@ -43,6 +43,7 @@ logger = structlog.get_logger("nixkube.nix")
 NIX_EXPR_ALLOWED_URIS: Final = "github: gitlab: sourcehut:"
 
 _slots: anyio.CapacityLimiter | None = None
+_cli_slots: anyio.CapacityLimiter | None = None
 
 
 def _build_slots() -> anyio.CapacityLimiter:
@@ -53,6 +54,16 @@ def _build_slots() -> anyio.CapacityLimiter:
     if _slots is None:
         _slots = anyio.CapacityLimiter(NODE_STORE_BUILDS)
     return _slots
+
+
+def _cli_build_slots() -> anyio.CapacityLimiter:
+    """At most `NODE_CLI_BUILDS` `nix build` evaluator subprocesses run at
+    once. A cancelled `run_console` kills and reaps its child, so this bounds
+    processes, not just slots. The wait for a slot is cancellable."""
+    global _cli_slots  # noqa: PLW0603 -- one limiter per process, made on first use inside the loop
+    if _cli_slots is None:
+        _cli_slots = anyio.CapacityLimiter(NODE_CLI_BUILDS)
+    return _cli_slots
 
 
 def out_links(out_link: Path, count: int) -> list[Path]:
@@ -104,10 +115,22 @@ async def _run_nix_build(
 ) -> Path:
     """Run `nix build` with given args and translate errors to BuildError.
 
-    `kind` says which volume attribute asked for this build. It is a metric
-    label, so it is one of a fixed few words and never the path itself.
+    The build runs under `_cli_build_slots`, so at most `NODE_CLI_BUILDS`
+    evaluator subprocesses run at once. `kind` says which volume attribute
+    asked for this build. It is a metric label, so it is one of a fixed few
+    words and never the path itself.
     """
     started = time.monotonic()
+    slots = _cli_build_slots()
+    try:
+        with anyio.fail_after(timeout):
+            await slots.acquire()
+    except TimeoutError as e:
+        NIX_BUILDS.labels(kind=kind, result="timeout").inc()
+        NIX_BUILD_DURATION.labels(kind=kind).observe(time.monotonic() - started)
+        raise BuildError(
+            f"{timeout_msg}: no free build slot, the node is at its {int(slots.total_tokens)}-build limit"
+        ) from e
     try:
         result = await try_console("nix", "build", *args, timeout=timeout)
     except CommandTimeoutError as e:
@@ -120,6 +143,7 @@ async def _run_nix_build(
         NIX_BUILDS.labels(kind=kind, result="ok").inc()
         return Path(result.stdout.splitlines()[0])
     finally:
+        slots.release()
         NIX_BUILD_DURATION.labels(kind=kind).observe(time.monotonic() - started)
 
 
