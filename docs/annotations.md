@@ -15,7 +15,7 @@ is a suffix, so `nixkube/app-sidecar` also applies to the container `app`
 | Annotation | Value, and what it does |
 | --- | --- |
 | `nixkube/TARGET` | Store paths. NRI mounts them at `/nix`. |
-| `nixkube/TARGET` | `PATH=SOURCE`. NRI also mounts `SOURCE`, a path in the store, at `PATH`. |
+| `nixkube/TARGET` | `PATH=SOURCE`. NRI also mounts `SOURCE` read-only at `PATH`. `SOURCE` is a store path, a file or directory in one, or a path under `/nix/var/result`. `PATH` is absolute. Neither can have `..` in it. |
 | `nixkube/TARGET-rw` | `"true"`. The container can write to `/nix`. |
 | `nixkube/TARGET-exclude` | `"true"`. NRI does nothing to the container. With `pod`, a CSI volume has only its own package. |
 | `nixkube.nixidae.org/result` | JSON: `{container: {system: store path}}`. NRI links the path for the node's system at `/nix/var/result`. |
@@ -24,7 +24,7 @@ is a suffix, so `nixkube/app-sidecar` also applies to the container `app`
 | `nixkube.nixidae.org/store-volume.CONTAINER` | The name of an `emptyDir` volume. The same, for one container. |
 | `nixkube.nixidae.org/store.CONTAINER` | Store paths. The paths of that container's store, in place of `nixkube/pod`. |
 | `nixkube.nixidae.org/sees.CONTAINER` | `OTHER:PATH`. The container also gets the store of the container `OTHER` at `PATH`, and can write to it. Each of the two needs a store: `OTHER` its own `store-volume.OTHER`. |
-| `nixkube.nixidae.org/store-requests` | The name of a container. That container can ask nixkube for more store paths while it runs, with `nixkube-store-request`. Only in the namespaces of `nixkube.nri.storeRequests.namespaces`. |
+| `nixkube.nixidae.org/store-requests` | The name of a container. That container can [ask nixkube for more store paths while it runs](guides/nri.md), with `nixkube-store-request`. It needs a `store-volume`, and a namespace that matches a pattern in `nixkube.nri.storeRequests.namespaces`. |
 
 `nixkube/discard: "true"` is for the configuration, not the cluster. A render then
 does not build the paths that the object names, as long as

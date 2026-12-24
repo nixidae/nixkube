@@ -110,6 +110,11 @@ and can add store paths to it. The paths from the node stay read-only. The
 annotations or the bundle must name every path of that store. A container whose
 command names another path does not start. [Annotations and attributes](../annotations.md) has the details.
 
+A container with a pod store can also ask for more paths while it runs, when its
+namespace may. nixkube puts a socket in the container and listens on it. For each
+request, the store server gets the paths, and nixkube mounts them read-only in the
+container that asked. [Mount a store with NRI](../guides/nri.md) shows how to ask.
+
 **A virtual machine.** Kata Containers runs a pod in a virtual machine, where the
 mount process cannot reach it. So nixkube shares a directory of the node as `/nix`, and
 puts a small program in front of the command. That program waits in the container,
@@ -184,6 +189,7 @@ container goes away. The `src` directory is in `pkgs/nixkube`.
 | Start 7: one mount for each path | `src/nri/farm.py` | `build_farm` |
 | Start 7: the files of a bundle | `src/nri/rootinit.py` | `apply` |
 | A pod store | `src/nri/pod_store.py` | `prepare_pod_store` |
+| A request from a running container | `src/nri/store_requests.py` | `StoreRequests` |
 | A virtual machine | `src/nri/vm.py` | `prepare_waiter`, `waiter_args` |
 | Failures | `src/nri/server.py` | `nri_error_handler`, `failure_reason` |
 | End 1 | `src/nri/server.py` | `NriPlugin.StateChange` |

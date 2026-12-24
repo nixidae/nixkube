@@ -29,7 +29,8 @@ nixkube uses the first of these attributes that the volume has:
 
 nixkube evaluates `flakeRef` and `nixExpr` when the pod starts. That can take
 minutes, and the result can change between two starts. Use a store path where
-you can. When the build fails, nixkube does not try the next attribute.
+you can. When the build fails, nixkube does not try the next attribute. A store
+path or a flake reference cannot begin with `-`.
 
 The same volume as YAML:
 

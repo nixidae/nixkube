@@ -46,6 +46,40 @@ The container started without the path in its command.
 2. **The node is new.** The kubelet starts the container again, and it works.
    See [A new node](nri.md).
 3. **The path is for another architecture.** Name one path for each system.
+4. **The runtime is a confidential one**, such as Contrast. NRI leaves these pods
+   alone, and there is no event. See [Leave a container alone](nri.md).
+
+## A mount or a build input is refused
+
+| Message | What to do |
+| --- | --- |
+| `store mount source '...' is neither a store path nor under /nix/var/result` | In `PATH=SOURCE`, name a store path, or a path under `/nix/var/result`. For a file of the node, use a volume of Kubernetes. |
+| `store mount destination '...' must be an absolute path` | Begin `PATH` with `/`, and leave `..` out. |
+| `store path '...' must not begin with '-'`, `flake reference '...' must not begin with '-'` | Correct the attribute of the CSI volume. |
+
+## A request for store paths fails
+
+A container that [asks for paths while it runs](nri.md) can fail in two places.
+
+The container does not start, and its status has the reason:
+
+| Message | What to do |
+| --- | --- |
+| `a container that asks for store paths needs a pod store` | Add the annotation `nixkube.nixidae.org/store-volume`. |
+| `namespace '...' is not one the node lets ask for store paths` | Add the namespace to `nixkube.nri.storeRequests.namespaces`. |
+| `the container names ... store paths outside its store's closure` | Add the path to `nixkube/pod`, or remove it from the command, the arguments and the environment. |
+
+`nixkube-store-request` ends with status 1 and prints the reason. For a request
+that reached nixkube, the log of the node pod has it too:
+
+| Message | What to do |
+| --- | --- |
+| `No such file or directory` | The container has no socket. Look at the annotation `nixkube.nixidae.org/store-requests`: it must have the name of this container. |
+| `Connection refused` | nixkube does not listen, for example while its pod on the node restarts. Try again. When only a pattern such as `nested-*` allows the namespace, nixkube does not listen again after that restart: restart the container (nixidae/nixidae#2076). |
+| `Permission denied` | Run the command as the user of the container. |
+| `'...' is not a store path` | Name the store path itself, not a file in it. |
+| `Failed to substitute ... requested paths` | See the next section. |
+| `... past this container's limit of ...` | Raise `nixkube.nri.storeRequests.maxPaths` or `nixkube.nri.storeRequests.maxBytes`. |
 
 ## A path is in no cache
 

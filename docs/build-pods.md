@@ -4,8 +4,11 @@ With `nixkube.buildPods.enable`, pynixd's central can run a build in a pod
 of its own. The pod starts for one build and ends after it. This page says
 what such a pod costs, and which builds to keep out of them.
 
-A build pod is a spike (nixidae/nixidae#1560). pynixd's design document,
-`docs/design/build-pods.md`, has the full design and every measurement.
+A build pod is a spike (nixidae/nixidae#1560). pynixd's design pages have the
+details: [the first design](https://nixidae.org/pynixd/design/build-pods.html) with
+its measurements, and
+[one store per container](https://nixidae.org/pynixd/design/build-pod-isolation.html),
+which replaces parts of it.
 
 ## The fixed cost
 
@@ -32,13 +35,38 @@ Two parts are different in a pod of nixkube:
 
 - No input is copied to the pod. The node gets the paths that it does not
   have, and mounts each input into the pod.
-- Central reads the result from the pod's log, so the last row is near 0.
+- The pod opens a connection to central, and central reads the result from it. It
+  does not wait for the end of the container, so the last row does not apply.
 
 A runner pod (`nixkube.buildPods.runner`) starts two containers, and the
 builder waits for the controller. The controller's `postStart` hook waits
 until pynixd in the controller has started and prepared the build. So the
 time to container running includes pynixd's own start, and the parts
 overlap. A busybox build in a runner pod took 5.9 s in all, in two runs.
+
+## Builds that a pod refuses
+
+A build pod has no network. So it refuses a fixed-output derivation, such as the
+download of a source, and central tries another place: itself or a builder pod. The
+build log then has this line, and nothing is wrong:
+
+```text
+pynixd: build failed on buildpods-x86_64-linux, retrying: ... a build pod without a runner has no network for a fixed-output build
+```
+
+When no other place can take the build, it fails. That happens when the derivation
+asks for a feature that only build pods offer.
+
+A runner pod keeps the network, and builds fixed-output derivations. Where the
+cluster enforces NetworkPolicy, the download can use only the ports 443 and 6443.
+A runner pod refuses these builds:
+
+- One with a builder that is part of Nix, such as `builtin:fetchurl`.
+- An impure derivation, and a check or a repair of a path.
+- One that needs the feature `recursive-nix`, `builder-rpc-v0`, `reapi` or
+  `uid-range`.
+- One whose arguments and environment are larger than 1 MiB, or that a pod cannot
+  hold, such as text that is not UTF-8.
 
 ## Send small builds elsewhere
 

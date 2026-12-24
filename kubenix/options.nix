@@ -354,9 +354,11 @@ in
           Namespaces whose pods may ask for store paths while they run, as
           shell patterns: `nested-*` takes namespaces made later. The
           container that `nixkube.nixidae.org/store-requests` names gets a
-          socket at /run/nixkube-store/sock; it needs a pod store. The plugin
-          substitutes what it asks for and binds it into the container's
-          /nix/store. nixidae/nixidae#1970.
+          socket at `/run/nixkube-store/sock`. The pod must also have the
+          annotation `nixkube.nixidae.org/store-volume`. The plugin
+          downloads what the container asks for, builds nothing, and mounts
+          it read-only in the container's `/nix/store`.
+          nixidae/nixidae#1970.
 
           Empty: no pod may ask.
         '';
@@ -369,7 +371,7 @@ in
         default = 20000;
       };
       maxBytes = lib.mkOption {
-        description = "NAR bytes one asking container may ask for, counted since the plugin started.";
+        description = "NAR bytes one asking container may add to its store, counted since the plugin started.";
         type = lib.types.ints.positive;
         default = 64 * 1024 * 1024 * 1024;
       };

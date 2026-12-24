@@ -167,9 +167,9 @@ under every such name, on the node's loopback. Options:
 | `net.ipv6.bindv6only=0` | Fallback: the metrics listener binds IPv4. |
 | The compat driver `nix.csi.store` | Optional and deprecated (`nixkube.node.compat`). |
 
-Central reads a build pod's result from its log. The kubelet checks a
-followed log for the container's end once a second, so the pod's status is
-only the fallback.
+A build pod opens a connection to central, and central reads the result of the
+build from it. Central watches the pod's status to learn why a pod ended with no
+result.
 
 ## Host OS and Nix
 

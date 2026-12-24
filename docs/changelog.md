@@ -4,6 +4,15 @@ What changes for a person who runs nixkube.
 
 ## Not released
 
+- New: a container can [ask for store paths while it runs](guides/nri.md). It is
+  off until `nixkube.nri.storeRequests.namespaces` names a namespace.
+- NRI leaves pods of confidential runtimes alone, such as Contrast and Kata with
+  SEV-SNP or TDX. Before, such a pod failed. `nixkube.nri.excludeRuntimeHandlers`
+  has the names of the runtimes.
+- An annotation `PATH=SOURCE` takes only a source in the store or under
+  `/nix/var/result`, and mounts it read-only. With another source, the container
+  does not start.
+- A CSI volume whose store path or `flakeRef` begins with `-` is refused.
 - `nixkube.cache` is `nixkube.pynixd`. The old name works, with a warning.
 - `nixkube.pynixd.builder.daemon` is gone. A builder runs no Nix daemon, and
   needs `nixkube.buildPods.enable` for its sandbox.
