@@ -47,6 +47,8 @@ What changes for a person who runs nixkube.
 - New: `nixkube.buildPods.limitMemory` makes the memory request of a build pod its
   limit, and `nixkube.buildPods.lastResort` gives a build to a pod only when no other
   builder can build it. Both are on with node builders.
+- A build waits while each node that fits its build pod is cordoned or not Ready, and
+  starts when one is back. Before, it failed, or stayed stuck when the node was back.
 - With `builder-max = 0`, central starts no probe pod on the nodes.
 - New: the annotation `nixkube.nixidae.org/delegate-cgroup` gives a container without
   privilege its own cgroup to write.
