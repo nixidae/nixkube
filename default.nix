@@ -662,6 +662,10 @@ let
         config.stores.local.pressure.pod_request.builders == "app.kubernetes.io/component="
         + on.nixkube.DaemonSet.nixkube-node-builder.spec.template.metadata.labels."app.kubernetes.io/component";
       assert config.reverse_initiator.enabled;
+      # It dials a port of the Service. `haPairRoutesEveryPort` holds the slice of an HA pair to those ports.
+      assert lib.any (
+        port: port.port == config.reverse_initiator.acceptor_port
+      ) on.nixkube.Service.${config.reverse_initiator.acceptor_host}.spec.ports;
       # A pod is no overflow of a busy builder: it takes memory that other pods use and did not ask for.
       assert (podStore true).last_resort && (podStore true).limit_memory;
       assert !(podStore false).last_resort && !(podStore false).limit_memory;
