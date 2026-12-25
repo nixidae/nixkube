@@ -579,6 +579,19 @@ in
             spec = {
               serviceAccountName = "nixkube";
               priorityClassName = "system-cluster-critical";
+              # An HA pair on one node stops when that node goes. `DoNotSchedule` keeps the pods apart whenever two
+              # nodes can take them; one node is one domain, so both still start there. `Honor` leaves a cordoned or
+              # tainted node out of the count, so a drain moves its pod to the other node instead of holding it
+              # pending.
+              topologySpreadConstraints = lib.mkIf ha [
+                {
+                  maxSkew = 1;
+                  topologyKey = "kubernetes.io/hostname";
+                  whenUnsatisfiable = "DoNotSchedule";
+                  nodeTaintsPolicy = "Honor";
+                  labelSelector.matchLabels = pynixdLabels;
+                }
+              ];
 
               /*
                 Fill the PVC before pynixd starts, the same way the node

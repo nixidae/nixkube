@@ -665,6 +665,30 @@ let
       assert kubernetes.ports.ssh or null == 22;
       pkgs.runCommand "ha-pair-routes-every-port" { } "echo ok > $out";
 
+    # The pods of an HA pair keep to two nodes when two can take them; a single central has no constraint.
+    haPairSpreadsOverNodes =
+      let
+        spread =
+          replicas:
+          (kubenixInstance {
+            module.nixkube.pynixd = {
+              inherit replicas;
+              controller.settings.stores.local = lib.optionalAttrs (replicas > 1) {
+                bucket = { };
+                postgres.lease = { };
+              };
+            };
+          })
+          .config.kubernetes.resources.nixkube.StatefulSet.pynixd.spec.template.spec.topologySpreadConstraints
+            or [ ];
+        pair = spread 2;
+      in
+      assert spread 1 == [ ];
+      assert lib.length pair == 1;
+      assert (lib.head pair).topologyKey == "kubernetes.io/hostname";
+      assert (lib.head pair).whenUnsatisfiable == "DoNotSchedule";
+      pkgs.runCommand "ha-pair-spreads-over-nodes" { } "echo ok > $out";
+
     /*
       Only the node's nix.conf names a `store`.
 
@@ -2069,6 +2093,7 @@ let
         pynixdPodMonitorShape
         pynixdBindsEveryInterface
         haPairRoutesEveryPort
+        haPairSpreadsOverNodes
         buildPodsToggle
         onlyTheNodeNamesAStore
         pynixdProbesSurviveAPush
