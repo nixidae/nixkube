@@ -125,7 +125,7 @@ async def container_cgroup(cp: Machine, pod: str) -> str:
     pid = (
         await cp.succeed(f"crictl inspect --output go-template --template '{{{{.info.pid}}}}' $({find_container(pod)})")
     ).stdout.strip()
-    line = (await cp.succeed(f"cat /proc/{pid}/cgroup")).stdout.strip()
+    line = (await cp.files.read_text(f"/proc/{pid}/cgroup")).strip()
     return "/sys/fs/cgroup" + line.split("::", 1)[1]
 
 

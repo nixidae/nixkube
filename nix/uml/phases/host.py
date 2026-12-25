@@ -95,7 +95,7 @@ class RolloutStatus(TypedDict, total=False):
 
 
 async def running(vm: Machine) -> str:
-    return (await vm.succeed("readlink /run/current-system")).stdout.strip()
+    return await vm.files.read_link("/run/current-system")
 
 
 async def profile(vm: Machine) -> str:
@@ -229,7 +229,7 @@ async def test(vms: Machines) -> None:
 
     await switch_to(api, hosts, after)
     for name, vm in hosts.items():
-        marker = (await vm.succeed(f"cat {MARKER}")).stdout.strip()
+        marker = (await vm.files.read_text(MARKER)).strip()
         if marker != "next":
             raise MachineError(f"[{name}] {MARKER} says {marker!r} after the switch")
     print(f"[nixkube] the rollout switched both hosts: {after}", flush=True)
@@ -308,7 +308,7 @@ async def reboots(api: kr8s.asyncio.Api, hosts: dict[str, Machine], settings: Se
         raise MachineError("[worker] the rollout to a new initrd did not reboot it")
     if (await cp.succeed(BOOT_ID)).stdout.strip() != boots["cp"]:
         raise MachineError("[cp] a plain change rebooted the host")
-    booted = (await worker.succeed("readlink /run/booted-system")).stdout.strip()
+    booted = await worker.files.read_link("/run/booted-system")
     if booted != target["worker"]:
         raise MachineError(f"[worker] booted {booted}, not {target['worker']}")
     if any(p.name == VICTIM for p in await listed(Pod, api, namespace="default")):
@@ -342,7 +342,7 @@ async def falls_back(api: kr8s.asyncio.Api, hosts: dict[str, Machine], settings:
         raise MachineError(f"[worker] the rollout to {bad} ended {status}")
     if node.get("failedSystem") != bad:
         raise MachineError(f"[worker] failedSystem is {node.get('failedSystem')}")
-    booted = (await worker.succeed("readlink /run/booted-system")).stdout.strip()
+    booted = await worker.files.read_link("/run/booted-system")
     if booted != old["worker"]:
         raise MachineError(f"[worker] booted {booted}, not {old['worker']}")
     # systemd-boot names a spent entry `<id>+0-<tries>.conf`.
@@ -378,7 +378,7 @@ async def from_source(api: kr8s.asyncio.Api, hosts: dict[str, Machine], cache: M
         api=api,
     )
     await secret.create()
-    rev = (await cache.succeed(f"cat {source['rev']}")).stdout.strip()
+    rev = (await cache.files.read_text(source["rev"])).strip()
     await switch_to(
         api,
         hosts,
@@ -386,7 +386,7 @@ async def from_source(api: kr8s.asyncio.Api, hosts: dict[str, Machine], cache: M
         {"url": source["url"], "rev": rev, "secretRef": {"name": SOURCE_SECRET}},
     )
     for name, vm in hosts.items():
-        marker = (await vm.succeed(f"cat {MARKER}")).stdout.strip()
+        marker = (await vm.files.read_text(MARKER)).strip()
         if marker != "built":
             raise MachineError(f"[{name}] {MARKER} says {marker!r} after the switch")
     print(f"[nixkube] the rollout built and switched both hosts: {built}", flush=True)

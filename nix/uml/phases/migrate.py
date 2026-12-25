@@ -220,8 +220,8 @@ async def _collect(cp: Machine, settings: Settings, loose: str, used: dict[str, 
     for pod, path in used.items():
         if path in dead:
             raise MachineError(f"[cp] the collector takes {path}, which the running pod {pod} uses")
-        await cp.succeed(f"test -e {root}{path}")
-    if (await cp.execute(f"test -e {root}{loose}")).returncode == 0:
+        assert await cp.files.exists(f"{root}{path}"), f"{root}{path} is not there"
+    if await cp.files.exists(f"{root}{loose}"):
         raise MachineError(f"[cp] the collector left {loose}")
     print(f"[nixkube] the collector took {loose} and kept {', '.join(used)}", flush=True)
 

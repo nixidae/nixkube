@@ -975,7 +975,7 @@ async def hold(cp: Machine, unit: str, path: str) -> None:
     session stays open while `builtins.exec` waits on a FIFO.
     """
     name = path.split("-", 1)[1]
-    content = (await cp.succeed(f"cat {path}")).stdout
+    content = (await cp.files.read_text(path)).rstrip("\n")
     nix = (await cp.succeed("command -v nix")).stdout.strip()
     await cp.succeed(f"mkfifo {COEXIST}/{unit}.release")
     await cp.succeed(
@@ -1003,7 +1003,7 @@ async def hold(cp: Machine, unit: str, path: str) -> None:
 async def release(cp: Machine, unit: str) -> None:
     await cp.succeed(f"timeout 10 sh -c 'echo go > {COEXIST}/{unit}.release'")
     await cp.wait_until_fails(f"systemctl is-active --quiet {unit}", timeout=30)
-    log = (await cp.succeed(f"cat {COEXIST}/{unit}.log")).stdout
+    log = (await cp.files.read_text(f"{COEXIST}/{unit}.log")).rstrip("\n")
     assert log.strip() == "null", f"the session that held a root ended with:\n{log}"
 
 
@@ -1014,7 +1014,7 @@ async def valid_to_both(cp: Machine, path: str, valid: bool) -> None:
         assert (rc == 0) == valid, f"{store} calls {path} {'invalid' if valid else 'valid'}"
         rc = (await cp.execute(f"nix-store --store {store} --check-validity {path}")).returncode
         assert (rc == 0) == valid, f"{store} --check-validity calls {path} {'invalid' if valid else 'valid'}"
-    on_disk = (await cp.execute(f"test -e {path}")).returncode == 0
+    on_disk = await cp.files.exists(path)
     assert on_disk == valid, f"{path} {'is not' if valid else 'is still'} on disk"
 
 
@@ -1080,7 +1080,7 @@ async def check_root_socket(cp: Machine) -> None:
     await hold(cp, "coexist-hold-socket", path)
     await cp.succeed(f"timeout 10 sh -c 'echo go > {COEXIST}/gc-sync.release'")
     await cp.wait_until_fails("systemctl is-active --quiet coexist-gc", timeout=300)
-    gc_log = (await cp.succeed(f"cat {COEXIST}/gc-socket.log")).stdout
+    gc_log = (await cp.files.read_text(f"{COEXIST}/gc-socket.log")).rstrip("\n")
     assert f"got new GC root '{path}'" in gc_log, f"the collector got no root for {path} over its socket"
     assert f"deleting '{path}'" not in gc_log, f"the collector deleted {path}, which the node's server held"
     await valid_to_both(cp, path, valid=True)
@@ -1151,7 +1151,7 @@ async def check_publish_under_gc(api: kr8s.asyncio.Api, cp: Machine, templates: 
     try:
         await until("the jobs to complete under collection", complete, 300, cp)
     finally:
-        await cp.succeed(f"touch {COEXIST}/stop")
+        await cp.files.append_text(f"{COEXIST}/stop", "")
         await cp.wait_until_fails("systemctl is-active --quiet coexist-gc-loop", timeout=300)
     runs = (await cp.succeed(f"grep -c '^run$' {COEXIST}/gc-loop.log")).stdout.strip()
     pods = [p for n in names for p in await listed(Pod, api, namespace=NAMESPACE, label_selector={"job-name": n})]
@@ -1204,7 +1204,7 @@ async def test(vms: Machines) -> None:
     print("\n".join(node_line(n) for n in await listed(Node, api)))
 
     if settings["foreignHost"]:
-        await cp.succeed("rm /etc/NIXOS")
+        await cp.files.remove("/etc/NIXOS")
         print("[test] /etc/NIXOS removed: the node is not NixOS to nixkube")
 
     run(settings["deploy"], kubeconfig, "--yes")

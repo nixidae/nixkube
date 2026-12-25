@@ -77,9 +77,9 @@ def _parse(said: str) -> dict[str, str]:
 
 
 async def _start_plugin(cp: Machine, plugin: str) -> None:
-    await cp.succeed(f"rm -f {READY}")
+    await cp.files.remove(READY)
     await cp.succeed(f"systemd-run --unit=nri-probe --collect {plugin}")
-    await cp.wait_until_succeeds(f"test -e {READY}", timeout=60)
+    await cp.files.wait(READY, timeout=60)
     print("[nixkube] the probe NRI plugin is registered", flush=True)
 
 

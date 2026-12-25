@@ -177,7 +177,7 @@ async def _node_mib(cp: Machine) -> int:
 
 
 async def _pods_limit_mib(cp: Machine) -> int:
-    return int((await cp.succeed("cat /sys/fs/cgroup/kubepods.slice/memory.max")).stdout) >> 20
+    return int((await cp.files.read_text("/sys/fs/cgroup/kubepods.slice/memory.max")).rstrip("\n")) >> 20
 
 
 async def _check_bounds(api: kr8s.asyncio.Api, cp: Machine) -> None:

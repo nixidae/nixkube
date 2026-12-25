@@ -1173,7 +1173,7 @@ async def check_presentation(cp: Machine, settings: Settings) -> None:
     asked. Without this a node that falls back to hardlinks -- a probe that
     fails, a kernel without EROFS -- passes every other check. Issue #68."""
     wanted = "composefs" if settings["csiComposefs"] else "hardlinks"
-    seen = csi_presentations((await cp.succeed("cat /proc/1/mountinfo")).stdout)
+    seen = csi_presentations((await cp.files.read_text("/proc/1/mountinfo")).rstrip("\n"))
     if not seen:
         raise MachineError("[cp] no CSI volume is mounted on the node to look at")
     wrong = {p: kind for p, kind in seen.items() if kind != wanted}

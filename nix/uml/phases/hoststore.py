@@ -53,7 +53,7 @@ async def test(vms: Machines) -> None:
         raise MachineError(f"[cp] nixkube should run one nix-daemon of its own, not {own}")
     await cp.succeed(f"test -S {OWN_SOCKET}")
     await cp.succeed(f"nix --extra-experimental-features nix-command store info --store unix://{OWN_SOCKET}")
-    await cp.succeed("systemctl is-active nix-daemon.socket")
+    assert await cp.units.state("nix-daemon.socket") == "active"
     print(
         f"[nixkube] nixkube's daemon serves {OWN_SOCKET}; the guest's keeps the default socket",
         flush=True,
@@ -64,7 +64,7 @@ async def test(vms: Machines) -> None:
     loose = (await cp.succeed("echo loose > /tmp/loose && nix-store --add /tmp/loose")).stdout.strip()
     await cp.succeed(f"nix-store --delete {loose}")
     print(f"[nixkube] an unrooted path is deleted: {loose}", flush=True)
-    running = (await cp.succeed("readlink /nix/var/nix/gcroots/appstarter/node")).stdout.strip()
+    running = await cp.files.read_link("/nix/var/nix/gcroots/appstarter/node")
     await refuses_delete(cp, running, "the node's running environment")
     await refuses_delete(cp, settings["workloadStorePath"], "the resident pod's volume")
 
