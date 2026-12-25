@@ -44,75 +44,58 @@ in
           '';
         };
       };
-      ConfigMap.init-scripts = {
-        metadata.labels = cfg.labels;
-        data.init-secrets = # bash
-          ''
-            set -x
-            mkdir -p /tmp/{ssh-key,nix-key,ssh-auth}
-            if ! kubectl get secret ssh-key &>/dev/null || ! kubectl get configmap ssh-dynauth &>/dev/null; then
-              # Create ssh secret
-              ssh-keygen -t ed25519 -C "" -N "" -f /tmp/ssh-key/id_ed25519
-              kubectl delete --ignore-not-found secret ssh-key
-              kubectl create secret generic ssh-key --from-file=/tmp/ssh-key
-
-              # Create pubkey configmap
-              cp /tmp/ssh-key/id_ed25519.pub /tmp/ssh-auth/authorized_keys
-              echo "* $(cat /tmp/ssh-key/id_ed25519.pub)" > /tmp/ssh-auth/ssh_known_hosts
-              kubectl delete --ignore-not-found configmap ssh-dynauth
-              kubectl create configmap ssh-dynauth --from-file=/tmp/ssh-auth
-            fi
-
-            if ! kubectl get secret nix-key &>/dev/null; then
-              # create nix binary cache key
-              nix-store --generate-binary-cache-key \
-                nix-cache-1 \
-                /tmp/nix-key/nix_ed25519 \
-                /tmp/nix-key/nix_ed25519.pub
-              kubectl delete --ignore-not-found secret nix-key
-              kubectl create secret generic nix-key --from-file=/tmp/nix-key
-            fi
-          '';
-      };
+      # Makes the SSH key and the signing key, and refuses the ones it did not make (`init_keys.py`).
       Job.init =
         let
           labels = cfg.labels // {
             "app.kubernetes.io/component" = "init";
           };
         in
-        {
+        lib.mkIf cfg.deploySecrets {
           metadata.labels = labels;
           metadata.annotations = {
             "kluctl.io/hook" = "pre-deploy";
-            "kluctl.io/hook-delete-policy" = "hook-succeeded"; # seems flaky
+            # `before-hook-creation` runs a Job again that refused, once its objects have the label.
+            "kluctl.io/hook-delete-policy" = "before-hook-creation,hook-succeeded";
             "kluctl.io/hook-wait" = "false"; # true fails CI since other resources aren't deployed yet
             # A Job's template is immutable, and it holds `images.nix`: a new
             # image fails `ekn kubeapply --converge` with "spec.template:
-            # Invalid value". The script only creates what is missing, so a
+            # Invalid value". The program only creates what is missing, so a
             # re-run is safe.
             "kappy.dev/recreate" = "true";
           };
           spec = {
             # ttlSecondsAfterFinished = 0; # remove job when it's done
+            # A refusal ends the Job at once; its pod stays, with the reason in its log.
+            podFailurePolicy.rules = [
+              {
+                action = "FailJob";
+                onExitCodes = {
+                  containerName = "init";
+                  operator = "In";
+                  values = [ 3 ];
+                };
+              }
+            ];
             template = {
               metadata.labels = labels;
+              # The image has its own store. Without this, a node that runs
+              # nixkube already fetches the image's paths first, and fails the
+              # Job when no cache has them.
+              metadata.annotations."nixkube/pod-exclude" = "true";
               spec = {
-                restartPolicy = "OnFailure";
+                restartPolicy = "Never";
                 serviceAccountName = "nixkube";
                 containers = lib.mkNamedList {
                   init = {
                     image = cfg.images.nix;
                     imagePullPolicy = cfg.pullPolicies.nix;
-                    command = [ "init-secrets" ];
-                    volumeMounts = lib.mkNamedList {
-                      nix-config.mountPath = "/etc/nix";
-                      init-scripts.mountPath = "/opt/bin";
+                    command = [ "nixkube-init-keys" ];
+                    env = lib.mkNamedList {
+                      KUBE_NAMESPACE.valueFrom.fieldRef.fieldPath = "metadata.namespace";
                     };
+                    terminationMessagePolicy = "FallbackToLogsOnError";
                   };
-                };
-                volumes = lib.mkNamedList {
-                  nix-config.configMap.name = "nix-node";
-                  init-scripts.configMap.name = "init-scripts";
                 };
               };
             };

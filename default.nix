@@ -1404,10 +1404,9 @@ let
     # on every machine that builds or substitutes it, and it stays readable --
     # a store path is immutable and lives until it is garbage collected.
     #
-    # nixkube never generates a keypair at evaluation time. `kubenix/secret.nix`
-    # runs `ssh-keygen` in the cluster, at deploy time, and hands the result to
-    # `kubectl create secret`. What this repository renders is the script, the
-    # secret's name, and a mount path. `keys/*.pub` are public halves and are
+    # nixkube never generates a keypair at evaluation time. The Job of
+    # `kubenix/secret.nix` makes them in the cluster, at deploy time. What this
+    # repository renders is the Job, the secret's name, and a mount path. `keys/*.pub` are public halves and are
     # filtered by suffix.
     #
     # That is an invariant, not an observation, so it is checked rather than

@@ -60,6 +60,12 @@ nixkube sets these labels.
 | `nixkube/nri-store` | `true` when NRI on the node serves `store-volume`. |
 | `nixkube/build-runner` | `true` on each node where nixkube's NRI plugin runs. |
 
+## Labels of the cluster's keys
+
+`nixkube.nixidae.org/keys: init` is on `Secret/ssh-key`, `ConfigMap/ssh-dynauth` and
+`Secret/nix-key`. The job `init` sets it on the keys that it makes, and refuses to
+use keys without it: see [The job `init` fails](guides/troubleshooting.md).
+
 ## For build pods
 
 pynixd sets these annotations on a [build pod](build-pods.md). They can change

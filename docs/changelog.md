@@ -60,6 +60,21 @@ What changes for a person who runs nixkube.
 - An annotation `PATH=SOURCE` takes only a source in the store or under
   `/nix/var/result`, and mounts it read-only. With another source, the container
   does not start.
+- **Label the keys of a cluster that exists before you update it, once:**
+
+  ```console
+  $ kubectl --namespace nixkube label secret/ssh-key configmap/ssh-dynauth \
+      secret/nix-key nixkube.nixidae.org/keys=init
+  ```
+
+  The job `init` makes these keys, and now refuses the ones without its label: they
+  can be from somewhere else. Without this step the job fails and names the command.
+  Your pods continue to run, with the keys that are there.
+- The job `init` also works on a cluster where nixkube runs already and no cache has
+  the paths of its image.
+- `nixkube.deploySecrets = false` now does what it says: there is no job `init`, and
+  you make `Secret/ssh-key`, `ConfigMap/ssh-dynauth` and `Secret/nix-key`. Before
+  this version the option did nothing.
 - A CSI volume whose store path or `flakeRef` begins with `-` is refused.
 - A `nixExpr` downloads only from GitHub, GitLab and SourceHut.
   `builtins.readFile` on a file of the node is refused, and `builtins.getEnv`

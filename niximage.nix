@@ -27,10 +27,6 @@ rec {
       };
       inherit (sysPkgs) lib;
 
-      # The same `/etc` `appstarter init` installs for itself. One definition,
-      # so the two containers of a pod resolve a user the same way.
-      fakeNss = sysPkgs.appstarter-fake-nss;
-
       # The fallback the image carries, one per role. `appstarter init` takes
       # it when it cannot fetch what the deployment asks for, and it is useful
       # precisely because it lags: it is whatever was current at build time.
@@ -44,29 +40,6 @@ rec {
       # (2026-11-28, x86_64).
       nodeEnv = sysPkgs.callPackage ./environments/node { withPynixd = true; };
       cacheEnv = sysPkgs.callPackage ./environments/cache { inherit dinix; };
-
-      runtimeInputs = [
-        sysPkgs.coreutils
-        sysPkgs.gitMinimal
-        sysPkgs.nix
-        sysPkgs.rsync
-        sysPkgs.openssh
-        sysPkgs.kubectl
-      ];
-
-      init-secrets = sysPkgs.writeShellApplication {
-        name = "init-secrets";
-        inherit runtimeInputs;
-        text = # bash
-          ''
-            set -euo pipefail
-            set -x
-            mkdir /tmp
-            rsync --archive ${fakeNss}/ /
-            # shellcheck source=/dev/null
-            source /opt/bin/init-secrets
-          '';
-      };
 
       # The image's PATH has no nix: the node and pynixd get theirs from the
       # environment appstarter starts.
@@ -160,10 +133,9 @@ rec {
           "PATH=${
             lib.makeBinPath [
               sysPkgs.appstarter
-              init-secrets
               rollout-controller
               # `nixkube-host-check`, the first init container when
-              # `nixkube.hostStore.enable` is on.
+              # `nixkube.hostStore.enable` is on, and `nixkube-init-keys`, the init Job.
               sysPkgs.nixkube
             ]
           }"

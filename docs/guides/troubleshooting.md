@@ -109,6 +109,19 @@ it met. The kubelet tries a CSI volume again.
 When it occurs often for `flakeRef` or `nixExpr`, build in CI and give the pods
 [store paths](pod-store.md). `nixkube.nodeBuilds` sets the limits.
 
+## The job `init` fails
+
+`not made by nixkube, or by a version from before the label` in the log of the job
+says that a Secret with the name of one of the cluster's keys was there first.
+Every node trusts these keys, so nixkube does not take one that it did not make.
+
+```console
+$ kubectl logs --namespace nixkube job/init
+```
+
+The log has two commands. The first keeps the keys and labels them: use it once on
+a cluster from before this label. The second deletes them, and nixkube makes new
+ones. Then deploy again.
 
 ## The node pods restart again and again
 

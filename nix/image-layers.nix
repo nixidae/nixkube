@@ -38,7 +38,7 @@ rec {
     Grouped by how often the thing changes, and only then by size. `nix` and
     its store move together on a Nix bump; `glibc` and `gcc-lib` move together
     on a stdenv bump; `icu4c`, `gettext` and `boost` move with neither and are
-    only here because `git-minimal` and `kubectl` drag them in.
+    only here because other packages drag them in.
   */
   groups = [
     {
@@ -61,10 +61,6 @@ rec {
     {
       name = "python";
       deps = [ pkgs.python3 ];
-    }
-    {
-      name = "kubectl";
-      deps = [ pkgs.kubectl ];
     }
     {
       name = "git";

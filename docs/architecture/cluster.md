@@ -116,7 +116,9 @@ lets a build make its sandbox, and writes the answer as the label `nixkube/usern
 
 ## Keys and trust
 
-A job makes two key pairs when you install nixkube, and keeps those that are there.
+A job makes two key pairs when you install nixkube, and keeps those that it made. It
+marks them with the label `nixkube.nixidae.org/keys=init`. When a Secret with one of
+these names is there without the label, the job changes nothing and fails.
 
 | Key | Who has it | What it does |
 | --- | --- | --- |
@@ -193,7 +195,7 @@ The `src` directory is in `pkgs/nixkube`. `appstarter` is in
 | Builder pods | `pynixd_nixkube/builder_manager.py` | `BuilderManager` |
 | Build pods | `kubenix/build-pods.nix` | `template`, `store` |
 | The test of the sandbox | `src/userns_probe.py` | `probe` |
-| The keys | `kubenix/secret.nix` | `Job.init` |
+| The keys | `src/init_keys.py` | `missing`, `foreign` |
 | The node's garbage collector | `src/gc_task.py` | `gc_loop` |
 | Which DaemonSet serves a node | `src/host_check.py` | `label_change` |
 | The NixOS controller | `src/nixos_rollout.py` | `build_argv`, `NodePhase` |

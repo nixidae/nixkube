@@ -50,6 +50,7 @@ dependencies = [
 [project.scripts]
 nixkube = "src.cli:main"
 nixkube-host-check = "src.host_check:main"
+nixkube-init-keys = "src.init_keys:main"
 nixkube-userns-probe = "src.userns_probe:main"
 nixkube-nixos-rollout = "src.nixos_rollout:main"
 nixkube-bundles = "src.bundle_controller:main"

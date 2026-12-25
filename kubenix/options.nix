@@ -29,7 +29,11 @@ in
       default = false;
     };
     deploySecrets = lib.mkOption {
-      description = "Deploy SSH keypair Secrets to Kubernetes. Disable if managing secrets externally (e.g., with Vault or Sealed Secrets).";
+      description = ''
+        Run the job that makes the cluster's SSH key and signing key. When you
+        turn it off, you make `Secret/ssh-key`, `ConfigMap/ssh-dynauth` and
+        `Secret/nix-key` yourself, for example with Sealed Secrets.
+      '';
       type = lib.types.bool;
       default = true;
     };

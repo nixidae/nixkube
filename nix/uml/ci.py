@@ -28,6 +28,7 @@ from datetime import UTC, datetime
 import anyio
 import kr8s.asyncio
 from kr8s.asyncio.objects import (
+    ConfigMap,
     DaemonSet,
     Event,
     Job,
@@ -313,6 +314,68 @@ async def check_accounts(api: kr8s.asyncio.Api) -> None:
 
 
 OTHER_NODE = "another-node"
+
+
+KEYS_LABEL = "nixkube.nixidae.org/keys"
+INIT_PODS = {"app.kubernetes.io/component": "init"}
+# `src/init_keys.py`. A container that does not start ends with another code.
+REFUSED = 3
+KEY_OBJECTS = ((Secret, "ssh-key"), (ConfigMap, "ssh-dynauth"), (Secret, "nix-key"))
+
+
+async def key_objects(api: kr8s.asyncio.Api) -> dict[str, Manifest]:
+    """What the init Job makes: the content of each object, by its name."""
+    found = [await kind.get(name, namespace=NAMESPACE, api=api) for kind, name in KEY_OBJECTS]
+    return {o.name: raw(o)["data"] for o in found}
+
+
+async def check_foreign_keys(api: kr8s.asyncio.Api, cp: Machine, deploy: str, kubeconfig: str) -> None:
+    """A deployment does not take a key Secret that has no label of ours, and the command it prints adopts it.
+
+    nixidae/security#35.
+    """
+    before = await key_objects(api)
+    secret = await Secret.get("nix-key", namespace=NAMESPACE, api=api)
+    await secret.patch({"metadata": {"labels": {KEYS_LABEL: None}}})
+    run(deploy, kubeconfig, "--yes")
+
+    said: list[str] = []
+
+    async def refused() -> tuple[bool, str]:
+        pods = await listed(Pod, api, namespace=NAMESPACE, label_selector=INIT_PODS)
+        ended = [container_status(raw(p), "init").get("state", {}).get("terminated", {}) for p in pods]
+        said.extend(e.get("message", "") for e in ended if e.get("exitCode") == REFUSED)
+        return bool(said), f"init pods {pod_summary(pods)}: {ended}"
+
+    await until("the init Job refuses a Secret it did not make", refused, 90, cp)
+    job = await Job.get("init", namespace=NAMESPACE, api=api)
+
+    async def failed() -> tuple[bool, str]:
+        await job.refresh()
+        conditions = raw(job).get("status", {}).get("conditions", [])
+        return any(c["type"] == "Failed" and c["status"] == "True" for c in conditions), str(conditions)
+
+    await until("the init Job to end", failed, 60, cp)
+    assert await key_objects(api) == before, "the init Job refused a Secret, and changed the keys"
+    # The kubelet keeps the end of a long log only, and the commands are there.
+    adopt = [line.strip() for line in said[0].splitlines() if line.strip().startswith("kubectl") and " label " in line]
+    assert len(adopt) == 1 and "secret/nix-key" in adopt[0] and "ssh-key" not in adopt[0], said[0]
+    print(f"[test] the init Job refused an unlabelled Secret, and said: {adopt[0]}")
+
+    await cp.succeed(f"KUBECONFIG=/etc/kubernetes/admin.conf {adopt[0]}")
+    run(deploy, kubeconfig, "--yes")
+
+    uid = raw(job)["metadata"]["uid"]
+
+    async def accepted() -> tuple[bool, str]:
+        jobs = [j for j in await listed(Job, api, namespace=NAMESPACE) if j.name == "init"]
+        # kluctl may delete a Job that succeeded.
+        done = all(raw(j)["metadata"]["uid"] != uid and raw(j).get("status", {}).get("succeeded") for j in jobs)
+        return done, str([raw(j).get("status") for j in jobs])
+
+    await until("the init Job takes the labelled Secret", accepted, 90, cp)
+    assert await key_objects(api) == before, "the init Job changed keys that carry its label"
+    print("[test] with the label, the next deployment kept every key")
 
 
 async def check_own_node(api: kr8s.asyncio.Api) -> None:
@@ -1156,6 +1219,7 @@ async def test(vms: Machines) -> None:
     await check_fence(api)
     await check_build_share(api, cp)
     await check_accounts(api)
+    await check_foreign_keys(api, cp, settings["deploy"], kubeconfig)
     await check_own_node(api)
     await check_hook_sockets(api, cp)
     await check_store_server(api, settings["storeServer"])
