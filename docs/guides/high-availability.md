@@ -14,7 +14,9 @@ explains the pair, and what a takeover does to clients and builds.
 - **A bucket** for the files of the store. Both pods need access to it, as
   [Store paths on S3](https://nixidae.org/pynixd/guides/s3.html) describes.
 - **Something that builds.** A pynixd with its store in a bucket builds nothing in its
-  own pod. The builder pods do it, or [build pods](#with-build-pods).
+  own pod. The builder pods do it, or [build pods](../build-pods.md).
+- **Two nodes** that can take the pods. nixkube puts the pods on different nodes. With
+  one node it starts both there, and the loss of that node stops both.
 
 The database and the bucket must survive the loss of a node themselves. When one of them
 is down, pynixd is down.
@@ -36,8 +38,6 @@ Then add this:
 
 - Do not write the password in `conninfo`: the settings are in a ConfigMap.
 - `/etc/nix-key/nix_ed25519` is the cluster's signing key, which is there already.
-- nixkube does not spread the two pods over the nodes (nixidae/nixidae#2196). The
-  last part of the example does.
 - In this example, the pods get their access to the bucket from the cloud, as the role
   of the pod or the node. With a key, mount a Secret with the file `credentials` at
   `/data/var/nixkube/root/.aws`, and set `bootSubstituters = [ ]`. The init container
@@ -45,19 +45,6 @@ Then add this:
 
 **The pair starts with an empty store.** It does not take the paths that your pynixd
 has now.
-
-(with-build-pods)=
-
-### With build pods
-
-A [build pod](../build-pods.md) connects to pynixd on a second port. nixkube does not
-publish that port for two pods (nixidae/nixidae#2197), so add it:
-
-```nix
-{
-  nixkube.pynixd.controller.settings.stores.local.postgres.lease.kubernetes.ports.reverse = 2235;
-}
-```
 
 ## Check it
 

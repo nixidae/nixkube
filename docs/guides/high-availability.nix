@@ -25,14 +25,4 @@
     };
     extraVolumeMounts.postgres.mountPath = "/etc/pynixd-postgres";
   };
-
-  # One node must not take both pods with it.
-  kubernetes.resources.nixkube.StatefulSet.pynixd.spec.template.spec.topologySpreadConstraints = [
-    {
-      maxSkew = 1;
-      topologyKey = "kubernetes.io/hostname";
-      whenUnsatisfiable = "DoNotSchedule";
-      labelSelector.matchLabels."app.kubernetes.io/component" = "pynixd";
-    }
-  ];
 }
