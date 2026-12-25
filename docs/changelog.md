@@ -43,7 +43,8 @@ What changes for a person who runs nixkube.
   one stops. It needs a bucket and a PostgreSQL database:
   [Run two pynixd](guides/high-availability.md).
 - New: [a builder on every node](node-builders.md), with
-  `nixkube.nodeBuilders.enable`. A build starts there without a new pod.
+  `nixkube.nodeBuilders.enable`. A build starts there without a new pod, and none
+  starts on a node that is cordoned.
 - New: `nixkube.buildPods.limitMemory` makes the memory request of a build pod its
   limit, and `nixkube.buildPods.lastResort` gives a build to a pod only when no other
   builder can build it. Both are on with node builders.

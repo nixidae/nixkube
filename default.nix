@@ -621,8 +621,13 @@ let
                 builds = true;
               };
               nodeBuilders.enable = enable;
+              node.tolerations = [ control ];
             };
           }).config;
+        control = {
+          key = "node-role.kubernetes.io/control-plane";
+          operator = "Exists";
+        };
         inherit (instance false) kubernetes;
         off = kubernetes.resources;
         on = (instance true).kubernetes.resources;
@@ -667,6 +672,9 @@ let
         config.stores.local.pressure.pod_request.builders == "app.kubernetes.io/component="
         + on.nixkube.DaemonSet.nixkube-node-builder.spec.template.metadata.labels."app.kubernetes.io/component";
       assert config.reverse_initiator.enabled;
+      # central gives it no build on a node with another taint, and reads the node's name from the pod.
+      assert config.reverse_initiator.node_tolerations == [ control ];
+      assert lib.any (e: e.name == "KUBE_NODE_NAME") (lib.head builder.containers).env;
       # It dials a port of the Service. `haPairRoutesEveryPort` holds the slice of an HA pair to those ports.
       assert lib.any (
         port: port.port == config.reverse_initiator.acceptor_port

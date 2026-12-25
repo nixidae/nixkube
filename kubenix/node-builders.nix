@@ -54,6 +54,8 @@ let
         acceptor_host = "pynixd";
         acceptor_port = 2235;
         max_jobs = own.maxJobs;
+        # The pod's own hold one more for each cordoned node, from the DaemonSet controller.
+        node_tolerations = cfg.node.tolerations;
         # central pins the cluster key, and this builder serves central alone.
         server_host_key_paths = [ key ];
         controller_keys = [ "${key}.pub" ];
