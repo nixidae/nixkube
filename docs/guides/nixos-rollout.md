@@ -41,8 +41,9 @@ Other sources:
    and the rollout stops. The node stays cordoned until a later switch works.
 
 A system with another kernel, initrd or kernel modules needs a reboot. The
-controller then drains the node, which respects PodDisruptionBudgets, and
-reboots it. After such a reboot the node does not go back by itself. For that,
+controller then drains the node, which respects PodDisruptionBudgets. With
+[node builders](../node-builders.md) it waits until no build runs on the node, for at most
+`nixkube.nodeBuilders.nodeDrainSeconds`, 10 minutes by default. Then it reboots the node. After such a reboot the node does not go back by itself. For that,
 import nixkube's `nixosModules.host` in the NixOS configuration, and set
 `nixkube.host.bootAssessment.enable`.
 

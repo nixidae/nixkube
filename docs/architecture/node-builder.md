@@ -156,6 +156,23 @@ builder asked for. The old one writes nothing after the new one is ready, so its
 stays the same until its pod is gone. The request is then too high when an old build
 ends, and too low when one grows.
 
+## A node that goes
+
+An update keeps the node. A cordon says that the node may go, and another rule holds.
+
+1. **The builder named its node** when it registered, with the taints that
+   `nixkube.node.tolerations` tolerates. pynixd watches the nodes, and compares the two
+   before it gives the builder a build. A cordoned node, one that is not Ready, or one
+   with another taint gets none.
+2. **pynixd writes how many builds are left** on the node, as the annotation
+   `nixkube.nixidae.org/builds`. It removes the annotation when the node takes builds again.
+3. **The builder leaves only when something evicts it.** `kubectl drain` and a
+   `NixOSRollout` do not, but an autoscaler may. pynixd then waits for the builds for
+   `nixkube.nodeBuilders.nodeDrainSeconds`, 10 minutes by default. After that it takes
+   them back and closes the connection, and they start again on another node.
+4. **A `NixOSRollout` reads the annotation** after its drain, and restarts the node at
+   zero, or after the same time. No annotation is no zero: pynixd has not seen the cordon yet.
+
 ## When something fails
 
 | What fails | What happens |
@@ -189,3 +206,6 @@ table is about the project pynixd.
 | When a build pod may take it | `pynixd.allocator` | `lacks_memory` |
 | The size of a build pod | `pynixd.pod_size` | `size_pod` |
 | A builder that leaves | `pynixd.instance` | `Server.leave` |
+| Whether the node of a builder takes builds | `pynixd.provisioning.kubernetes` | `NodeCache.refusal` |
+| The time for the builds of a node that goes | `pynixd.reverse_server` | `let_go` |
+| The number of builds on a node | `pynixd.provisioning.node_builds` | `wanted`, `NodeBuilds` |

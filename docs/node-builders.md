@@ -58,6 +58,31 @@ asks for what both hold. The old builder has
 `nixkube.nodeBuilders.drainSeconds` for that, one hour by default. A build that needs
 longer starts again somewhere else.
 
+## Restart or remove a node
+
+A cordoned node gets no new build, also not in its node builder. The builds that run
+there go on. The same holds for a node that is not Ready, or that has a taint that
+`nixkube.node.tolerations` does not tolerate. After an uncordon it gets builds again.
+
+`kubectl drain --ignore-daemonsets` does not wait for a node builder: Kubernetes never
+evicts the pod of a DaemonSet there. So pynixd writes on a cordoned node how many builds
+still run in its builder. Wait for zero before you restart the node by hand:
+
+```sh
+kubectl drain NODE --ignore-daemonsets --delete-emptydir-data
+kubectl wait node NODE --timeout=10m \
+  --for=jsonpath='{.metadata.annotations.nixkube\.nixidae\.org/builds}'=0
+```
+
+- **A [`NixOSRollout`](guides/nixos-rollout.md) waits for you**, for at most
+  `nixkube.nodeBuilders.nodeDrainSeconds`, 600 by default. Then it restarts the node.
+- **An autoscaler evicts the builder.** The builder leaves when its builds are done, or
+  after the same time.
+
+A build that did not end in time starts again on another node. This counts as no failure.
+When every node is cordoned, builds wait, and their clients read why. So a cordon in a
+cluster with one node stops all builds.
+
 ## Limits
 
 - The inputs of a build come from central to the pod's own store. The first build on a

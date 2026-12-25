@@ -134,7 +134,8 @@ in
       description = ''
         How long running builds hold up a node that goes: a builder that is evicted while its node is cordoned, or has
         a taint that `nixkube.node.tolerations` does not tolerate. After this time the builds start again on another
-        node, with no failure counted. With 0, nothing waits. An update of the DaemonSet has `drainSeconds`.
+        node, with no failure counted. A `NixOSRollout` waits as long before it restarts the node. With 0, nothing
+        waits. An update of the DaemonSet has `drainSeconds`.
       '';
     };
     settings = lib.mkOption {
@@ -157,6 +158,7 @@ in
         authorized_builder_keys = [ "${key}.pub" ];
         node_drain_seconds = own.nodeDrainSeconds;
       };
+      provisioning.kubernetes.node_builds_annotation = "nixkube.nixidae.org/builds";
       # The DaemonSet takes the place of the builder Jobs. Below an operator's own value.
       builder-min = lib.mkOverride 900 0;
       builder-max = lib.mkOverride 900 0;

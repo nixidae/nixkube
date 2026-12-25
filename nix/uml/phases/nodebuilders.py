@@ -8,6 +8,10 @@
   pod, whose limit ends it too
 - a DaemonSet that replaces its pod while a build runs lets that build end: one build, no second try
 - a builder that stays gives its old paths up when the disk fills, and keeps what it runs from
+- a cordoned node gets no new build, and the build that runs there ends. With every node cordoned a build waits, its
+  client reads why, and it runs after the uncordon
+- a builder that is evicted from a cordoned node leaves after `nodeDrainSeconds`, not after its last build, which starts
+  again and counts no failure
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ from typing import TYPE_CHECKING, Final
 
 import anyio
 from httpx_ws import WebSocketUpgradeError
-from kr8s.asyncio.objects import DaemonSet, Pod
+from kr8s.asyncio.objects import DaemonSet, Node, Pod
 from nixkube_uml import NAMESPACE, Settings, cluster, logs as pod_logs, raw
 from vivarium_k8s import until, wait_rolled_out
 from vivarium_runner import Machine, MachineError, Machines
@@ -51,6 +55,12 @@ common limit while the node still has memory free."""
 KUBELET: Final = "/var/lib/kubelet/config.yaml"
 REPLACE_SECONDS: Final = 40
 """How long the build runs whose builder is replaced under it."""
+BUILDS: Final = "nixkube.nixidae.org/builds"
+CORDON_SECONDS: Final = 23
+EVICT_SECONDS: Final = 47
+"""Each a number of its own: a process tells its build by it."""
+DRAIN_SECONDS: Final = 20
+"""`nodeDrainSeconds` of ./node-builders.nix."""
 
 
 async def _pods(api: kr8s.asyncio.Api, namespace: str, selector: str = "") -> list[Pod]:
@@ -315,6 +325,122 @@ async def _check_replaced(api: kr8s.asyncio.Api, cp: Machine, settings: Settings
     await wait_rolled_out(await DaemonSet.get(NAME, namespace=NAMESPACE, api=api), cp)
 
 
+async def _nodes(api: kr8s.asyncio.Api) -> list[Node]:
+    return [node async for node in api.get("nodes") if isinstance(node, Node)]
+
+
+async def _builds_noted(api: kr8s.asyncio.Api) -> dict[str, str | None]:
+    """What central says of each node: the builds that run there, on a node that takes none."""
+    return {node.name: raw(node)["metadata"].get("annotations", {}).get(BUILDS) for node in await _nodes(api)}
+
+
+async def _builds_on(vms: Machines, seconds: int) -> list[str]:
+    """The nodes that run a build which sleeps *seconds*, by the processes of each guest."""
+    found = []
+    for name in ("cp", "worker"):
+        if (await vms[name].execute(f"ps -eo args | grep -qx 'sleep {seconds}'")).returncode == 0:
+            found.append(name)
+    return found
+
+
+async def _runs(vms: Machines, seconds: int) -> str:
+    """The node of the build that sleeps *seconds*, once it runs."""
+
+    async def one() -> tuple[bool, str]:
+        return bool(await _builds_on(vms, seconds)), "no node runs it"
+
+    await until(f"a build of {seconds} s runs", one, 60, vms.cp)
+    return (await _builds_on(vms, seconds))[0]
+
+
+async def _check_cordoned(api: kr8s.asyncio.Api, vms: Machines, settings: Settings, central: Pod) -> None:
+    ended: dict[str, tuple[int, str, float]] = {}
+
+    async def build(name: str, script: str) -> None:
+        ended[name] = await _build(central, _expression(settings, name, script))
+
+    before = await _build_pods(api)
+    async with anyio.create_task_group() as building:
+        building.start_soon(build, "runs", f"echo began; sleep {CORDON_SECONDS}; echo > $out")
+        node = await _runs(vms, CORDON_SECONDS)
+        for one in await _nodes(api):
+            await one.cordon()
+
+        async def noted() -> tuple[bool, str]:
+            said = await _builds_noted(api)
+            return said == {name: str(int(name == node)) for name in said}, str(said)
+
+        await until("central counts the builds on each cordoned node", noted, 30, vms.cp)
+        building.start_soon(build, "waits", "echo > $out")
+        await anyio.sleep(5)
+        if "waits" in ended:
+            raise MachineError(f"[cp] a build started with every node cordoned:\n{ended['waits'][1]}")
+
+        async def done() -> tuple[bool, str]:
+            return "runs" in ended and set((await _builds_noted(api)).values()) == {"0"}, str(await _builds_noted(api))
+
+        await until("the build that ran ends, and central says so", done, 90, vms.cp)
+        if "waits" in ended:
+            raise MachineError(f"[cp] a build started with every node cordoned:\n{ended['waits'][1]}")
+        for one in await _nodes(api):
+            await one.uncordon()
+    code, said, _ = ended["runs"]
+    if code or len(re.findall(r"\bbegan\b", said)) != 1:
+        raise MachineError(f"[cp] a cordon did not leave the build that ran alone:\n{said}")
+    code, said, seconds = ended["waits"]
+    print(f"[nixkube] a build asked for with every node cordoned: exit {code}, {seconds:.1f} s with the uncordon")
+    if code or "waits for a node" not in said:
+        raise MachineError(f"[cp] the build did not wait, or its client did not read why:\n{said}")
+    if made := await _build_pods(api) - before:
+        raise MachineError(f"[cp] a build on a cordoned cluster went to a build pod: {made}")
+
+    async def gone() -> tuple[bool, str]:
+        said = await _builds_noted(api)
+        return set(said.values()) == {None}, str(said)
+
+    await until("central takes its count off the nodes", gone, 30, vms.cp)
+
+
+async def _check_evicted(api: kr8s.asyncio.Api, vms: Machines, settings: Settings, central: Pod) -> None:
+    result: list[tuple[int, str, float]] = []
+
+    async def build() -> None:
+        script = f"echo began; sleep {EVICT_SECONDS}; echo > $out"
+        result.append(await _build(central, _expression(settings, "evicted", script)))
+
+    async with anyio.create_task_group() as building:
+        building.start_soon(build)
+        name = await _runs(vms, EVICT_SECONDS)
+        (node,) = [one for one in await _nodes(api) if one.name == name]
+        (pod,) = [
+            one
+            for one in await _pods(api, NAMESPACE, f"app.kubernetes.io/component={COMPONENT}")
+            if raw(one)["spec"].get("nodeName") == name
+        ]
+        await node.cordon()
+        await pod.evict()
+        began = time.monotonic()
+
+        async def gone() -> tuple[bool, str]:
+            return not await pod.exists(), f"{pod.name} is there"
+
+        await until("the evicted builder leaves", gone, DRAIN_SECONDS + 40, vms.cp)
+        left = time.monotonic() - began
+        await node.uncordon()
+    ((code, said, seconds),) = result
+    tries = len(re.findall(r"\bbegan\b", said))
+    print(
+        f"[nixkube] a builder evicted from a cordoned node left after {left:.1f} s, and its build of {EVICT_SECONDS} s"
+        f" ended after {seconds:.1f} s with exit {code}, begun {tries} times"
+    )
+    if left < DRAIN_SECONDS - 5:
+        raise MachineError(f"[cp] the builder left its build before the limit of {DRAIN_SECONDS} s:\n{said}")
+    if code or tries != 2 or "queued again" not in said:
+        raise MachineError(f"[cp] the build did not start again:\n{said}")
+    if "retrying" in said:
+        raise MachineError(f"[cp] the eviction counted a failure of the build:\n{said}")
+
+
 async def test(vms: Machines) -> None:
     cp, settings = vms.cp, vms.settings
     api = await cluster(vms)
@@ -331,7 +457,10 @@ async def test(vms: Machines) -> None:
         return any("reverse_store_added" in line and pod.name in line for line in log.splitlines()), log[-2000:]
 
     await until(f"{pod.name} registers with central", registered, 120, cp)
+    # These read the figures of `cp`, so each of their builds has to run there.
+    worker = await Node.get("worker", api=api)
     checks: list[Awaitable[None]] = [
+        worker.cordon(),
         _reserve(cp, central),
         _check_bounds(api, cp),
         _check_starts_here(api, settings, central),
@@ -339,6 +468,9 @@ async def test(vms: Machines) -> None:
         _check_eater(api, cp, settings, central),
         _check_collects(api, cp, settings, central),
         _check_replaced(api, cp, settings, central),
+        worker.uncordon(),
+        _check_cordoned(api, vms, settings, central),
+        _check_evicted(api, vms, settings, central),
     ]
     for check in checks:
         await check

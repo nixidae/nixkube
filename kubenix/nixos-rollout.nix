@@ -249,6 +249,7 @@ let
                           format = "date-time";
                         };
                         leaseRenewTime = str;
+                        buildsSince = str;
                         bootID = str;
                         drained.type = "boolean";
                         generation.type = "integer";
@@ -440,6 +441,10 @@ in
                     RESYNC_SECONDS.value = toString cfg.nixosHost.resyncSeconds;
                     JOB_TTL_SECONDS.value = toString cfg.nixosHost.jobTTLSeconds;
                     STORE_WAIT_SECONDS.value = toString cfg.nixosHost.storeWaitSeconds;
+                    # A node with no builder has nothing to wait for.
+                    NODE_DRAIN_SECONDS.value = toString (
+                      if cfg.nodeBuilders.enable then cfg.nodeBuilders.nodeDrainSeconds else 0
+                    );
                     PYNIXD_STORE.value = "ssh-ng://nix@pynixd";
                   };
                   # Evaluating a NixOS system is the cost. On sg1 (2026-10-29,

@@ -253,6 +253,7 @@ class NodeEntry(TypedDict, total=False):
     since: str
     job: str
     bootID: str
+    buildsSince: str
     leaseRenewTime: str
 
 

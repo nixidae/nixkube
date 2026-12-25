@@ -44,7 +44,8 @@ What changes for a person who runs nixkube.
   [Run two pynixd](guides/high-availability.md).
 - New: [a builder on every node](node-builders.md), with
   `nixkube.nodeBuilders.enable`. A build starts there without a new pod, and none
-  starts on a node that is cordoned.
+  starts on a node that is cordoned. A `NixOSRollout` waits up to 10 minutes for the
+  builds of a node before it restarts it (`nixkube.nodeBuilders.nodeDrainSeconds`).
 - New: `nixkube.buildPods.limitMemory` makes the memory request of a build pod its
   limit, and `nixkube.buildPods.lastResort` gives a build to a pod only when no other
   builder can build it. Both are on with node builders.

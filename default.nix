@@ -674,6 +674,14 @@ let
       assert config.reverse_initiator.enabled;
       # central gives it no build on a node with another taint, and reads the node's name from the pod.
       assert config.reverse_initiator.node_tolerations == [ control ];
+      # What a drained node waits for, and who may write it there.
+      assert central.reverse_acceptor.node_drain_seconds == 600;
+      assert
+        central.provisioning.kubernetes.node_builds_annotation == "nixkube.nixidae.org/builds"
+        && !(settings false).provisioning.kubernetes ? node_builds_annotation;
+      assert lib.any (
+        rule: lib.elem "nodes" rule.resources && lib.elem "patch" rule.verbs
+      ) on.none.ClusterRole.nixkube.rules;
       assert lib.any (e: e.name == "KUBE_NODE_NAME") (lib.head builder.containers).env;
       # It dials a port of the Service. `haPairRoutesEveryPort` holds the slice of an HA pair to those ports.
       assert lib.any (

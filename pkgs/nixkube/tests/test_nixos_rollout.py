@@ -2,11 +2,13 @@
 
 import json
 import subprocess
+from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Unpack, cast
 
 import pytest
+import structlog
 from anyio.abc import TaskGroup
 from kr8s.asyncio.objects import APIObject, Node
 
@@ -16,6 +18,7 @@ from src.nixos_rollout import (
     BUILD_RETRY_SECONDS,
     GROUP,
     MIRROR,
+    NODE_BUILDS,
     REBOOT_MESSAGE,
     STORE_RETRY_MAX_SECONDS,
     STORE_RETRY_SECONDS,
@@ -27,6 +30,7 @@ from src.nixos_rollout import (
     build_argv,
     build_entries,
     build_retry_due,
+    builds_left,
     conflicts_of,
     cordoned_by_halt,
     evictable,
@@ -238,6 +242,37 @@ def test_a_drain_evicts_what_kubectl_drain_would() -> None:
     assert not evictable(pod(ownerReferences=[{"kind": "DaemonSet"}]))
     assert evictable(pod(ownerReferences=[{"kind": "ReplicaSet"}]))
     assert not evictable(pod(labels={f"{GROUP}/rollout": "host"}))
+
+
+def test_a_drained_node_waits_for_the_builds_of_its_builder() -> None:
+    assert builds_left({}, builder=False) is None
+    assert builds_left({NODE_BUILDS: "3"}, builder=False) is None
+    assert builds_left({NODE_BUILDS: "0"}, builder=True) is None
+    assert "3 builds" in str(builds_left({NODE_BUILDS: "3"}, builder=True))
+    # pynixd has not seen the cordon yet: no answer is not "no builds".
+    assert builds_left({}, builder=True) is not None
+
+
+@pytest.mark.anyio
+async def test_a_drained_node_restarts_after_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def listed(**_: object) -> AsyncIterator[object]:
+        yield object()
+
+    monkeypatch.setattr("src.nixos_rollout.Pod.list", listed)
+    node = Node({"metadata": {"name": "n1", "annotations": {NODE_BUILDS: "3"}}})
+    log = structlog.get_logger()
+
+    def controller(node_drain: float) -> Controller:
+        return Controller("nixkube", 600, 10, "", 600, 60, node_drain)
+
+    entry: NodeEntry = {"phase": NodePhase.DRAINING}
+    assert await controller(600).waits_for_builds("n1", node, entry, log)
+    assert "3 builds" in entry["message"]
+    began = entry["buildsSince"]
+    assert await controller(600).waits_for_builds("n1", node, entry, log)
+    assert entry["buildsSince"] == began, "each pass started the time again"
+    assert not await controller(600).waits_for_builds("n1", node, {"buildsSince": "2026-01-01T00:00:00Z"}, log)
+    assert not await controller(0).waits_for_builds("n1", node, {}, log)
 
 
 def test_termination_message_reads_the_terminated_container() -> None:

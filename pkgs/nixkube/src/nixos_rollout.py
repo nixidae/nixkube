@@ -15,7 +15,8 @@ cordoned and the rollout halts until its spec changes.
 A switch Job that finds a new kernel, initrd or kernel modules changes
 nothing and completes with the termination message REBOOT_MESSAGE. The
 node is then cordoned and drained
-(Draining; DrainFailed halts on the timeout), the boot Job makes the system
+(Draining; DrainFailed halts on the timeout), the builds of its node builder
+have NODE_DRAIN_SECONDS to end, the boot Job makes the system
 the boot default and schedules a reboot (Booting), and the controller waits
 for a new boot ID and Ready (Rebooting). The disarm Job then checks the
 running system, and the node is uncordoned.
@@ -131,6 +132,9 @@ HALTING: Final = frozenset({NodePhase.REVERTED, NodePhase.BUILD_FAILED, NodePhas
 # Job completes, so a Failed switch Job is always a failure.
 REBOOT_MESSAGE: Final = "reboot-needed"
 MIRROR: Final = "kubernetes.io/config.mirror"
+# pynixd writes it (`node_builds_annotation` in kubenix/node-builders.nix).
+NODE_BUILDS: Final = f"{GROUP}/builds"
+NODE_BUILDER: Final = {"app.kubernetes.io/component": "node-builder"}
 
 
 def _kept(entry: NodeEntry) -> NodeEntry:
@@ -514,6 +518,23 @@ def evictable(pod: PodDoc) -> bool:
     )
 
 
+def builds_left(annotations: Mapping[str, str], *, builder: bool) -> str | None:
+    """What a drained node still waits for before its restart, or None. *builder*: a node builder runs on it.
+
+    pynixd counts the builds on a cordoned node (`node_builds_annotation`). A cordon that it has not seen yet leaves
+    no annotation, and a drain does not evict the builder, a DaemonSet's pod.
+    """
+    if not builder:
+        return None
+    match annotations.get(NODE_BUILDS):
+        case "0":
+            return None
+        case None:
+            return "waiting for pynixd to count the builds on the node"
+        case count:
+            return f"waiting for {count} builds on the node"
+
+
 class Controller:
     def __init__(
         self,
@@ -523,6 +544,7 @@ class Controller:
         store: str,
         job_ttl: int,
         store_wait: float,
+        node_drain: float = 0,
     ) -> None:
         self.namespace = namespace
         self.job_ttl = job_ttl
@@ -530,6 +552,7 @@ class Controller:
         self.resync = resync
         self.store = store
         self.store_wait = store_wait
+        self.node_drain = node_drain
         self.builds: dict[tuple[str, int, str], Build] = {}
         # One at a time: evaluating a NixOS system takes about 850 MB.
         self.build_limit = anyio.CapacityLimiter(1)
@@ -805,7 +828,14 @@ class Controller:
         elapsed = (now() - parse_time(entry["since"])).total_seconds()
         if phase == NodePhase.DRAINING:
             remaining = await self.drain(node, log)
+            if remaining and entry.pop("buildsSince", None):
+                # A pod came while the node waited for its builds: `drainTimeout` is for that pod, not for them.
+                entry["since"] = stamp(now())
+                elapsed = 0
+            if not remaining and await self.waits_for_builds(node, node_obj, entry, log):
+                return
             if not remaining:
+                entry.pop("buildsSince", None)
                 name = job_name(
                     rollout.name,
                     node,
@@ -1044,6 +1074,27 @@ class Controller:
                 )
         return remaining
 
+    async def waits_for_builds(
+        self, node: str, node_obj: Node | None, entry: NodeEntry, log: FilteringBoundLogger
+    ) -> bool:
+        """Whether the drained *node* waits for builds, for at most `node_drain` seconds. After that it restarts: a
+        long build is no fault of the node, and starts again elsewhere."""
+        if self.node_drain <= 0 or node_obj is None:
+            return False
+        builders = Pod.list(
+            namespace=self.namespace, label_selector=NODE_BUILDER, field_selector={"spec.nodeName": node}
+        )
+        builder = any([True async for _ in builders])
+        waits = builds_left(node_doc(node_obj)["metadata"].get("annotations") or {}, builder=builder)
+        if waits is None:
+            return False
+        since = parse_time(entry.setdefault("buildsSince", stamp(now())))
+        if (now() - since).total_seconds() > self.node_drain:
+            log.warning("node_restarts_under_builds", waited=self.node_drain, reason=waits)
+            return False
+        entry["message"] = f"drained; {waits}, for at most {self.node_drain:g} s"
+        return True
+
     async def job_log(self, job: str) -> str:
         try:
             async for pod in Pod.list(namespace=self.namespace, label_selector={"job-name": job}):
@@ -1092,5 +1143,6 @@ def main() -> None:
         store=os.environ.get("PYNIXD_STORE", "ssh-ng://nix@pynixd"),
         job_ttl=int(os.environ["JOB_TTL_SECONDS"]),
         store_wait=float(os.environ["STORE_WAIT_SECONDS"]),
+        node_drain=float(os.environ["NODE_DRAIN_SECONDS"]),
     )
     anyio.run(controller.run, backend="asyncio")
