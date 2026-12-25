@@ -62,21 +62,18 @@ async def scheduled(api: kr8s.asyncio.Api) -> list[Event]:
     return await listed(Event, api, namespace=NAMESPACE, field_selector={"reason": "Scheduled"})
 
 
-async def check_central_builds(api: kr8s.asyncio.Api, cp: Machine, settings: Manifest) -> str:
-    """A client builds through central over `ssh-ng`, and central runs the build on a build pod: the output.
-
-    sg1's `solid deploy` builds this way.
-    """
+async def central_drv(
+    api: kr8s.asyncio.Api, cp: Machine, settings: Manifest, *, name: str, script: str, features: list[str]
+) -> str:
+    """A derivation of *script* in central's store, signed, ready for a client to build there: its `.drv` path."""
     nix, store = await central_client(api, cp)
     nix_key = await Secret.get("nix-key", namespace=NAMESPACE, api=api)
     signing_key = base64.b64decode(raw(nix_key)["data"]["nix_ed25519"]).decode().strip()
-
-    name = f"central-build-{time.time_ns()}"
     expression = (
         f'let bb = builtins.storePath "{settings["busybox"]}"; in derivation {{'
         f' name = "{name}"; system = "{settings["system"]}"; builder = "${{bb}}/bin/sh";'
-        ' args = [ "-c" "echo built > $out" ];'
-        f" requiredSystemFeatures = [ {' '.join(json.dumps(f) for f in settings['buildPodFeatures'])} ]; }}"
+        f' args = [ "-c" {json.dumps(script)} ]; PATH = "${{bb}}/bin";'
+        f" requiredSystemFeatures = [ {' '.join(json.dumps(f) for f in features)} ]; }}"
     )
     drv = (await cp.succeed(f"nix-instantiate --expr {shlex.quote(expression)}")).stdout.strip()
     # A node substitutes a build pod's inputs from central only if signed by a key it trusts: sg1's deploy signs
@@ -84,11 +81,30 @@ async def check_central_builds(api: kr8s.asyncio.Api, cp: Machine, settings: Man
     await cp.succeed(f"install -m 600 /dev/stdin /root/nix-key <<'EOF'\n{signing_key}\nEOF")
     await cp.succeed(f"{nix} copy --no-check-sigs --to {store} {drv}", timeout=300)
     await cp.succeed(f"{nix} store sign --store {store} --key-file /root/nix-key --recursive {drv}")
-    before = {raw(e)["involvedObject"]["name"] for e in await scheduled(api)}
-    done = await cp.succeed(
-        f"{nix} build --no-link --print-out-paths --max-jobs 0 --store {store} '{drv}^*'",
-        timeout=600,
+    return drv
+
+
+def central_build(nix: str, store: str, drv: str) -> str:
+    """The command that builds *drv* through central, with no local build."""
+    return f"{nix} build --no-link --print-out-paths --max-jobs 0 --store {store} '{drv}^*'"
+
+
+async def check_central_builds(api: kr8s.asyncio.Api, cp: Machine, settings: Manifest) -> str:
+    """A client builds through central over `ssh-ng`, and central runs the build on a build pod: the output.
+
+    sg1's `solid deploy` builds this way.
+    """
+    nix, store = await central_client(api, cp)
+    drv = await central_drv(
+        api,
+        cp,
+        settings,
+        name=f"central-build-{time.time_ns()}",
+        script="echo built > $out",
+        features=settings["buildPodFeatures"],
     )
+    before = {raw(e)["involvedObject"]["name"] for e in await scheduled(api)}
+    done = await cp.succeed(central_build(nix, store, drv), timeout=600)
     out = done.stdout.strip()
     print(f"[test] central built {out}")
 

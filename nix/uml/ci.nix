@@ -222,6 +222,9 @@ vivarium.mkTest {
       };
 
     };
+  # The run's cache guest (`vivarium.recipes.cache`). Two central pods and a node builder substitute at once: harmonia
+  # held 189 MB when the kernel killed it at 512M (central-ha, 2026-12-25), and central's start failed on the cut NARs.
+  nodes.cache.vivarium.memory = "1024M";
 
   settings = {
     deploy = "${instance.deploymentScript}";

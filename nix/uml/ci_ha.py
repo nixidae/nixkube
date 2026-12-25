@@ -12,18 +12,26 @@ standby's own address and is refused.
 """
 
 import json
+import secrets
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import anyio
 import kr8s.asyncio
 from kr8s.asyncio.objects import Pod, StatefulSet
-from nixkube_ci import central_client, check_central_builds, run, wait_for_pods
+from nixkube_ci import central_build, central_client, central_drv, check_central_builds, run, scheduled, wait_for_pods
 from nixkube_uml import NAMESPACE, cluster, listed, raw
 from vivarium_k8s import KUBE_DNS, KUBE_PROXY, bring_up, kubeconfig_path, until
 from vivarium_runner import GuestTimeout, Machine, Machines
 
 PYNIXD = {"app.kubernetes.io/component": "pynixd"}
+NODE_BUILDER = {"app.kubernetes.io/component": "node-builder"}
+ROOM = {"app.kubernetes.io/component": "node-builder-room"}
+ROOM_BASE = "1Mi"
+"""What a placeholder asks for with no build on its node (`kubenix/node-builders.nix`)."""
+LONG_SECONDS = 240
+"""The build across a takeover: longer than the freeze, the takeover and the thawed pod's exit."""
 TRIES = 10
 RELEASE_SECONDS = 12.0
 """Under the 25 s a kill takes: the release, the standby's store open, its first slice write."""
@@ -135,9 +143,15 @@ async def restarts(api: kr8s.asyncio.Api, pod: str) -> int:
     return sum(s.get("restartCount", 0) for s in statuses if s.get("name") == "pynixd")
 
 
-async def check_freeze(api: kr8s.asyncio.Api, cp: Machine, nix: str, store: str) -> None:
+async def check_freeze(
+    api: kr8s.asyncio.Api,
+    cp: Machine,
+    nix: str,
+    store: str,
+    while_frozen: Callable[[str], Awaitable[None]] | None = None,
+) -> None:
     """A frozen holder (a hung process, a node cut off) loses the lease to the other pod; thawed, it exits and
-    returns as a standby.
+    returns as a standby. *while_frozen* gets the new holder once it serves, before the thaw.
 
     A kill cannot show this: the kubelet restarts a killed container at once, and the restarted process races the
     standby for the lease at its expiry. The freeze keeps the holder alive and silent past the expiry, under the
@@ -160,6 +174,8 @@ async def check_freeze(api: kr8s.asyncio.Api, cp: Machine, nix: str, store: str)
         if not KILLED <= seconds <= TAKEOVER:
             raise AssertionError(f"freeze: the takeover took {seconds:.1f} s, not between {KILLED:g} and {TAKEOVER:g}")
         await served(cp, nix, store)
+        if while_frozen is not None:
+            await while_frozen(new)
     finally:
         await cp.succeed(f"echo 0 > {cgroup}/cgroup.freeze")
 
@@ -178,6 +194,120 @@ async def check_freeze(api: kr8s.asyncio.Api, cp: Machine, nix: str, store: str)
         raise AssertionError(f"the thawed {name} moved the lease: {after_new} epoch {after_epoch}")
     await served(cp, nix, store)
     print(f"[test] thawed: {name} logged lease_lost_exiting, restarted, and {new} still holds epoch {taken}")
+
+
+async def node_builders(api: kr8s.asyncio.Api) -> set[str]:
+    found = await listed(Pod, api, namespace=NAMESPACE, label_selector=NODE_BUILDER)
+    return {p.name for p in found if raw(p)["status"].get("phase") == "Running"}
+
+
+async def registered(api: kr8s.asyncio.Api, central: str, builders: set[str]) -> set[str]:
+    """The node builders that registered at the central pod *central* since its container started."""
+    pod = await Pod.get(central, namespace=NAMESPACE, api=api)
+    lines = [line async for line in pod.logs(container="pynixd")]
+    return {name for name in builders if any("reverse_store_added" in line and name in line for line in lines)}
+
+
+async def sleeping(vms: Machines, marker: str) -> int:
+    """How many processes run `sleep {marker}`, on every node: a node builder's build."""
+    return sum([await vm.count_processes(f"sleep {marker}") for vm in vms.values()])
+
+
+async def check_node_build(api: kr8s.asyncio.Api, cp: Machine, settings: Manifest, what: str) -> None:
+    """A build that asks for no feature runs on a node builder: central starts no build pod for it."""
+    nix, store = await central_client(api, cp)
+    drv = await central_drv(
+        api, cp, settings, name=f"node-build-{time.time_ns()}", script="echo built > $out", features=[]
+    )
+    before = {raw(e)["involvedObject"]["name"] for e in await scheduled(api)}
+    began = time.monotonic()
+    await cp.succeed(central_build(nix, store, drv), timeout=300)
+    if made := {raw(e)["involvedObject"]["name"] for e in await scheduled(api)} - before:
+        raise AssertionError(f"{what}: a build with no feature went to a build pod: {sorted(made)}")
+    print(f"[test] {what}: a node builder built {drv} in {time.monotonic() - began:.1f} s")
+
+
+async def check_node_builder_takeover(
+    api: kr8s.asyncio.Api, vms: Machines, cp: Machine, settings: Manifest, nix: str, store: str
+) -> None:
+    """A build runs on a node builder while its central pod freezes. nixidae/nixidae#2198.
+
+    The builder's SSH connection to the frozen pod stays open: neither end sends anything. The thawed pod exits, its
+    connections close, and the builder ends that pod's build and registers at the new holder. The client, a plain Nix
+    on `ssh-ng`, loses its session with the old pod; a pynixd client asks again (docs/design/upgrade-handover.md).
+    """
+    builders = await node_builders(api)
+    if not builders:
+        raise AssertionError("no node builder runs")
+    first, _, _ = await holder(api, cp)
+
+    async def all_at(central: str) -> tuple[bool, str]:
+        found = await registered(api, central, builders)
+        return found == builders, f"{sorted(found)} of {sorted(builders)} at {central}"
+
+    await until(f"every node builder registers at {first}", lambda: all_at(first), TAKEOVER, cp)
+    marker = f"{LONG_SECONDS}.{secrets.randbelow(10**6):06d}"
+    drv = await central_drv(
+        api, cp, settings, name=f"across-{secrets.token_hex(3)}", script=f"sleep {marker}; echo > $out", features=[]
+    )
+    client: list[tuple[int, str]] = []
+    seen: dict[str, Any] = {}
+
+    async def build() -> None:
+        done = await cp.execute(central_build(nix, store, drv), timeout=LONG_SECONDS + 120)
+        client.append((done.returncode, done.stderr[-2000:]))
+
+    async def runs() -> tuple[bool, str]:
+        count = await sleeping(vms, marker)
+        return count > 0, f"{count} builds"
+
+    async def frozen(new: str) -> None:
+        seen["new"], seen["taken"] = new, time.monotonic()
+        seen["registered"] = await registered(api, new, builders)
+        seen["running"] = await sleeping(vms, marker)
+
+    async with anyio.create_task_group() as building:
+        building.start_soon(build)
+        await until("the long build runs on a node builder", runs, 120, cp)
+        await check_freeze(api, cp, nix, store, while_frozen=frozen)
+        new, taken = seen["new"], seen["taken"]
+        print(
+            f"[test] node builders: at the takeover {len(seen['registered'])} of {len(builders)} had registered at"
+            f" {new}, and {seen["running"]} processes of the frozen pod's build ran"
+        )
+        await until(f"every node builder registers at {new}", lambda: all_at(new), TAKEOVER * 2, cp)
+        print(
+            f"[test] node builders: every builder registered at {new} {time.monotonic() - taken:.1f} s after it took over"
+        )
+
+        async def ended() -> tuple[bool, str]:
+            count = await sleeping(vms, marker)
+            return count == 0, f"{count} builds"
+
+        await until("the frozen pod's build ends on its node builder", ended, TAKEOVER * 2, cp)
+        print(f"[test] node builders: the frozen pod's build ended {time.monotonic() - taken:.1f} s after the takeover")
+    # Where the minute went: the frozen pod's end, and each builder's dials, by the clock of the logs.
+    for name, previous, events in [
+        (first, True, ("lease_lost_exiting", "server_shutting_down", "lease_released")),
+        *[(b, False, ("reverse_initiator_connecting", "reverse_initiator_connected")) for b in sorted(builders)],
+    ]:
+        pod = await Pod.get(name, namespace=NAMESPACE, api=api)
+        lines = [line async for line in pod.logs(previous=previous)]
+        found = [line for line in lines if any(f'"{event}"' in line for event in events)]
+        print(f"[test] node builders: {name}{' (before its restart)' if previous else ''}: " + " | ".join(found[-6:]))
+        if previous and lines:
+            print(f"[test] node builders: {name}'s last line before its restart: {lines[-1][:300]}")
+    ((code, said),) = client
+    print(f"[test] node builders: the plain Nix client of the frozen pod exited {code}: {said.strip()[-300:]}")
+    await check_node_build(api, cp, settings, "after the takeover")
+
+    async def rooms_at_base() -> tuple[bool, str]:
+        rooms = await listed(Pod, api, namespace=NAMESPACE, label_selector=ROOM)
+        asked = {p.name: raw(p)["spec"]["containers"][0]["resources"]["requests"]["memory"] for p in rooms}
+        return bool(asked) and set(asked.values()) == {ROOM_BASE}, json.dumps(asked)
+
+    await until("each placeholder gives the builds' memory back", rooms_at_base, 90, cp)
+    print("[test] node builders: each placeholder asks for its base again")
 
 
 async def check_takeover(
@@ -269,6 +399,8 @@ async def test(vms: Machines) -> None:
     await check_freeze(api, cp, nix, store)
     # The new holder's slice routes the build pods it starts back to it.
     await check_central_builds(api, cp, settings)
+    await check_node_build(api, cp, settings, "before a takeover")
+    await check_node_builder_takeover(api, vms, cp, settings, nix, store)
     await check_takeover(api, cp, nix, store, what="kill", end=lambda pod: kill_container(cp, pod), at_least=KILLED)
     await check_takeover(api, cp, nix, store, what="release", end=delete, within=RELEASE_SECONDS)
     await check_rollout(api, cp, nix, store)

@@ -2124,6 +2124,12 @@ let
         };
         centralHA = {
           buildPods = centralBuildPods;
+          # A build that asks for no feature runs on a node's builder, which follows a takeover (#2198).
+          nodeBuilders = {
+            enable = true;
+            memoryFloor = 1024;
+            settings.log_level = "INFO";
+          };
           pynixd.trustClusterKey = true;
           pynixd.replicas = 2;
           # The pods' shared bucket is a node directory, which the init container does not mount: it boots from the
