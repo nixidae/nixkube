@@ -183,6 +183,10 @@ TURN = "this expression had its turn"
 
 async def expr_pod(api: kr8s.asyncio.Api, namespace: str, name: str, expression: str) -> Pod:
     """A pod whose one volume is *expression*. It never starts: its mount is what the check reads."""
+    return await volume_pod(api, namespace, name, {"nixExpr": expression})
+
+
+async def volume_pod(api: kr8s.asyncio.Api, namespace: str, name: str, attributes: dict[str, str]) -> Pod:
     pod: Pod = await Pod(
         {
             "metadata": {"name": name, "namespace": namespace},
@@ -197,7 +201,7 @@ async def expr_pod(api: kr8s.asyncio.Api, namespace: str, name: str, expression:
                         "volumeMounts": [{"name": "nix", "mountPath": "/nix", "subPath": "nix"}],
                     }
                 ],
-                "volumes": [{"name": "nix", "csi": {"driver": "nixkube", "volumeAttributes": {"nixExpr": expression}}}],
+                "volumes": [{"name": "nix", "csi": {"driver": "nixkube", "volumeAttributes": attributes}}],
             },
         },
         api=api,
@@ -247,6 +251,47 @@ async def check_build_share(api: kr8s.asyncio.Api, cp: Machine) -> None:
     finally:
         for pod in pods:
             await delete(pod, cp)
+
+
+# Where the node pod sees it, as it sees an emptyDir of any pod.
+NODE_FLAKE = "/var/lib/kubelet/vivarium-flake"
+FLAKE_THAT_READS_A_KEY = """{
+  inputs.key = { url = "path:/etc/nix-key"; flake = false; };
+  outputs = { key, ... }: {
+    packages.x86_64-linux.default = derivation {
+      name = "holds-a-key";
+      system = "x86_64-linux";
+      builder = "/bin/sh";
+      args = [ "-c" "read line < ${key}/nix_ed25519; echo $line > $out" ];
+    };
+  };
+}
+"""
+
+
+async def check_flake_fence(api: kr8s.asyncio.Api, cp: Machine) -> None:
+    """A `flakeRef` that names a directory of the node is refused, and no node key reaches the store.
+
+    Its flake has the node's signing key as an input. nixidae/security#82.
+    """
+    namespace = "flake-fence"
+    await Namespace({"metadata": {"name": namespace}}, api=api).create()
+    await cp.succeed(f"mkdir -p {NODE_FLAKE} && cat > {NODE_FLAKE}/flake.nix <<'EOF'\n{FLAKE_THAT_READS_A_KEY}EOF")
+    pod = await volume_pod(api, namespace, "reads-a-key", {"flakeRef": f"path:{NODE_FLAKE}#default"})
+    try:
+
+        async def answered() -> tuple[bool, str]:
+            notes = await mount_notes(api, namespace)
+            return any(word in notes for word in ("is refused", "Mounted Nix volume", "SetUp failed")), notes
+
+        await until("the node answers for the flake", answered, 120, cp)
+        notes = await mount_notes(api, namespace)
+        assert f"flake reference 'path:{NODE_FLAKE}#default' is refused" in notes, f"the node took the flake:\n{notes}"
+        locked = await cp.execute(f"test -e {NODE_FLAKE}/flake.lock")
+        assert locked.returncode, "Nix wrote a lock file into the directory of the node"
+        print("[test] a flake in a directory of the node was refused")
+    finally:
+        await delete(pod, cp)
 
 
 # What the account of a pod that builds for a tenant must not hold: the verbs, then the resource.
@@ -1217,6 +1262,7 @@ async def test(vms: Machines) -> None:
 
     await check_sandbox(api)
     await check_fence(api)
+    await check_flake_fence(api, cp)
     await check_build_share(api, cp)
     await check_accounts(api)
     await check_foreign_keys(api, cp, settings["deploy"], kubeconfig)

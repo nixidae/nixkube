@@ -24,13 +24,13 @@ nixkube uses the first of these attributes that the volume has:
 | Attribute | Value |
 | --- | --- |
 | `x86_64-linux`, `aarch64-linux` | A store path for nodes of that system. |
-| `flakeRef` | A flake reference, such as `github:nixos/nixpkgs/nixos-unstable#hello`. |
+| `flakeRef` | A flake reference, such as `github:nixos/nixpkgs/nixos-unstable#hello`. [It has limits](#what-a-flake-can-use). |
 | `nixExpr` | A Nix expression that gives a derivation. [It has limits](#what-an-expression-can-use). |
 
 nixkube evaluates `flakeRef` and `nixExpr` when the pod starts. That can take
 minutes, and the result can change between two starts. Use a store path where
 you can. When the build fails, nixkube does not try the next attribute. A store
-path or a flake reference cannot begin with `-`.
+path cannot begin with `-`.
 
 The same volume as YAML:
 
@@ -71,6 +71,21 @@ It cannot use these:
 
 The limits are for the evaluation. The expression can still build a package that
 downloads its source with `pkgs.fetchurl`.
+
+## What a flake can use
+
+A `flakeRef` begins with `github:`, `gitlab:` or `sourcehut:`, or is a name of the
+flake registry, such as `nixpkgs#hello`. Each input of the flake, and each input of
+those, comes from GitHub, GitLab or SourceHut too.
+
+These are refused:
+
+- **A directory or an archive of the node**, such as `path:/srv/app` and
+  `git+file:///srv/app`.
+- **Any other address**, such as `https://...` and `git+https://...`, also as an input.
+
+The build of the flake can still download its sources with `pkgs.fetchurl`. For a flake
+from somewhere else, build it in CI and give the pod the store path.
 
 ## One mount for each path
 

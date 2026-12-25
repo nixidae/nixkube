@@ -81,6 +81,9 @@ What changes for a person who runs nixkube.
   you make `Secret/ssh-key`, `ConfigMap/ssh-dynauth` and `Secret/nix-key`. Before
   this version the option did nothing.
 - A CSI volume whose store path or `flakeRef` begins with `-` is refused.
+- A `flakeRef` is on GitHub, GitLab or SourceHut, or a name of the flake registry, and
+  so is [each input of the flake](guides/csi.md#what-a-flake-can-use). A directory of
+  the node, `https://...` and `git+https://...` are refused.
 - A `nixExpr` downloads only from GitHub, GitLab and SourceHut.
   `builtins.readFile` on a file of the node is refused, and `builtins.getEnv`
   gives an empty string. Write

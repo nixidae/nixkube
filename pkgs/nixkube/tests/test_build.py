@@ -15,7 +15,7 @@ from prometheus_client import REGISTRY
 from src.csi import composefs
 from src.errors import BuildError
 from src.nix import build, build_primary_package, build_store_path, fetch_packages, open_node_store
-from src.nix.build import NIX_EXPR_ALLOWED_URIS, nix_expr_args, out_links
+from src.nix.build import TENANT_ALLOWED_URIS, nix_expr_args, out_links, remote_flake_ref
 from src.subprocessing import SubprocessResult
 from src.tracing import TRACER
 
@@ -218,7 +218,7 @@ class TestConcurrentBuildCap:
                 await build.build_flake_ref("crowd#late", tmp_path / "late", namespace="crowd", wait=0.05)
             tg.start_soon(partial(build_primary_package, namespace="other"), None, "other#0", None, tmp_path / "other")
             await anyio.wait_all_tasks_blocked()
-            assert running[-1] == "other#0"
+            assert running[-1] == "flake:other#0"
             release.set()
         assert len(running) == 7
         assert not build._shares, "a namespace's share outlived its builds"
@@ -298,7 +298,7 @@ class TestNixExprFence:
 
     def test_only_forge_uris_are_allowed(self) -> None:
         allowed = dict(_pairs(nix_expr_args(Path("/d"), Path("/r/expr"))))["allowed-uris"]
-        assert allowed == NIX_EXPR_ALLOWED_URIS
+        assert allowed == TENANT_ALLOWED_URIS
         # No local-read scheme reopens the vector.
         assert "file:" not in allowed
         assert "path:" not in allowed
@@ -307,6 +307,70 @@ class TestNixExprFence:
         args = [str(a) for a in nix_expr_args(Path("/d"), Path("/r/expr"))]
         assert args[args.index("-I") + 1] == "/d"
         assert args[args.index("--file") + 1] == "/d/expr.nix"
+
+
+class TestFlakeFence:
+    """A tenant flake comes from a forge or the registry, and so does each of its inputs (nixidae/security#82)."""
+
+    @pytest.mark.parametrize(
+        ("given", "used"),
+        [
+            ("github:nixos/nixpkgs/nixos-unstable#hello", "github:nixos/nixpkgs/nixos-unstable#hello"),
+            ("gitlab:o/r?dir=sub#a", "gitlab:o/r?dir=sub#a"),
+            ("sourcehut:~o/r", "sourcehut:~o/r"),
+            ("nixpkgs#hello", "flake:nixpkgs#hello"),
+            ("flake:nixpkgs#hello", "flake:nixpkgs#hello"),
+            ("nixpkgs/nixos-26.05#hello", "flake:nixpkgs/nixos-26.05#hello"),
+        ],
+    )
+    def test_a_remote_flake_is_taken(self, given: str, used: str) -> None:
+        assert remote_flake_ref(given) == used
+
+    @pytest.mark.parametrize(
+        "local",
+        [
+            "path:/etc/nix-key",
+            "/etc/nix-key",
+            "./flake",
+            ".",
+            "..#a",
+            "",
+            "#a",
+            "git+file:///host/repo",
+            "file:///host/a.tar.gz",
+            "tarball+file:///host/a.tar.gz",
+            "PATH:/etc/nix-key",
+            # Nix reads these three as directories.
+            "name/../../etc/nix-key",
+            "name/..#a",
+            "name?dir=.#a",
+            "nixpkgs\n/etc/nix-key",
+            " path:/etc/nix-key",
+        ],
+    )
+    async def test_a_flake_of_the_node_is_refused_and_nix_does_not_run(
+        self, local: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def never(*args: object, **_kwargs: object) -> SubprocessResult:
+            raise AssertionError(f"nix ran: {args}")
+
+        monkeypatch.setattr(build, "try_console", never)
+        with pytest.raises(BuildError, match="is refused"):
+            await build_primary_package(None, local, None, tmp_path, namespace="a")
+
+    async def test_the_inputs_of_a_flake_are_behind_the_fence(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ran: list[str | Path] = []
+
+        async def fake(*args: str | Path, **_kwargs: object) -> SubprocessResult:
+            ran.extend(args)
+            return SubprocessResult(0, "/nix/store/x", "", "", 0.0)
+
+        monkeypatch.setattr(build, "try_console", fake)
+        await build_primary_package(None, "nixpkgs#hello", None, tmp_path, namespace="a")
+        assert {("restrict-eval", "true"), ("allowed-uris", TENANT_ALLOWED_URIS)} <= _pairs(ran)
+        assert ran[-1] == "flake:nixpkgs#hello"
 
 
 async def test_the_build_is_a_span_of_the_publish(

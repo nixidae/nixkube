@@ -14,6 +14,7 @@ names the substituters: a huggorm client sends none of its own.
 
 from __future__ import annotations
 
+import re
 import tempfile
 import time
 from collections.abc import AsyncIterator, Iterator
@@ -45,11 +46,17 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger("nixkube.nix")
 
-# The URI schemes a tenant `nixExpr` may fetch from under `restrict-eval`.
+# The URI schemes a tenant `nixExpr` or `flakeRef` may fetch from under `restrict-eval`.
 # Each is a remote forge over https that cannot read a node file; `file:`,
 # `path:` and a bare absolute path stay refused, so the fence holds. The
 # documented example fetches nixpkgs with `github:`. See nixidae/security#34.
-NIX_EXPR_ALLOWED_URIS: Final = "github: gitlab: sourcehut:"
+_FORGES: Final = ("github", "gitlab", "sourcehut")
+TENANT_ALLOWED_URIS: Final = " ".join(f"{forge}:" for forge in _FORGES)
+
+_FENCE: Final = ("--option", "restrict-eval", "true", "--option", "allowed-uris", TENANT_ALLOWED_URIS)
+
+_FORGE_REF: Final = re.compile(rf"(?:{'|'.join(_FORGES)}):")
+_REGISTRY_REF: Final = re.compile(r"(?:flake:)?([A-Za-z][A-Za-z0-9_-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*){0,2}(?:#.*)?)")
 
 _slots: anyio.CapacityLimiter | None = None
 _cli_slots: anyio.CapacityLimiter | None = None
@@ -253,12 +260,29 @@ async def build_flake_ref(
 ) -> Path:
     """Build a flake reference for a pod of *namespace* and create a gc root."""
     return await _run_nix_build(
-        ["--print-out-paths", "--out-link", gc_root / "flake", flake_ref],
+        ["--print-out-paths", "--out-link", gc_root / "flake", *_FENCE, remote_flake_ref(flake_ref)],
         timeout=timeout,
         timeout_msg=f"Build timeout for flake {flake_ref} after {timeout}s",
         error_msg=f"Failed to build flake {flake_ref}",
         kind="flake_ref",
         turn=_tenant_turn(namespace, f"Flake {flake_ref}", wait),
+    )
+
+
+def remote_flake_ref(flake_ref: str) -> str:
+    """*flake_ref* as ``nix build`` takes it, or a :class:`BuildError` when it is not on a forge or in the registry.
+
+    ``_FENCE`` holds the inputs of a flake, and not the reference itself: Nix fetches that one, and writes its lock
+    file, before it evaluates. Nix reads ``name/../dir`` and ``name?dir=.`` as a directory, so a name of the registry
+    goes to it with ``flake:`` in front, which is never a path. See nixidae/security#82.
+    """
+    if _FORGE_REF.match(flake_ref):
+        return flake_ref
+    if named := _REGISTRY_REF.fullmatch(flake_ref):
+        return f"flake:{named[1]}"
+    raise BuildError(
+        f"flake reference {flake_ref!r} is refused: it must begin with {', '.join(f'{forge}:' for forge in _FORGES)}"
+        " or be a name of the registry, such as nixpkgs#hello"
     )
 
 
@@ -275,12 +299,7 @@ def nix_expr_args(expr_dir: Path, out_link: Path) -> list[str | Path]:
         "--print-out-paths",
         "--out-link",
         out_link,
-        "--option",
-        "restrict-eval",
-        "true",
-        "--option",
-        "allowed-uris",
-        NIX_EXPR_ALLOWED_URIS,
+        *_FENCE,
         "-I",
         expr_dir,
         "--file",
