@@ -128,6 +128,15 @@ in
       default = 3600;
       description = "The pod's grace period: how long its running builds have to end when the DaemonSet replaces it.";
     };
+    nodeDrainSeconds = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 600;
+      description = ''
+        How long running builds hold up a node that goes: a builder that is evicted while its node is cordoned, or has
+        a taint that `nixkube.node.tolerations` does not tolerate. After this time the builds start again on another
+        node, with no failure counted. With 0, nothing waits. An update of the DaemonSet has `drainSeconds`.
+      '';
+    };
     settings = lib.mkOption {
       type = lib.types.attrs;
       default = { };
@@ -144,7 +153,10 @@ in
       }
     ];
     nixkube.pynixd.controller.settings = {
-      reverse_acceptor.authorized_builder_keys = [ "${key}.pub" ];
+      reverse_acceptor = {
+        authorized_builder_keys = [ "${key}.pub" ];
+        node_drain_seconds = own.nodeDrainSeconds;
+      };
       # The DaemonSet takes the place of the builder Jobs. Below an operator's own value.
       builder-min = lib.mkOverride 900 0;
       builder-max = lib.mkOverride 900 0;
