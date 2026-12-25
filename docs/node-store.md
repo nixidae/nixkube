@@ -56,8 +56,10 @@ stop them.
 
 At most 8 `nix build` processes for `flakeRef` and `nixExpr` run at the same
 time, and at most 8 more for composefs images. So a slow expression does not stop
-the mount of a store path. A build above its limit waits, and fails when it has
-no turn after `nixkube.nodeBuildTimeout`, 5 minutes by default.
+the mount of a store path. The pods of one namespace run at most half of the first
+8, so they cannot stop the mounts of another. `nixkube.nodeBuilds` sets both
+numbers. A build above its limit waits, and fails when it has no turn after one
+minute; an image after `nixkube.nodeBuildTimeout`, 5 minutes by default.
 
 Each operation is a span in the trace of its volume, with the name
 `store <operation>`. An NRI mount has no trace.

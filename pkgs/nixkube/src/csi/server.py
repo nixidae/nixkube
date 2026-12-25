@@ -561,6 +561,10 @@ class NodeServicer(csi_grpc.NodeBase):
 
                 # Use first non-None value as lock key (same priority as build_primary_package)
                 lock_key = store_path or flake_ref or nix_expr or "null"
+                if store_path is None:
+                    # Its own per namespace: a build that waits for its namespace's turn holds this lock, and
+                    # another namespace's pod with the same expression must not wait with it.
+                    lock_key = f"{pod_namespace}/{lock_key}"
                 with step("primary package"):
                     async with self.input_locks.guard(lock_key):
                         primary_package = await build_primary_package(
@@ -568,6 +572,7 @@ class NodeServicer(csi_grpc.NodeBase):
                             flake_ref,
                             nix_expr,
                             gc_root,
+                            namespace=pod_namespace,
                         )
             except CSIError as e:
                 e.pod = pod

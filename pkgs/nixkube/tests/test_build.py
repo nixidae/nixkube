@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import socket
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -153,12 +154,14 @@ class TestConcurrentBuildCap:
 
         async with anyio.create_task_group() as tg:
             for index in range(cap * 2):
+                # One namespace each, so only the node's limit applies.
+                package = partial(build_primary_package, namespace=f"tenant-{index}")
                 # Distinct values so the per-input lock never dedups them;
                 # mix flakeRef and nixExpr, both of which reach _run_nix_build.
                 if index % 2 == 0:
-                    tg.start_soon(build_primary_package, None, f"flake#{index}", None, tmp_path / f"gc{index}")
+                    tg.start_soon(package, None, f"flake#{index}", None, tmp_path / f"gc{index}")
                 else:
-                    tg.start_soon(build_primary_package, None, None, f"expr{index}", tmp_path / f"gc{index}")
+                    tg.start_soon(package, None, None, f"expr{index}", tmp_path / f"gc{index}")
             await anyio.wait_all_tasks_blocked()
             # The cap is full and the rest wait their turn, not run beside them.
             assert peak == cap
@@ -183,11 +186,42 @@ class TestConcurrentBuildCap:
         monkeypatch.setattr(build, "try_console", hang)
 
         async with anyio.create_task_group() as tg:
-            tg.start_soon(build_primary_package, None, "flake#held", None, tmp_path / "held")
+            tg.start_soon(partial(build_primary_package, namespace="a"), None, "flake#held", None, tmp_path / "held")
             await held.wait()
             with pytest.raises(BuildError, match="no free build slot"):
-                await build.build_flake_ref("flake#queued", tmp_path / "queued", timeout=0.05)
+                await build.build_flake_ref("flake#queued", tmp_path / "queued", namespace="b", wait=0.05)
             tg.cancel_scope.cancel()
+
+    async def test_a_namespace_leaves_turns_to_the_others(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A namespace with more pods than the node has turns runs its share. Another namespace's build starts at
+        once, and the first one's queue is served as its own builds end (nixidae/security#66)."""
+        monkeypatch.setattr(build, "_cli_slots", anyio.CapacityLimiter(4))
+        monkeypatch.setattr(build, "NODE_CLI_BUILDS_PER_NAMESPACE", 2)
+        running: list[str] = []
+        release = anyio.Event()
+
+        async def fake_build(*args: object, **_kwargs: object) -> SubprocessResult:
+            running.append(str(args[-1]))
+            await release.wait()
+            return SubprocessResult(0, "/nix/store/" + "0" * 32 + "-x", "", "", 0.0)
+
+        monkeypatch.setattr(build, "try_console", fake_build)
+        async with anyio.create_task_group() as tg:
+            crowd = partial(build_primary_package, namespace="crowd")
+            for index in range(6):
+                tg.start_soon(crowd, None, f"crowd#{index}", None, tmp_path / f"crowd{index}")
+            await anyio.wait_all_tasks_blocked()
+            assert len(running) == 2
+            with pytest.raises(BuildError, match="namespace crowd is at its 2-build limit"):
+                await build.build_flake_ref("crowd#late", tmp_path / "late", namespace="crowd", wait=0.05)
+            tg.start_soon(partial(build_primary_package, namespace="other"), None, "other#0", None, tmp_path / "other")
+            await anyio.wait_all_tasks_blocked()
+            assert running[-1] == "other#0"
+            release.set()
+        assert len(running) == 7
+        assert not build._shares, "a namespace's share outlived its builds"
 
     async def test_a_composefs_build_proceeds_while_tenant_slots_are_full(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -217,7 +251,7 @@ class TestConcurrentBuildCap:
         monkeypatch.setattr(build, "try_console", fake)
 
         async with anyio.create_task_group() as tg:
-            tg.start_soon(build_primary_package, None, "flake#held", None, tmp_path / "held")
+            tg.start_soon(partial(build_primary_package, namespace="a"), None, "flake#held", None, tmp_path / "held")
             await tenant_running.wait()
             with anyio.fail_after(2):
                 out = await composefs.build_image({Path("/nix/store/" + "1" * 32 + "-root")}, None, tmp_path / "img")
@@ -235,18 +269,18 @@ class TestOptionInjection:
 
     async def test_an_option_like_flake_ref_is_refused(self) -> None:
         with pytest.raises(BuildError, match="must not begin with '-'"):
-            await build_primary_package(None, "--option sandbox false", None, Path("/tmp/gc"))
+            await build_primary_package(None, "--option sandbox false", None, Path("/tmp/gc"), namespace="a")
 
     async def test_an_option_like_store_path_is_refused(self) -> None:
         with pytest.raises(BuildError, match="must not begin with '-'"):
-            await build_primary_package("--impure", None, None, Path("/tmp/gc"))
+            await build_primary_package("--impure", None, None, Path("/tmp/gc"), namespace="a")
 
     async def test_a_leading_dash_short_option_is_refused(self) -> None:
         with pytest.raises(BuildError, match="must not begin with '-'"):
-            await build_primary_package(None, "-I", None, Path("/tmp/gc"))
+            await build_primary_package(None, "-I", None, Path("/tmp/gc"), namespace="a")
 
     async def test_no_primary_source_is_allowed(self) -> None:
-        assert await build_primary_package(None, None, None, Path("/tmp/gc")) is None
+        assert await build_primary_package(None, None, None, Path("/tmp/gc"), namespace="a") is None
 
 
 def _pairs(args: list[str | Path]) -> set[tuple[str, str]]:

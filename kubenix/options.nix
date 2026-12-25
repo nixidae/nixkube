@@ -513,6 +513,25 @@ in
       type = lib.types.ints.positive;
       default = 300; # 5 minutes
     };
+    nodeBuilds = {
+      total = lib.mkOption {
+        description = ''
+          How many `flakeRef` and `nixExpr` builds a node runs at the same
+          time. Each is a Nix evaluator in the node pod.
+        '';
+        type = lib.types.ints.positive;
+        default = 8;
+      };
+      perNamespace = lib.mkOption {
+        description = ''
+          How many of them the pods of one namespace run. A lower number
+          leaves more turns to the other namespaces.
+        '';
+        type = lib.types.ints.positive;
+        default = (cfg.nodeBuilds.total + 1) / 2;
+        defaultText = lib.literalExpression "half of nodeBuilds.total";
+      };
+    };
     loggingConfig = lib.mkOption {
       description = "Logging configuration for the nixkube service (structlog-based).";
       default = { };

@@ -67,7 +67,8 @@ What changes for a person who runs nixkube.
   [`fetchTree`](guides/csi.md#what-an-expression-can-use) for
   `fetchTarball "https://..."`.
 - A node runs at most 8 builds of a `flakeRef` or a `nixExpr` at the same time, and
-  at most 8 builds of a composefs image. The others wait.
+  at most 8 builds of a composefs image. The others wait. The pods of one namespace
+  run at most 4 of the first 8: `nixkube.nodeBuilds` sets both numbers.
 - The node pods and the builder pods have fewer rights in the cluster. The node pods
   have a ServiceAccount of their own, `nixkube-node`. If you gave the account
   `nixkube` more rights for them, give those to `nixkube-node`.

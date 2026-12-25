@@ -96,11 +96,19 @@ Then set `ekn.cacheTo` and apply again.
 
 ## No free build slot
 
-`no free build slot, the node is at its 8-build limit` says that a build waited
-too long for its turn: `nixkube.nodeBuildTimeout`, 5 minutes by default. The
-kubelet tries a CSI volume again. The builds of `flakeRef` and `nixExpr` have one
-limit, and composefs images have another. When it occurs often for the first
-kind, build in CI and give the pods [store paths](pod-store.md).
+`no free build slot` says that a build waited too long for its turn, and which limit
+it met. The kubelet tries a CSI volume again.
+
+- `namespace ... is at its 4-build limit`: the pods of one namespace run at most
+  half of a node's `flakeRef` and `nixExpr` builds, so they cannot stop the
+  mounts of the other namespaces. A build waits one minute.
+- `the node is at its 8-build limit`: all namespaces together. Composefs images
+  have a limit of their own, and wait `nixkube.nodeBuildTimeout`, 5 minutes by
+  default.
+
+When it occurs often for `flakeRef` or `nixExpr`, build in CI and give the pods
+[store paths](pod-store.md). `nixkube.nodeBuilds` sets the limits.
+
 
 ## The node pods restart again and again
 

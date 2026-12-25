@@ -432,6 +432,8 @@ in
                           KUBE_POD_NAME.valueFrom.fieldRef.fieldPath = "metadata.name";
                           KUBE_POD_UID.valueFrom.fieldRef.fieldPath = "metadata.uid";
                           NIX_BUILD_TIMEOUT.value = toString cfg.nodeBuildTimeout;
+                          NODE_CLI_BUILDS.value = toString cfg.nodeBuilds.total;
+                          NODE_CLI_BUILDS_PER_NAMESPACE.value = toString cfg.nodeBuilds.perNamespace;
                           VERIFY_STORE_PATHS.value = lib.boolToString cfg.verifyStorePaths;
                           CSI_COMPOSEFS.value = lib.boolToString cfg.csi.composefs;
                           NRI_COMPOSEFS.value = lib.boolToString cfg.nri.composefs;

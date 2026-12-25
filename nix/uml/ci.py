@@ -31,6 +31,7 @@ from kr8s.asyncio.objects import (
     DaemonSet,
     Event,
     Job,
+    Namespace,
     Node,
     PersistentVolumeClaim,
     Pod,
@@ -167,6 +168,84 @@ async def check_fence(api: kr8s.asyncio.Api) -> None:
     refused = [note for note in notes if "/etc/nix-key/nix_ed25519" in note and "restricted mode" in note]
     assert refused, "no event says that the fence refused the read:\n" + "\n".join(notes)
     print("[test] the fence refused the read of a node key")
+
+
+# `nixkube.nodeBuilds`: what a node runs, and what one namespace of it runs.
+NODE_BUILDS, NAMESPACE_BUILDS = 8, 4
+# Evaluates for minutes and builds nothing. The number makes each one another expression.
+SLOW_EXPR = """
+builtins.foldl' (sum: outer: builtins.foldl' (a: b: a + b) (sum + outer) (builtins.genList (x: x) 100000))
+  %d (builtins.genList (x: x) 1000000)
+"""
+TURN = "this expression had its turn"
+
+
+async def expr_pod(api: kr8s.asyncio.Api, namespace: str, name: str, expression: str) -> Pod:
+    """A pod whose one volume is *expression*. It never starts: its mount is what the check reads."""
+    pod: Pod = await Pod(
+        {
+            "metadata": {"name": name, "namespace": namespace},
+            "spec": {
+                "restartPolicy": "Never",
+                "terminationGracePeriodSeconds": 0,
+                "containers": [
+                    {
+                        "name": "none",
+                        "image": "ghcr.io/nixidae/nixkube/scratch:1.0.2",
+                        "command": ["none"],
+                        "volumeMounts": [{"name": "nix", "mountPath": "/nix", "subPath": "nix"}],
+                    }
+                ],
+                "volumes": [{"name": "nix", "csi": {"driver": "nixkube", "volumeAttributes": {"nixExpr": expression}}}],
+            },
+        },
+        api=api,
+    )
+    await pod.create()
+    return pod
+
+
+async def mount_notes(api: kr8s.asyncio.Api, namespace: str) -> str:
+    return "\n".join(str(raw(e).get("message")) for e in await listed(Event, api, namespace=namespace))
+
+
+async def check_build_share(api: kr8s.asyncio.Api, cp: Machine) -> None:
+    """A namespace that asks for more expression builds than a node runs does not hold another one's back.
+
+    The crowd's pods evaluate for minutes. The other namespace's expression only throws, and that error in its
+    pod's event says that it had a turn. nixidae/security#66.
+    """
+    crowd, other = "build-crowd", "build-other"
+    for name in (crowd, other):
+        await Namespace({"metadata": {"name": name}}, api=api).create()
+    pods = [await expr_pod(api, crowd, f"slow-{n}", SLOW_EXPR % n) for n in range(NODE_BUILDS + 2)]
+    try:
+
+        async def full() -> tuple[bool, str]:
+            running = await cp.count_processes("/expr.nix")
+            return running >= NAMESPACE_BUILDS, f"{running} evaluators run"
+
+        await until("the crowd's builds run", full, 60, cp)
+        started = time.monotonic()
+        pods.append(await expr_pod(api, other, "quick", f'throw "{TURN}"'))
+
+        async def served() -> tuple[bool, str]:
+            return TURN in await mount_notes(api, other), await mount_notes(api, other)
+
+        await until("another namespace's build has a turn", served, 45, cp)
+        print(f"[test] another namespace had its turn after {time.monotonic() - started:.1f} s")
+        running = await cp.count_processes("/expr.nix")
+        assert running <= NAMESPACE_BUILDS, f"the crowd runs {running} evaluators, and its share is {NAMESPACE_BUILDS}"
+
+        async def told() -> tuple[bool, str]:
+            notes = await mount_notes(api, crowd)
+            return f"namespace {crowd} is at its {NAMESPACE_BUILDS}-build limit" in notes, notes
+
+        await until("the crowd's own queue says which limit it met", told, 120, cp)
+        print("[test] a build past its namespace's share says so in the pod's event")
+    finally:
+        for pod in pods:
+            await delete(pod, cp)
 
 
 # What the account of a pod that builds for a tenant must not hold: the verbs, then the resource.
@@ -1075,6 +1154,7 @@ async def test(vms: Machines) -> None:
 
     await check_sandbox(api)
     await check_fence(api)
+    await check_build_share(api, cp)
     await check_accounts(api)
     await check_own_node(api)
     await check_hook_sockets(api, cp)

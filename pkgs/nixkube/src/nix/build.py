@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import tempfile
 import time
+from collections.abc import AsyncIterator, Iterator
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -23,7 +25,14 @@ import anyio
 import huggorm
 import structlog
 
-from ..constants import NIX_BUILD_TIMEOUT, NODE_CLI_BUILDS, NODE_COMPOSEFS_BUILDS, NODE_STORE_BUILDS
+from ..constants import (
+    NIX_BUILD_TIMEOUT,
+    NODE_CLI_BUILD_WAIT,
+    NODE_CLI_BUILDS,
+    NODE_CLI_BUILDS_PER_NAMESPACE,
+    NODE_COMPOSEFS_BUILDS,
+    NODE_STORE_BUILDS,
+)
 from ..errors import BuildError, CommandTimeoutError, SubprocessError
 from ..metrics import NIX_BUILD_DURATION, NIX_BUILDS
 from ..store import extract_store_name, extract_store_paths
@@ -68,6 +77,43 @@ def _cli_build_slots() -> anyio.CapacityLimiter:
     return _cli_slots
 
 
+_shares: dict[str, tuple[anyio.CapacityLimiter, int]] = {}
+
+
+@contextmanager
+def _namespace_share(namespace: str) -> Iterator[anyio.CapacityLimiter]:
+    """*namespace*'s own turns, `NODE_CLI_BUILDS_PER_NAMESPACE` of them. A build takes one before it asks for a
+    turn of the node, so a namespace's queue holds none of those. Dropped with its last user: a namespace is a name
+    that a tenant may choose."""
+    limiter, users = _shares.get(namespace) or (anyio.CapacityLimiter(NODE_CLI_BUILDS_PER_NAMESPACE), 0)
+    _shares[namespace] = (limiter, users + 1)
+    try:
+        yield limiter
+    finally:
+        _, users = _shares[namespace]
+        if users == 1:
+            del _shares[namespace]
+        else:
+            _shares[namespace] = (limiter, users - 1)
+
+
+@asynccontextmanager
+async def _tenant_turn(namespace: str, waiting_for: str, wait: float) -> AsyncIterator[None]:
+    """A turn for one tenant evaluator, or a :class:`BuildError` that says which limit it met."""
+    node = _cli_build_slots()
+    with _namespace_share(namespace) as share:
+        async with AsyncExitStack() as held:
+            limit = f"namespace {namespace} is at its {int(share.total_tokens)}-build limit"
+            try:
+                with anyio.fail_after(wait):
+                    await held.enter_async_context(share)
+                    limit = f"the node is at its {int(node.total_tokens)}-build limit"
+                    await held.enter_async_context(node)
+            except TimeoutError as e:
+                raise BuildError(f"{waiting_for}: no free build slot after {wait}s, {limit}") from e
+            yield
+
+
 def _composefs_build_slots() -> anyio.CapacityLimiter:
     """At most `NODE_COMPOSEFS_BUILDS` composefs image builds run at once. The
     composefs expression is node-written and every mount needs it, so it gets a
@@ -78,6 +124,23 @@ def _composefs_build_slots() -> anyio.CapacityLimiter:
     if _composefs_slots is None:
         _composefs_slots = anyio.CapacityLimiter(NODE_COMPOSEFS_BUILDS)
     return _composefs_slots
+
+
+@asynccontextmanager
+async def composefs_turn(waiting_for: str, wait: float) -> AsyncIterator[None]:
+    """A turn for one composefs image build."""
+    slots = _composefs_build_slots()
+    try:
+        with anyio.fail_after(wait):
+            await slots.acquire()
+    except TimeoutError as e:
+        raise BuildError(
+            f"{waiting_for}: no free build slot, the node is at its {int(slots.total_tokens)}-build limit"
+        ) from e
+    try:
+        yield
+    finally:
+        slots.release()
 
 
 def out_links(out_link: Path, count: int) -> list[Path]:
@@ -126,26 +189,30 @@ async def _run_nix_build(
     timeout_msg: str,
     error_msg: str,
     kind: str,
-    slots: anyio.CapacityLimiter,
+    turn: AbstractAsyncContextManager[None],
 ) -> Path:
     """Run `nix build` with given args and translate errors to BuildError.
 
-    `slots` is the pool this build holds while it runs: the tenant pool for a
-    `flakeRef`/`nixExpr`, the composefs pool for an image. A cancelled run
-    kills and reaps its child, so a slot bounds a process. `kind` says which
+    `turn` is what this build holds while it runs: `_tenant_turn` for a
+    `flakeRef`/`nixExpr`, `composefs_turn` for an image. A cancelled run
+    kills and reaps its child, so a turn bounds a process. `kind` says which
     volume attribute asked for this build. It is a metric label, so it is one
     of a fixed few words and never the path itself.
     """
     started = time.monotonic()
-    try:
-        with anyio.fail_after(timeout):
-            await slots.acquire()
-    except TimeoutError as e:
-        NIX_BUILDS.labels(kind=kind, result="timeout").inc()
-        NIX_BUILD_DURATION.labels(kind=kind).observe(time.monotonic() - started)
-        raise BuildError(
-            f"{timeout_msg}: no free build slot, the node is at its {int(slots.total_tokens)}-build limit"
-        ) from e
+    async with AsyncExitStack() as held:
+        try:
+            await held.enter_async_context(turn)
+        except BuildError:
+            NIX_BUILDS.labels(kind=kind, result="timeout").inc()
+            NIX_BUILD_DURATION.labels(kind=kind).observe(time.monotonic() - started)
+            raise
+        return await _nix_build(args, timeout, timeout_msg, error_msg, kind, started)
+
+
+async def _nix_build(
+    args: list[str | Path], timeout: float, timeout_msg: str, error_msg: str, kind: str, started: float
+) -> Path:
     try:
         result = await try_console("nix", "build", *args, timeout=timeout)
     except CommandTimeoutError as e:
@@ -158,7 +225,6 @@ async def _run_nix_build(
         NIX_BUILDS.labels(kind=kind, result="ok").inc()
         return Path(result.stdout.splitlines()[0])
     finally:
-        slots.release()
         NIX_BUILD_DURATION.labels(kind=kind).observe(time.monotonic() - started)
 
 
@@ -181,15 +247,18 @@ async def build_flake_ref(
     flake_ref: str,
     gc_root: Path,
     timeout: float = NIX_BUILD_TIMEOUT,
+    *,
+    namespace: str,
+    wait: float = NODE_CLI_BUILD_WAIT,
 ) -> Path:
-    """Build a flake reference and create a gc root."""
+    """Build a flake reference for a pod of *namespace* and create a gc root."""
     return await _run_nix_build(
         ["--print-out-paths", "--out-link", gc_root / "flake", flake_ref],
         timeout=timeout,
         timeout_msg=f"Build timeout for flake {flake_ref} after {timeout}s",
         error_msg=f"Failed to build flake {flake_ref}",
         kind="flake_ref",
-        slots=_cli_build_slots(),
+        turn=_tenant_turn(namespace, f"Flake {flake_ref}", wait),
     )
 
 
@@ -223,8 +292,11 @@ async def build_nix_expr(
     nix_expr: str,
     gc_root: Path,
     timeout: float = NIX_BUILD_TIMEOUT,
+    *,
+    namespace: str,
+    wait: float = NODE_CLI_BUILD_WAIT,
 ) -> Path:
-    """Build a Nix expression and create a gc root.
+    """Build a Nix expression for a pod of *namespace* and create a gc root.
 
     The expression file sits alone in its own directory, so `-I` on that
     directory allows the fence to read it and nothing beside it.
@@ -242,7 +314,7 @@ async def build_nix_expr(
                 'flake-style forge reference such as fetchTree { type = "github"; ... }'
             ),
             kind="nix_expr",
-            slots=_cli_build_slots(),
+            turn=_tenant_turn(namespace, "Nix expression", wait),
         )
 
 
@@ -284,9 +356,11 @@ async def build_primary_package(
     flake_ref: str | None,
     nix_expr: str | None,
     gc_root: Path,
+    *,
+    namespace: str,
 ) -> Path | None:
     """
-    Build the primary package from various sources.
+    Build the primary package of a pod of *namespace* from various sources.
 
     The first of *store_path*, *flake_ref* and *nix_expr* that is set wins, as
     ``docs/guides/csi.md`` says. A build that fails tries no other.
@@ -299,10 +373,10 @@ async def build_primary_package(
     if flake_ref is not None:
         _refuse_option_like("flake reference", flake_ref)
         logger.debug("building_flake_ref", flake_ref=flake_ref)
-        return await build_flake_ref(flake_ref, gc_root)
+        return await build_flake_ref(flake_ref, gc_root, namespace=namespace)
 
     if nix_expr is not None:
         logger.debug("building_nix_expr", nix_expr=nix_expr)
-        return await build_nix_expr(nix_expr, gc_root)
+        return await build_nix_expr(nix_expr, gc_root, namespace=namespace)
 
     return None

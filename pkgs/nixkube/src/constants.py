@@ -82,6 +82,17 @@ NODE_STORE_BUILDS: int = _parse_int_env("NODE_STORE_BUILDS", "24")
 # measurement can tune it; override with NODE_CLI_BUILDS.
 NODE_CLI_BUILDS: int = _parse_int_env("NODE_CLI_BUILDS", "8")
 
+# How many of them one namespace runs, so its pods cannot hold every turn while
+# the mounts of the others wait (nixidae/security#66). Half, unless
+# `nixkube.nodeBuilds.perNamespace` says otherwise.
+NODE_CLI_BUILDS_PER_NAMESPACE: int = _parse_int_env(
+    "NODE_CLI_BUILDS_PER_NAMESPACE", str(max(1, (NODE_CLI_BUILDS + 1) // 2))
+)
+
+# How long a mount waits for a turn. Below the kubelet's own two minutes for a
+# publish, so the pod's event says why it waits.
+NODE_CLI_BUILD_WAIT: float = _parse_float_env("NODE_CLI_BUILD_WAIT", "60")
+
 # Every composefs mount builds its image through a `nix build` too. The image
 # expression is node-written, and every presentation-composefs mount needs it,
 # so it gets a pool apart from the tenant one: a tenant fan-out that fills
