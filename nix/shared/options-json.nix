@@ -48,7 +48,8 @@ let
     {
       root = sources.${source};
       repoPath = "${source}";
-      options = lib.optionAttrSetToDocList (${options});
+      # The module system's own options of each submodule say nothing about the source.
+      options = builtins.filter (option: !lib.elem "_module" option.loc) (lib.optionAttrSetToDocList (${options}));
     }
   '';
   huggorm = (import sources.huggorm { inherit pkgs sources; }).packages;
