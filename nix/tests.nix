@@ -111,6 +111,7 @@ in
     # The waiter in tests/test_vm.py runs under it, as it does in a VM.
     env.NRI_VM_BUSYBOX = "${pkgs.pkgsStatic.busybox}/bin/busybox";
     env.NIXKUBE_ANNOTATIONS_PAGE = "${../docs/annotations.md}";
+    env.NIXKUBE_LOGGING_PAGE = "${../docs/logging.md}";
   };
 
   pynixd-nixkube-tests = mkSuite {
