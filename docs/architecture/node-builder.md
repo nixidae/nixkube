@@ -161,7 +161,7 @@ ends, and too low when one grows.
 | What fails | What happens |
 | --- | --- |
 | The builder's pod disappears | Its builds go back to pynixd's queue. This counts as no failure of the build. |
-| pynixd restarts, or [a second pynixd](../guides/high-availability.md) takes over | The builder connects again within a minute. Each build starts again when its client asks again. |
+| pynixd restarts, or [a second pynixd](../guides/high-availability.md) takes over | The builder connects again within a minute after pynixd serves again. It can take a minute longer when the old pynixd went silent, as on a node that lost its network. Each build starts again when its client asks again. |
 | The builder cannot reach the Kubernetes API | The placeholder keeps its last request, and the builds go on. |
 | The builder's container has no writable cgroup | The builds have no common limit. The log of the builder has `memory_floor_off`. |
 | The kubelet's limit for all pods is not visible | The floor counts the memory of the node only. The log has `memory_floor_shared_limit_missing`. |
