@@ -8,8 +8,10 @@ of its pod sit on cgroups that the namespace may not write (`nsdelegate`, which 
 """
 
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Final
 
+import anyio
 from nri import nri_pb2
 
 DELEGATE_ANNOTATION: Final = "nixkube.nixidae.org/delegate-cgroup"
@@ -19,6 +21,19 @@ CGROUP: Final = "/sys/fs/cgroup"
 ALL_PODS: Final = "/run/nixkube/kubepods"
 """Where the container finds the memory of all pods of its node: pynixd's ``pressure.shared_cgroup``."""
 MEMORY_FILES: Final = ("memory.max", "memory.current", "memory.stat")
+RECLAIM: Final = f"{CGROUP}/memory.reclaim"
+NODE_RECLAIM: Final = "/run/nixkube/node/memory.reclaim"
+"""Where the container asks the kernel to free memory of the whole node: pynixd's ``pressure.reclaim_file``. Whoever writes
+it can take page cache from every pod, and swap them out. The builds in the container do not see it."""
+SWAP_SAVED: Final = "/run/nixkube-swap-hold"
+"""A file of the node with what the settings were before a builder moved them. It goes with a reboot, as they do."""
+SWAP_HOLD: Final = {
+    "/run/nixkube/node/swappiness": "/proc/sys/vm/swappiness",
+    "/run/nixkube/node/lru_gen": "/sys/kernel/mm/lru_gen/enabled",
+    "/run/nixkube/node/swap-saved": SWAP_SAVED,
+}
+"""Where the container writes the node's own settings: pynixd's ``pressure.swap_hold``. The builder's next pod finds the
+saved ones there too."""
 
 
 def delegates(annotations: Mapping[str, str], container: str, *, namespace: str, own_namespace: str) -> bool:
@@ -38,11 +53,23 @@ def all_pods(cgroup_parent: str) -> str | None:
     return None
 
 
-def delegation_mounts(cgroup_parent: str) -> list[nri_pb2.Mount]:
+async def node_files(host_root: Path) -> dict[str, str]:
+    """The files of the node that the container writes, by where it finds them. *host_root* is the node's ``/``.
+
+    Without those that this kernel lacks (``memory.reclaim`` came with Linux 5.19): a mount of nothing fails the container.
+    """
+    await anyio.Path(host_root / SWAP_SAVED.lstrip("/")).touch()
+    files = {NODE_RECLAIM: RECLAIM, **SWAP_HOLD}
+    return {to: source for to, source in files.items() if source == SWAP_SAVED or await anyio.Path(source).exists()}
+
+
+def delegation_mounts(cgroup_parent: str, *, writable: Mapping[str, str]) -> list[nri_pb2.Mount]:
     """The runtime's own mount of the cgroup, taken away and made again writable, and the memory of all pods.
 
     The kubelet limits the pods together, below the node's memory, and the container's namespace hides that limit. It
     gets three files of numbers, not the directory, which names every pod of the node.
+
+    *writable* has a file of the node for each place where the container may write it: :func:`node_files`.
     """
     options = ["rw", "nosuid", "noexec", "nodev", "relatime"]
     mounts = [
@@ -60,4 +87,7 @@ def delegation_mounts(cgroup_parent: str) -> list[nri_pb2.Mount]:
             )
             for name in MEMORY_FILES
         ]
-    return mounts
+    options = ["bind", "rw", "nosuid", "noexec", "nodev"]
+    return mounts + [
+        nri_pb2.Mount(destination=to, type="bind", source=source, options=options) for to, source in writable.items()
+    ]

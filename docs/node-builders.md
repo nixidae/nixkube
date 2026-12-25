@@ -22,8 +22,9 @@ Build pods stay on. A build that does not fit on a node's builder goes to one.
 | `nixkube-node-builder` | -1 | It registers at pynixd's central and builds. |
 | `nixkube-node-builder-room` | -3 | It does nothing. Its memory request is what the builds on this node hold. |
 
-The builder has no privilege and no path of the host. nixkube's NRI plugin gives
-it [its own cgroup to write](annotations.md), so it can limit its builds.
+The builder has no privilege and no volume from the host. nixkube's NRI plugin gives
+it [its own cgroup to write](annotations.md), so it can limit its builds, and four files of the node that keep
+your programs out of swap.
 
 ## Memory
 
@@ -33,6 +34,10 @@ it [its own cgroup to write](annotations.md), so it can limit its builds.
   builds of the node, so that other pods keep this room. When builds take the rest,
   the kernel ends one build, and no other process. A build that ran alone first runs again there with fewer
   cores. Central tries the others again when a node has more room. A build that is too large for the node goes to a build pod.
+- **Builds do not push your programs to swap.** While builds run, the builder changes two settings of the node:
+  `vm.swappiness` is 1, and the multi-generational LRU is off. It writes your values back 30 seconds after the last build.
+  [What happens when memory is short](architecture/node-builder.md) has the details. To leave the settings alone, set
+  `nixkube.nodeBuilders.settings.stores.local.pressure.swap_hold = null`.
 - **Build pods come last.** With node builders on, a build pod gets only what no node builder can build
   (`nixkube.buildPods.lastResort`). A build waits for a busy node builder. In a pod it would take memory that your
   pods use but did not request. When your pods leave builds no memory on any node for 10 minutes, waiting builds get
@@ -82,6 +87,27 @@ kubectl wait node NODE --timeout=10m \
 A build that did not end in time starts again on another node. This counts as no failure.
 When every node is cordoned, builds wait, and their clients read why. So a cordon in a
 cluster with one node stops all builds.
+
+## A volume for the store
+
+By default the store is on the node's disk. Give it a volume of its own:
+
+```nix
+nixkube.nodeBuilders.volume = {
+  size = "60Gi";
+  storageClassName = "topolvm";
+};
+```
+
+- A build that writes too much fills its own volume, and not the node's disk.
+- Builds give way when other volumes on the same disk wait longer than 2 ms. Without the volume, there is
+  no limit on the speed of their I/O. On a disk that needs longer for an `fsync` without any build, builds would stay
+  at 5 MB/s for nothing. Give it a higher limit, in milliseconds:
+  `nixkube.nodeBuilders.settings.stores.local.pressure.yield_disk_ms = 10;`.
+- The StorageClass must have storage on each node. The pod's volume goes with the pod.
+- **A node needs room for two volumes.** An update starts the new pod beside the old one, and with
+  room for one volume the new pod waits for ever.
+- The volume starts as a copy of what the builder runs, so a new pod needs some seconds more.
 
 ## Limits
 

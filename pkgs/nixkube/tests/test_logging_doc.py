@@ -39,7 +39,9 @@ def loggers(source: str) -> set[str]:
 
 
 def test_the_scanner_reads_both_ways() -> None:
-    source = 'a = structlog.get_logger("nixkube.a")\ndef f():\n    get_logger("nixkube.b").bind(x=1)\nget_logger(f"{a}")\n'
+    source = (
+        'a = structlog.get_logger("nixkube.a")\ndef f():\n    get_logger("nixkube.b").bind(x=1)\nget_logger(f"{a}")\n'
+    )
     assert loggers(source) == {"nixkube.a", "nixkube.b"}
     assert ROW.findall("| `nixkube.a` | x |\ntext `nixkube.b`\n| Logger | `nixkube.c` |") == ["nixkube.a"]
 

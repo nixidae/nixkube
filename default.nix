@@ -612,15 +612,19 @@ let
     */
     nodeBuildersShape =
       let
-        instance =
-          enable:
+        instance = enable: instanceWith { inherit enable; };
+        instanceWith =
+          nodeBuilders:
           (kubenixInstance {
             module.nixkube = {
               buildPods = {
                 enable = true;
                 builds = true;
               };
-              nodeBuilders.enable = enable;
+              nodeBuilders = {
+                enable = true;
+              }
+              // nodeBuilders;
               node.tolerations = [ control ];
             };
           }).config;
@@ -639,6 +643,11 @@ let
         containers = spec: spec.containers ++ spec.initContainers or [ ];
         priority = name: on.none.PriorityClass.${name}.value;
         config = builtins.fromJSON on.nixkube.ConfigMap.nixkube-node-builder.data."config.json";
+        inherit (config.stores.local) pressure;
+        ownVolume = (instanceWith { volume.size = "60Gi"; }).kubernetes.resources.nixkube;
+        ownVolumePod = ownVolume.DaemonSet.nixkube-node-builder.spec.template.spec;
+        ownVolumeConfig = builtins.fromJSON ownVolume.ConfigMap.nixkube-node-builder.data."config.json";
+        volume = name: lib.findFirst (v: v.name == name) { } ownVolumePod.volumes;
         settings = enable: (instance enable).nixkube.pynixd.controller.settings;
         central = settings true;
         podStore = enable: (settings enable).stores.buildpods-x86_64-linux;
@@ -659,6 +668,13 @@ let
         && priority "pynixd-build" < priority builder.priorityClassName
         && priority builder.priorityClassName < 0;
       assert config.stores.local.pressure.memory_floor_mb == 2048;
+      # Its builds take what the node's other work leaves. The disk only with a file system of its own.
+      assert pressure.yield_cpu && pressure.reclaim_file == "/run/nixkube/node/memory.reclaim";
+      assert pressure.swap_hold.swappiness == "/run/nixkube/node/swappiness";
+      assert pressure.yield_disk_ms == null && ownVolumeConfig.stores.local.pressure.yield_disk_ms == 2;
+      assert
+        (volume "nix-store").ephemeral.volumeClaimTemplate.spec.resources.requests.storage == "60Gi"
+        && (volume "nix-seed").csi.driver == "nixkube";
       # It gives up old paths before the kubelet evicts a pod for the disk, 90 % by default.
       assert
         config.stores.local.gc_max_age != null
@@ -1968,6 +1984,33 @@ let
             "internal"
             "umlMatrix"
             "qemu-containerd-nodebuilders"
+          ];
+        };
+
+        # What the builds of a node builder leave to a pod and to a service of the node, with the store on a volume of
+        # its own. nixidae/nixidae#2208.
+        #
+        #     NIXKUBE_UML_PHASES=cluster,deploy,besteffort \
+        #       nix run --file . internal.umlMatrix.qemu-containerd-besteffort.driver -- --out ./o
+        qemu-containerd-besteffort = pkgs.callPackage ./nix/uml {
+          inherit sources umlImages;
+          manifest = kubenixInstance {
+            module.imports = [
+              ./kubenix/ci
+              ./nix/uml/manifest.nix
+              ./nix/uml/node-builders.nix
+              ./nix/uml/best-effort.nix
+            ];
+          };
+          matrixCell = {
+            backend = "qemu";
+            cri = "containerd";
+            kata = false;
+          };
+          attrPath = [
+            "internal"
+            "umlMatrix"
+            "qemu-containerd-besteffort"
           ];
         };
 

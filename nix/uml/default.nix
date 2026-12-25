@@ -327,6 +327,9 @@ vivarium.mkTest (
     kata = if matrixCell != null then matrixCell.kata else config.resolved.kata.value == "1";
     hostStore = manifest.config.nixkube.hostStore.enable;
     nodeBuilders = manifest.config.nixkube.nodeBuilders.enable;
+    builderVolumes = lib.optional (
+      manifest.config.nixkube.nodeBuilders.volume.size or null != null
+    ) ./builder-volumes.nix;
     erofs = if matrixCell != null then matrixCell.erofs or true else true;
     hostSource = import ./host-source.nix {
       inherit
@@ -534,12 +537,19 @@ vivarium.mkTest (
           after = [ "nodebuilders" ];
         };
       }
+      // lib.optionalAttrs (builderVolumes != [ ]) {
+        besteffort = {
+          script = ./phases/besteffort.py;
+          after = [ "deploy" ];
+        };
+      }
     );
 
     nodes.cp = {
       imports = [
         (cpFor { inherit cri kata; })
       ]
+      ++ builderVolumes
       ++ lib.optional (!erofs) {
         # What a kernel without EROFS answers: `mount -t erofs` finds no
         # filesystem, as on Talos and GKE's COS.
@@ -547,7 +557,7 @@ vivarium.mkTest (
       };
     };
     nodes.worker = {
-      imports = [ workerNode ];
+      imports = [ workerNode ] ++ builderVolumes;
       # A node builder keeps 1 GiB free here, so 1280M leaves its builds nothing.
       vivarium.memory = lib.mkIf nodeBuilders (lib.mkForce "3072M");
       services.vivarium-k8s = { inherit cri; };

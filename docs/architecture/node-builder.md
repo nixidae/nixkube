@@ -54,7 +54,7 @@ needs it.
 ```{graphviz} node-builder-memory.dot
 ```
 
-**The limit over all builds moves.** Twice a second, the builder's pynixd reads how much
+**The limit over all builds moves.** Ten times a second while a build runs, the builder's pynixd reads how much
 memory the node has free. It sets the limit to what the builds hold now, plus what is
 free above the *floor*. The floor is `nixkube.nodeBuilders.memoryFloor`, 2 GiB by
 default.
@@ -76,10 +76,58 @@ Without it, the pods could reach their common limit while the node still has mem
 and the kernel could end the whole builder. So nixkube's NRI plugin shows the builder
 three files with these numbers. The floor stays free below both.
 
+**The builder makes room before the kernel has to swap.** Page cache counts as free memory, but the
+kernel does not take it alone. To make room for a build, it can also swap out a service
+that did nothing for a while. So the builder makes the room first. It keeps the floor
+really free, and asks the kernel to drop page cache for it and to swap nothing. This needs
+Linux 6.9. On an older kernel the builder says so in its log
+(`memory_floor_may_swap`), and the kernel chooses.
+
+**The kernel swaps only as its last resort while builds run.** A build that writes large files
+needs memory in one piece. To get it, the kernel can swap out other programs, also when
+much memory is free. So the builder changes two settings of the node while a build runs:
+`vm.swappiness` to 1, and `/sys/kernel/mm/lru_gen/enabled` to 0. The kernel then takes
+page cache for as long as there is enough. The builder writes your values back 30 seconds
+after the last build.
+
+- **They are settings of the whole node.** They count for your own programs too. A program
+  that needs more memory than it can have still swaps, and is not ended.
+- **A builder that is killed cannot write your values back.** The next one does, from a file on
+  the node. When no other one starts, they stay until the node restarts, or until you set them.
+- **With `vm.swappiness` at 0 on your node, the builder changes neither.**
+
+The builder does this while it has no build too, because a build pod may run beside it. So the
+node never uses the memory of the floor for page cache. A larger floor means that your
+pods read more from disk.
+
 **The builder needs no privilege for this.** A container normally cannot make cgroups.
 The NRI plugin makes the container's own cgroup writable, and nothing above it. It does
 so only in nixkube's own namespace, for the container that an
 [annotation](../annotations.md) names.
+
+## The processor and the disk
+
+A Kubernetes node shares a busy processor by request. The builder's pod has a small
+request, but not nothing, and pynixd needs it to answer in time. Its builds would get the
+same share. So the builder moves two more limits over all of its builds:
+
+- **The processor.** Ten times a second, the builder looks at the last half second, and
+  gives builds what the node left idle. When nothing is idle, their part becomes half of
+  what it was, again and again, until the other programs have what they want. Builds keep
+  a twentieth of one core.
+- **The disk**, only with a [volume of its own](../node-builders.md#a-volume-for-the-store). While
+  no other volume on the same disk is in use, builds have no limit. When an I/O of
+  another volume takes longer than 2 ms, their part becomes half. Builds keep 5 MB/s.
+  The kernel counts a large file as one write, and it goes to the disk as a whole. So a few
+  I/Os of your pods still wait, for as long as the disk needs for such a write.
+
+The kernel has priorities for both, and builds have the lowest. But a priority counts only
+inside the pod for the processor. For the disk it counts only with an I/O scheduler, and
+fast disks often have none. A limit counts against everything.
+
+The disk needs a volume of its own for a reason. On a shared file system, another program's
+`fsync` waits for data of the builds too. A limit makes that data slower, and the other
+program waits longer.
 
 ## What the scheduler sees
 
@@ -132,11 +180,11 @@ for 10 minutes, waiting builds may use build pods too.
 
 | Resource | What protects your pods | What they can still notice |
 | --- | --- | --- |
-| Memory | The floor, and the limit over all builds | Builds can push out your pods' page cache, so files are read from disk again. |
+| Memory | The floor, and the limit over all builds. Your programs stay out of swap. | Builds can push out your pods' page cache, so files are read from disk again. A build pod changes no setting of the node, so beside one the kernel can still swap. |
 | Room to start | The placeholder has the lowest priority | Nothing |
-| Processor | The kernel shares busy processors by request. All builds of a node count as one pod that asks for a quarter of a core. | Builds use every core that is idle. |
-| Disk speed | pynixd starts fewer builds on a node when programs there wait for the disk | A build that runs can slow the disk. No limit holds it. |
-| Disk space | pynixd starts no build on a node whose disk is nearly full | One build can still fill the disk. |
+| Processor | Builds get what is idle | For one or two seconds, builds still hold cores that your pod wants. |
+| Disk speed | With a volume for the store, builds give way when others wait. Without one, pynixd only starts fewer builds. | With a volume, some I/Os still wait for a build. Without one, a build that runs can slow the disk. |
+| Disk space | With a volume for the store, a build can fill only that. Without one, pynixd only starts no build on a node whose disk is nearly full. | A build that is too large goes to a build pod, which writes to the node's disk (nixidae/nixidae#2210). |
 
 Other work comes first, and this has a price. A build that does not fit beside your pods can
 wait for a long time, and a build that was ended has lost its work. When builds must not

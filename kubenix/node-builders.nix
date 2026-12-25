@@ -75,6 +75,16 @@ let
         pressure = {
           memory_floor_mb = own.memoryFloor;
           shared_cgroup = "/run/nixkube/kubepods";
+          # nixkube's NRI plugin mounts it, on a kernel that has the file.
+          reclaim_file = "/run/nixkube/node/memory.reclaim";
+          swap_hold = {
+            swappiness = "/run/nixkube/node/swappiness";
+            lru_gen = "/run/nixkube/node/lru_gen";
+            saved = "/run/nixkube/node/swap-saved";
+          };
+          yield_cpu = true;
+          # On a file system that others use, the limit makes them wait longer.
+          yield_disk_ms = if own.volume.size == null then null else 2;
           pod_request = {
             selector = "app.kubernetes.io/component=node-builder-room";
             builders = "app.kubernetes.io/component=node-builder";
@@ -95,6 +105,46 @@ let
   field = name: fieldPath: {
     inherit name;
     valueFrom.fieldRef = { inherit fieldPath; };
+  };
+  store = lib.findFirst (volume: volume.name == "nix-store") (throw "no nix-store") spec.volumes;
+  # The CSI volume brings what the builder runs. The store starts as a copy of it.
+  ownVolume =
+    volumes:
+    overName "nix-store" (_: {
+      name = "nix-store";
+      ephemeral.volumeClaimTemplate = {
+        metadata.labels = labels;
+        spec = {
+          accessModes = [ "ReadWriteOnce" ];
+          resources.requests.storage = own.volume.size;
+        }
+        # Not a null: see `volumeClaimTemplates` in ./pynixd.nix.
+        // lib.optionalAttrs (own.volume.storageClassName != null) {
+          inherit (own.volume) storageClassName;
+        };
+      };
+    }) volumes
+    ++ [ (store // { name = "nix-seed"; }) ];
+  builder = lib.findFirst (entry: entry.name == container) (throw "no ${container}") spec.containers;
+  fillStore = {
+    name = "fill-store";
+    inherit (builder) image;
+    command = [
+      "/nix/var/result/bin/pynixd-nixkube-fill-store"
+      "/nix"
+      "/volume/nix"
+    ];
+    volumeMounts = [
+      {
+        name = "nix-seed";
+        mountPath = "/nix";
+        subPath = "nix";
+      }
+      {
+        name = "nix-store";
+        mountPath = "/volume";
+      }
+    ];
   };
 in
 {
@@ -137,6 +187,27 @@ in
         node, with no failure counted. A `NixOSRollout` waits as long before it restarts the node. With 0, nothing
         waits. An update of the DaemonSet has `drainSeconds`.
       '';
+    };
+    volume = {
+      size = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = ''
+          Size of a volume of its own for each builder's store, a generic ephemeral volume. `null`: the store is in a
+          CSI volume on the node's disk, with no limit but the disk's.
+
+          With it, a build that writes too much finds its own volume full, and not the node's disk. Builds also give way
+          when other volumes on the same disk wait. A node needs room for two: an update starts the new pod beside the
+          old one. The store of a new pod is empty, as it is without this option.
+        '';
+        example = "60Gi";
+      };
+      storageClassName = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "StorageClass of that volume, one with storage on each node. `null`: the cluster's default.";
+        example = "topolvm";
+      };
     };
     settings = lib.mkOption {
       type = lib.types.attrs;
@@ -283,27 +354,31 @@ in
                 configHash = builtins.hashString "sha256" (builtins.toJSON settings);
               };
             };
-            spec = lib.recursiveUpdate spec {
-              serviceAccountName = name;
-              # The template's builders call no API. This one writes the memory request of the placeholder.
-              automountServiceAccountToken = true;
-              inherit (own) priorityClassName;
-              inherit (cfg.node) tolerations;
-              terminationGracePeriodSeconds = own.drainSeconds;
-              containers = overName container (
-                own':
-                lib.recursiveUpdate own' {
-                  env = own'.env ++ [
-                    (field "KUBE_POD_NAME" "metadata.name")
-                    (field "KUBE_NODE_NAME" "spec.nodeName")
-                  ];
-                  resources.requests.memory = "${toString own.baseMemory}Mi";
-                }
-              ) spec.containers;
-              volumes = overName "builder-config" (
-                volume: volume // { configMap = { inherit name; }; }
-              ) spec.volumes;
-            };
+            spec =
+              lib.recursiveUpdate spec {
+                serviceAccountName = name;
+                # The template's builders call no API. This one writes the memory request of the placeholder.
+                automountServiceAccountToken = true;
+                inherit (own) priorityClassName;
+                inherit (cfg.node) tolerations;
+                terminationGracePeriodSeconds = own.drainSeconds;
+                containers = overName container (
+                  own':
+                  lib.recursiveUpdate own' {
+                    env = own'.env ++ [
+                      (field "KUBE_POD_NAME" "metadata.name")
+                      (field "KUBE_NODE_NAME" "spec.nodeName")
+                    ];
+                    resources.requests.memory = "${toString own.baseMemory}Mi";
+                  }
+                ) spec.containers;
+                volumes = overName "builder-config" (volume: volume // { configMap = { inherit name; }; }) (
+                  if own.volume.size == null then spec.volumes else ownVolume spec.volumes
+                );
+              }
+              // lib.optionalAttrs (own.volume.size != null) {
+                initContainers = [ fillStore ];
+              };
           };
         };
       };

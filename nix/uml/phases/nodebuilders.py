@@ -350,7 +350,9 @@ async def _check_sees_no_secret(api: kr8s.asyncio.Api, settings: Settings, centr
     saw = re.findall(r"^saw (\S+)", said, re.MULTILINE)
     missed = re.findall(r"^missed (\S+)", said, re.MULTILINE)
     processes = {path.split("/")[2] for path in missed if path.startswith("/proc/")}
-    print(f"[nixkube] a build on the node's builder saw {saw} and missed {len(missed)} paths of {len(processes)} processes")
+    print(
+        f"[nixkube] a build on the node's builder saw {saw} and missed {len(missed)} paths of {len(processes)} processes"
+    )
     if saw != ["/etc/passwd"] or not processes or not set(SECRETS) <= set(missed):
         raise MachineError(f"[cp] a build saw {saw}, which is not its sandbox's /etc/passwd alone:\n{said}")
 
