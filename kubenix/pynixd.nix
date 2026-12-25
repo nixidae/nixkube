@@ -440,8 +440,19 @@ in
       (lib.mkIf ha {
         stores.local.postgres.lease.kubernetes = {
           services = haServices;
-          # The container's port: pynixd listens on 22 (`PYNIXD_SSH_PORT`).
-          ports.ssh = 22;
+          # A selector-less Service sends a port that the holder's slice lacks nowhere. So each port of each steered
+          # Service, by its name, with the number of the container port it targets: a module that adds a Service
+          # port (build-pods.nix's `reverse`) is routed with no second list.
+          ports =
+            let
+              resources = config.kubernetes.resources.${cfg.namespace};
+              central = lib.findFirst (
+                c: c.name == "pynixd"
+              ) (throw "no pynixd container") resources.StatefulSet.pynixd.spec.template.spec.containers;
+              named = lib.listToAttrs (map (p: lib.nameValuePair p.name p.containerPort) central.ports);
+              steered = lib.concatMap (service: resources.Service.${service}.spec.ports) haServices;
+            in
+            lib.listToAttrs (map (p: lib.nameValuePair p.name named.${p.targetPort}) steered);
         };
       })
     ];

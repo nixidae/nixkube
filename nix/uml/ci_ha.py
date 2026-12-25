@@ -18,7 +18,7 @@ from typing import Any
 
 import kr8s.asyncio
 from kr8s.asyncio.objects import Pod, StatefulSet
-from nixkube_ci import central_client, run, wait_for_pods
+from nixkube_ci import central_client, check_central_builds, run, wait_for_pods
 from nixkube_uml import NAMESPACE, cluster, listed, raw
 from vivarium_k8s import KUBE_DNS, KUBE_PROXY, bring_up, kubeconfig_path, until
 from vivarium_runner import GuestTimeout, Machine, Machines
@@ -257,6 +257,8 @@ async def test(vms: Machines) -> None:
     nix, store = await central_client(api, cp)
 
     await check_routing(api, cp, nix, store)
+    # A build pod dials the `reverse` port of the same Service: the holder's slice carries every port, not ssh alone.
+    await check_central_builds(api, cp, settings)
 
     async def delete(pod: str) -> None:
         await (await Pod.get(pod, namespace=NAMESPACE, api=api)).delete(grace_period=30)
@@ -265,6 +267,8 @@ async def test(vms: Machines) -> None:
     # at once. Without SIGTERM handling in the pod a delete took as long as a kill (24.6 s). After a kill either pod
     # may take the lease: the killed container restarts in about a second and waits for the same expiry.
     await check_freeze(api, cp, nix, store)
+    # The new holder's slice routes the build pods it starts back to it.
+    await check_central_builds(api, cp, settings)
     await check_takeover(api, cp, nix, store, what="kill", end=lambda pod: kill_container(cp, pod), at_least=KILLED)
     await check_takeover(api, cp, nix, store, what="release", end=delete, within=RELEASE_SECONDS)
     await check_rollout(api, cp, nix, store)

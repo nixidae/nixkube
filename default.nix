@@ -621,6 +621,51 @@ let
       pkgs.runCommand "pynixd-binds-every-interface" { } "echo ok > $out";
 
     /*
+      The lease holder's EndpointSlice carries every port of the Services it steers, as the rendered settings say:
+      a selector-less Service sends a port that the slice lacks nowhere. build-pods.nix adds `reverse`, which build
+      pods dial.
+    */
+    haPairRoutesEveryPort =
+      let
+        resources =
+          (kubenixInstance {
+            module.nixkube = {
+              buildPods = {
+                enable = true;
+                builds = true;
+              };
+              pynixd = {
+                replicas = 2;
+                loadBalancerPort = 2222;
+                controller.settings.stores.local = {
+                  bucket = { };
+                  postgres.lease = { };
+                };
+              };
+            };
+          }).config.kubernetes.resources.nixkube;
+        # The build pod templates name store paths; the check reads the settings only.
+        settings = builtins.fromJSON (
+          builtins.unsafeDiscardStringContext resources.ConfigMap.pynixd-config.data."config.json"
+        );
+        inherit (settings.stores.local.postgres.lease) kubernetes;
+        central = lib.findFirst (
+          c: c.name == "pynixd"
+        ) null resources.StatefulSet.pynixd.spec.template.spec.containers;
+        named = lib.listToAttrs (map (p: lib.nameValuePair p.name p.containerPort) central.ports);
+        steered = lib.concatMap (service: resources.Service.${service}.spec.ports) kubernetes.services;
+      in
+      assert
+        kubernetes.services == [
+          "pynixd"
+          "pynixd-lb"
+        ];
+      assert lib.all (port: kubernetes.ports.${port.name} or null == named.${port.targetPort}) steered;
+      assert kubernetes.ports.reverse or null == 2235;
+      assert kubernetes.ports.ssh or null == 22;
+      pkgs.runCommand "ha-pair-routes-every-port" { } "echo ok > $out";
+
+    /*
       Only the node's nix.conf names a `store`.
 
       A pynixd pod runs no daemon at `/nix/var/nix/daemon-socket/socket`.
@@ -2023,6 +2068,7 @@ let
         nixkubeNamesComposefsTools
         pynixdPodMonitorShape
         pynixdBindsEveryInterface
+        haPairRoutesEveryPort
         buildPodsToggle
         onlyTheNodeNamesAStore
         pynixdProbesSurviveAPush

@@ -1,13 +1,15 @@
 """What the CI deployment phases share: `ci.py` and `ci_ha.py`."""
 
 import base64
+import json
 import os
 import shlex
 import subprocess
+import time
 
 import kr8s.asyncio
-from kr8s.asyncio.objects import Pod, Secret, Service
-from nixkube_uml import NAMESPACE, listed, pod_ready, pod_state, pod_summary, raw
+from kr8s.asyncio.objects import Event, Pod, Secret, Service
+from nixkube_uml import NAMESPACE, Manifest, listed, pod_ready, pod_state, pod_summary, raw
 from vivarium_k8s import until
 from vivarium_runner import Machine
 
@@ -54,3 +56,44 @@ async def wait_for_pods(api: kr8s.asyncio.Api, cp: Machine, selector: dict[str, 
         return bool(pods) and all(up(p) for p in pods), pod_summary(pods)
 
     await until(f"pods {selector}", ready, 300, cp)
+
+
+async def scheduled(api: kr8s.asyncio.Api) -> list[Event]:
+    return await listed(Event, api, namespace=NAMESPACE, field_selector={"reason": "Scheduled"})
+
+
+async def check_central_builds(api: kr8s.asyncio.Api, cp: Machine, settings: Manifest) -> str:
+    """A client builds through central over `ssh-ng`, and central runs the build on a build pod: the output.
+
+    sg1's `solid deploy` builds this way.
+    """
+    nix, store = await central_client(api, cp)
+    nix_key = await Secret.get("nix-key", namespace=NAMESPACE, api=api)
+    signing_key = base64.b64decode(raw(nix_key)["data"]["nix_ed25519"]).decode().strip()
+
+    name = f"central-build-{time.time_ns()}"
+    expression = (
+        f'let bb = builtins.storePath "{settings["busybox"]}"; in derivation {{'
+        f' name = "{name}"; system = "{settings["system"]}"; builder = "${{bb}}/bin/sh";'
+        ' args = [ "-c" "echo built > $out" ];'
+        f" requiredSystemFeatures = [ {' '.join(json.dumps(f) for f in settings['buildPodFeatures'])} ]; }}"
+    )
+    drv = (await cp.succeed(f"nix-instantiate --expr {shlex.quote(expression)}")).stdout.strip()
+    # A node substitutes a build pod's inputs from central only if signed by a key it trusts: sg1's deploy signs
+    # with one. And a build's own copy asks central to check signatures, so `solid deploy` copies first.
+    await cp.succeed(f"install -m 600 /dev/stdin /root/nix-key <<'EOF'\n{signing_key}\nEOF")
+    await cp.succeed(f"{nix} copy --no-check-sigs --to {store} {drv}", timeout=300)
+    await cp.succeed(f"{nix} store sign --store {store} --key-file /root/nix-key --recursive {drv}")
+    before = {raw(e)["involvedObject"]["name"] for e in await scheduled(api)}
+    done = await cp.succeed(
+        f"{nix} build --no-link --print-out-paths --max-jobs 0 --store {store} '{drv}^*'",
+        timeout=600,
+    )
+    out = done.stdout.strip()
+    print(f"[test] central built {out}")
+
+    # The build pod is gone by now; its `Scheduled` event stays. Central logs `build_pod_farm` only at INFO.
+    pods = {raw(e)["involvedObject"]["name"] for e in await scheduled(api)} - before
+    assert pods, f"central built {out}, and no pod was scheduled for it"
+    print(f"[test] central built {out} on {', '.join(sorted(pods))}")
+    return out
