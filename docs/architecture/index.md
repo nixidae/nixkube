@@ -12,6 +12,7 @@ csi-volume
 nri-container
 cluster
 node-builder
+trust
 ```
 
 ## The words
@@ -88,6 +89,7 @@ leave out the boxes with a dashed border.
 | What happens when a pod has a nixkube volume? | [A pod starts with a CSI volume](csi-volume.md) |
 | What happens when a container names a store path and has no volume? | [A container starts with NRI](nri-container.md) |
 | How does a node start, where do paths come from, who builds, who deletes? | [The parts in the cluster](cluster.md) |
+| Who can use nixkube, what can it do on a node, and which paths does it accept? | [What nixkube trusts](trust.md) |
 | How can builds share a node with my pods? | [A build runs on a node builder](node-builder.md) |
 | How does a pod see only its own paths? | [How a pod sees the store](../store-presentation.md) |
 | What does pynixd do with a build? | [pynixd's architecture pages](https://nixidae.org/pynixd/architecture/index.html) |
