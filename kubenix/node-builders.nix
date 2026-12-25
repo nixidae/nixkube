@@ -58,9 +58,18 @@ let
         server_host_key_paths = [ key ];
         controller_keys = [ "${key}.pub" ];
       };
+      # The pod stays for days, and without these its store only grows. Below what makes the kubelet act on the same
+      # disk: it removes images at 85 % and evicts pods at 90 %, and does not count this volume as the builder's.
+      gc_high_watermark = 0.8;
       stores.local = {
         type = "local-socket";
         monitor = true;
+        # pynixd takes the two below only for a store that it serves itself, as it does here.
+        managed = true;
+        # An age turns the rule on. Under the target nothing goes: the next build may need it.
+        gc_allow_execute = true;
+        gc_max_age = 24 * 3600;
+        gc_target_usage = 0.7;
         pressure = {
           memory_floor_mb = own.memoryFloor;
           shared_cgroup = "/run/nixkube/kubepods";

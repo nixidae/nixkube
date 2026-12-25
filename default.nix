@@ -654,6 +654,11 @@ let
         && priority "pynixd-build" < priority builder.priorityClassName
         && priority builder.priorityClassName < 0;
       assert config.stores.local.pressure.memory_floor_mb == 2048;
+      # It gives up old paths before the kubelet evicts a pod for the disk, 90 % by default.
+      assert
+        config.stores.local.gc_max_age != null
+        && config.stores.local.gc_target_usage < config.gc_high_watermark
+        && config.gc_high_watermark < 0.85;
       assert config.stores.local.pressure.pod_request.container == (lib.head room.containers).name;
       # It asks the API to resize the placeholder. Its template has no token.
       assert builder.automountServiceAccountToken && !room.automountServiceAccountToken;
@@ -680,7 +685,11 @@ let
         rule: !(lib.elem "secrets" rule.resources)
       ) on.nixkube.Role.nixkube-node-builder.rules;
       assert central.builder-max == 0;
-      pkgs.runCommand "node-builders-shape" { } "echo ok > $out";
+      pkgs.runCommand "node-builders-shape" {
+        config = builtins.unsafeDiscardStringContext (builtins.toJSON config);
+        passAsFile = [ "config" ];
+        nativeBuildInputs = [ pkgs.pynixd-nixkube.venv ];
+      } "python3 ${./nix/check_builder_settings.py} $configPath > $out";
 
     pynixdBindsEveryInterface =
       let

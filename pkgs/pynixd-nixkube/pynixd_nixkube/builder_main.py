@@ -2,8 +2,10 @@
 
 import contextlib
 import os
+from pathlib import Path
 from typing import Final
 
+import anyio.to_thread
 import structlog
 from pynixd import startup
 from pynixd.config import PynixdSettings
@@ -19,7 +21,21 @@ POD_ENV: Final = "KUBE_POD_NAME"
 """The builder DaemonSet sets it (`kubenix/node-builders.nix`)."""
 
 
+def root_own_closure(nix: Path) -> None:
+    """Make what this pod runs from a root of its store.
+
+    The volume holds that closure beside the inputs of the builds, and only the link `/nix/var/result` names it, which
+    is no root. A collection deleted this program's own libraries (nixidae/nixidae#2207). So a failure ends the pod.
+    """
+    own = (nix / "var/result").readlink()
+    root = nix / "var/nix/gcroots/nixkube-pod"
+    root.parent.mkdir(parents=True, exist_ok=True)
+    root.unlink(missing_ok=True)
+    root.symlink_to(own)
+
+
 async def _main() -> None:
+    await anyio.to_thread.run_sync(root_own_closure, Path("/nix"))
     settings = PynixdSettings()
     if (pod := os.environ.get(POD_ENV)) and settings.reverse_initiator.store_id is None:
         # The pod's name, not the node's: two pods of the DaemonSet serve one node while the older one leaves.

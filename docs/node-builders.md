@@ -64,7 +64,13 @@ longer starts again somewhere else.
   node waits for them, and later builds find them there. A new pod starts with an
   empty store.
 - The store and the build directories are on the node's disk, in a CSI volume. Kubernetes does not count them
-  as the pod's storage, and gives them no limit. pynixd stops new builds when the disk is nearly full.
+  as the pod's storage, and gives them no limit. The builder removes old paths when the disk is 80 % full, until it
+  is 70 % full. These are `gc_high_watermark` and `stores.local.gc_target_usage` in `nixkube.nodeBuilders.settings`.
+  A build that runs can still fill the disk. pynixd gives a node no new build with less than
+  `ranking.min_free_bytes` free, 2 GiB by default, in `nixkube.pynixd.controller.settings`. That value is for each
+  store, also pynixd's own. To keep more free on the nodes alone, set `min-free`, in bytes, in
+  `nixkube.pynixd.builder.nixConfig.settings`: pynixd adds it for the builders. Keep it above the free space at which
+  the kubelet evicts pods, 10 % of the disk by default, or 15 % where the images are on the same disk.
 - `nixkube.nodeBuilders.maxJobs` is the most builds on one node, 16 by default. pynixd
   lowers it while the node is under pressure.
 - The builder Jobs of `nixkube.pynixd.builder` are off, because this DaemonSet takes

@@ -7,10 +7,12 @@
 - a build that eats memory without end is ended alone: no pod is evicted or loses a container. Central tries it in a build
   pod, whose limit ends it too
 - a DaemonSet that replaces its pod while a build runs lets that build end: one build, no second try
+- a builder that stays gives its old paths up when the disk fills, and keeps what it runs from
 """
 
 from __future__ import annotations
 
+import json
 import re
 import secrets
 import time
@@ -240,6 +242,29 @@ async def _check_eater(api: kr8s.asyncio.Api, cp: Machine, settings: Settings, c
         raise MachineError(f"[cp] the build that did not fit the node builder reached no build pod:\n{said}")
 
 
+async def _check_collects(api: kr8s.asyncio.Api, cp: Machine, settings: Settings, central: Pod) -> None:
+    """Builds that fill the disk past the watermark: the old paths go, and the builder still has its own program."""
+    pod = await _on_cp(api, COMPONENT)
+
+    async def collected() -> tuple[bool, str]:
+        # Each of these is on the disk twice: here, and in central's store.
+        code, said, _ = await _build(central, _expression(settings, "fills", "head -c 120m /dev/urandom > $out"))
+        if code:
+            raise MachineError(f"[cp] a build failed while the disk filled:\n{said}")
+        lines = [json.loads(line) for line in (await pod_logs(pod, "pynixd")).splitlines() if '"deleted"' in line]
+        return sum(line["deleted"] for line in lines) > 0, f"{len(lines)} collections"
+
+    await until("the node builder collects its garbage", collected, 180, cp)
+    await anyio.sleep(12)  # two more looks at the disk, which stays over the target
+    code, said, _ = await _build(central, _expression(settings, "after", "echo > $out"))
+    await pod.refresh()
+    restarts = sum(int(c["restartCount"]) for c in raw(pod)["status"]["containerStatuses"])
+    log = await pod_logs(pod, "pynixd")
+    print(f"[nixkube] the node builder collected its garbage; the build after it: exit {code}; restarts: {restarts}")
+    if code or restarts or "gc_pass_failed" in log or "gc_settings_unreadable" in log:
+        raise MachineError(f"[cp] the collection broke the builder:\n{said}\n{log[-3000:]}")
+
+
 async def _check_replaced(api: kr8s.asyncio.Api, cp: Machine, settings: Settings, central: Pod) -> None:
     old, room = await _on_cp(api, COMPONENT), await _on_cp(api, ROOM)
     result: list[tuple[int, str, float]] = []
@@ -312,6 +337,7 @@ async def test(vms: Machines) -> None:
         _check_starts_here(api, settings, central),
         _check_request_follows(api, cp, settings, central),
         _check_eater(api, cp, settings, central),
+        _check_collects(api, cp, settings, central),
         _check_replaced(api, cp, settings, central),
     ]
     for check in checks:
