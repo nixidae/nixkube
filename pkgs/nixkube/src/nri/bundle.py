@@ -278,9 +278,11 @@ def referenced(
 ) -> tuple[str, tuple[str, ...], Owner] | None:  # Any: JSON from the API
     """The namespace and names of the NixKubeBundles *obj* names, through `PATHS_ANNOTATION` or through the
     images of its containers on the registry at *port*, and *obj* as their owner; None when it names none, or when it
-    is a Pod that a controller owns."""
+    is a Pod that a workload owns, as that names them too."""
     metadata: Mapping[str, Any] = obj.get("metadata") or {}  # Any: JSON
-    if watched.kind == "Pod" and any(ref.get("controller") for ref in metadata.get("ownerReferences") or []):
+    refs: list[Mapping[str, Any]] = metadata.get("ownerReferences") or []  # Any: JSON
+    # pynixd's pod controls its build pods, and names no bundle of theirs.
+    if watched.kind == "Pod" and any(ref.get("controller") and ref.get("kind") != "Pod" for ref in refs):
         return None
     namespace = str(metadata.get("namespace"))
     annotations = _at(obj, watched.annotations)

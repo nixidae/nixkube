@@ -221,6 +221,9 @@ def test_a_pod_with_a_controller_leaves_it_to_the_controller() -> None:
     }
 
     assert referenced(_watched("Pod"), pod, PORT) is None
+    # pynixd's pod controls each build pod, and does not name what the build pod names.
+    by_pynixd = {"ownerReferences": [{"kind": "Pod", "uid": "uid-pynixd", "controller": True}]}
+    assert referenced(_watched("Pod"), {"metadata": {**pod["metadata"], **by_pynixd}}, PORT) is not None
 
 
 def test_an_object_without_the_annotation_names_nothing() -> None:

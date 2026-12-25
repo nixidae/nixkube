@@ -51,6 +51,9 @@ What changes for a person who runs nixkube.
   builder can build it. Both are on with node builders.
 - A build waits while each node that fits its build pod is cordoned or not Ready, and
   starts when one is back. Before, it failed, or stayed stuck when the node was back.
+- `kubectl drain --ignore-daemonsets --delete-emptydir-data` evicts build pods. Before,
+  it also needed `--force`. Cluster Autoscaler may remove a node with a build pod. The
+  build starts again, and this counts as no failure.
 - With `builder-max = 0`, central starts no probe pod on the nodes.
 - New: the annotation `nixkube.nixidae.org/delegate-cgroup` gives a container without
   privilege its own cgroup to write.

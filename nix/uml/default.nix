@@ -528,6 +528,11 @@ vivarium.mkTest (
           script = ./phases/nodebuilders.py;
           after = [ "deploy" ];
         };
+        # Last of the two: it reboots worker.
+        nodedrain = {
+          script = ./phases/nodedrain.py;
+          after = [ "nodebuilders" ];
+        };
       }
     );
 
@@ -543,6 +548,8 @@ vivarium.mkTest (
     };
     nodes.worker = {
       imports = [ workerNode ];
+      # A node builder keeps 1 GiB free here, so 1280M leaves its builds nothing.
+      vivarium.memory = lib.mkIf nodeBuilders (lib.mkForce "3072M");
       services.vivarium-k8s = { inherit cri; };
     };
     # The source rollout's git repository, over dumb HTTP.

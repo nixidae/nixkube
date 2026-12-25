@@ -1869,7 +1869,7 @@ let
 
         # One builder that stays on every node, and build pods for what does not fit it. nixidae/nixidae#1544.
         #
-        #     NIXKUBE_UML_PHASES=cluster,deploy,nodebuilders \
+        #     NIXKUBE_UML_PHASES=cluster,deploy,nodebuilders,nodedrain \
         #       nix run --file . internal.umlMatrix.qemu-containerd-nodebuilders.driver -- --out ./o
         qemu-containerd-nodebuilders = pkgs.callPackage ./nix/uml {
           inherit sources umlImages;
