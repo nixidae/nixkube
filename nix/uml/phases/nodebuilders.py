@@ -3,6 +3,7 @@
 - its container has no privilege, and still bounds its builds: `memory.max` of their cgroup keeps the floor free, of the
   node's memory and of what the kubelet gives all pods, which is less
 - central's build starts there, and no build pod runs
+- a build reads neither the cluster's key nor the pod's API token, by their names or through a process of the pod
 - the placeholder pod asks the scheduler for what the builds hold, and gives it back
 - a build that eats memory without end is ended alone: no pod is evicted or loses a container. Central tries it in a build
   pod, whose limit ends it too
@@ -53,6 +54,18 @@ RESERVED_MIB: Final = 768
 """What the kubelet keeps for the system, as production nodes do. The guest's system uses less, so the pods meet their
 common limit while the node still has memory free."""
 KUBELET: Final = "/var/lib/kubelet/config.yaml"
+SECRETS: Final = ("/etc/ssh-key/id_ed25519", "/var/run/secrets/kubernetes.io/serviceaccount/token")
+"""The cluster's key and the token of the pod's account, which the builder's container holds."""
+PRY: Final = (
+    "look() { if cat $1 > /dev/null 2>&1; then echo saw $1; else echo missed $1; fi; };"
+    f" for f in /etc/passwd {' '.join(SECRETS)}; do look $f; done;"
+    " for p in /proc/[0-9]*; do"
+    f" for f in {' '.join(SECRETS)}; do look $p/root$f; done;"
+    " if grep -q PYNIXD_CONFIG $p/environ 2> /dev/null; then echo saw $p/environ; else echo missed $p/environ; fi;"
+    " done; echo done > $out"
+)
+"""The sandbox shares the pod's process namespace and its ``/proc`` (pynixd's ``site.pid_namespace``), so it tries each
+process too."""
 REPLACE_SECONDS: Final = 40
 """How long the build runs whose builder is replaced under it."""
 BUILDS: Final = "nixkube.nixidae.org/builds"
@@ -325,6 +338,23 @@ async def _check_replaced(api: kr8s.asyncio.Api, cp: Machine, settings: Settings
     await wait_rolled_out(await DaemonSet.get(NAME, namespace=NAMESPACE, api=api), cp)
 
 
+async def _check_sees_no_secret(api: kr8s.asyncio.Api, settings: Settings, central: Pod) -> None:
+    pod = await _on_cp(api, COMPONENT)
+    for secret in SECRETS:
+        held = await pod.exec(["/bin/sh", "-c", f"test -s {secret}"], container="pynixd", check=False)
+        if held.returncode:
+            raise MachineError(f"[cp] the builder's container has no {secret}, so a build that misses it says nothing")
+    code, said, _seconds = await _build(central, _expression(settings, "pry", PRY))
+    if code:
+        raise MachineError(f"[cp] the build that looks for secrets failed:\n{said}")
+    saw = re.findall(r"^saw (\S+)", said, re.MULTILINE)
+    missed = re.findall(r"^missed (\S+)", said, re.MULTILINE)
+    processes = {path.split("/")[2] for path in missed if path.startswith("/proc/")}
+    print(f"[nixkube] a build on the node's builder saw {saw} and missed {len(missed)} paths of {len(processes)} processes")
+    if saw != ["/etc/passwd"] or not processes or not set(SECRETS) <= set(missed):
+        raise MachineError(f"[cp] a build saw {saw}, which is not its sandbox's /etc/passwd alone:\n{said}")
+
+
 async def _nodes(api: kr8s.asyncio.Api) -> list[Node]:
     return [node async for node in api.get("nodes") if isinstance(node, Node)]
 
@@ -464,6 +494,7 @@ async def test(vms: Machines) -> None:
         _reserve(cp, central),
         _check_bounds(api, cp),
         _check_starts_here(api, settings, central),
+        _check_sees_no_secret(api, settings, central),
         _check_request_follows(api, cp, settings, central),
         _check_eater(api, cp, settings, central),
         _check_collects(api, cp, settings, central),
