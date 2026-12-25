@@ -109,6 +109,21 @@ it met. The kubelet tries a CSI volume again.
 When it occurs often for `flakeRef` or `nixExpr`, build in CI and give the pods
 [store paths](pod-store.md). `nixkube.nodeBuilds` sets the limits.
 
+## A build waits for a node
+
+`waits for a node` in the output of a build says that nodes could run it, but none of
+them takes a build now. The rest of the line says why. Most often each of these nodes is
+cordoned or not Ready:
+
+```console
+$ kubectl get nodes
+$ kubectl uncordon NODE
+```
+
+The build starts by itself when a node takes builds again. [Restart or remove a
+node](../node-builders.md#restart-or-remove-a-node) says what a cordon and a drain do to
+builds.
+
 ## The job `init` fails
 
 `not made by nixkube, or by a version from before the label` in the log of the job

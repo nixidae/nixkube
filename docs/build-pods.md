@@ -68,6 +68,20 @@ A runner pod refuses these builds:
 - One whose arguments and environment are larger than 1 MiB, or that a pod cannot
   hold, such as text that is not UTF-8.
 
+## Drain a node
+
+A drain ends the build pods of the node at once. Their builds start again from the
+beginning on another node, and this counts as no failure:
+
+```sh
+kubectl drain NODE --ignore-daemonsets --delete-emptydir-data
+```
+
+A build pod has an `emptyDir`, so `kubectl` refuses the drain without
+`--delete-emptydir-data`. It needs no `--force`. To let the builds end first, cordon the
+node, and drain it when its build pods are gone. For a node with a node builder, see
+[Restart or remove a node](node-builders.md#restart-or-remove-a-node).
+
 ## Send small builds elsewhere
 
 A build that takes a few seconds on central or on a long-lived builder
