@@ -92,7 +92,6 @@ in
         data = {
           "nix.conf" =
             readConfigurationFile ekn.lib.packageRef.enabled cfg.pynixd.controller.nixConfig.nixConf;
-          "logging.json" = builtins.toJSON cfg.loggingConfig;
         };
       };
     };
