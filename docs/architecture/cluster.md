@@ -149,8 +149,10 @@ down does not fill the disk of the node.
   except with `restartPolicy: Never`.
 - **The update goes one node at a time.** The next node follows after the new node
   pod was Ready for one minute. A node that is not Ready stops the update.
-- **pynixd has one pod.** While it restarts, the nodes use the public caches only.
-  Build pods end with it, and their builds start again when a client asks again.
+- **pynixd has one pod**, unless you [run two](../guides/high-availability.md). While it
+  restarts, the nodes use the public caches only. Build pods end with it, and their
+  builds start again when a client asks again. A second pod makes the time short: it
+  waits, and takes over when the first one stops.
 
 ## NixOS nodes
 

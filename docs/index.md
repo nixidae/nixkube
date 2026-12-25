@@ -25,6 +25,7 @@ bundles
 guides/nixos-rollout
 guides/troubleshooting
 build-pods
+guides/high-availability
 preview-rendering
 ```
 

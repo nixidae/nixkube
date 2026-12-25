@@ -39,6 +39,9 @@ What changes for a person who runs nixkube.
     each pod that mounts the directory of the socket, after each change of the
     version. The next update moves what the old version wrote, and cleans up the
     rest. It does not when `nixkube.hostMountPath` changes between the two.
+- New: `nixkube.pynixd.replicas = 2` runs a second pynixd that takes over when the first
+  one stops. It needs a bucket and a PostgreSQL database:
+  [Run two pynixd](guides/high-availability.md).
 - New: a container can [ask for store paths while it runs](guides/nri.md). It is
   off until `nixkube.nri.storeRequests.namespaces` names a namespace.
 - NRI leaves pods of confidential runtimes alone, such as Contrast and Kata with
