@@ -114,10 +114,12 @@ nixkube.nodeBuilders.volume = {
 - The inputs of a build come from central to the pod's own store. The first build on a
   node waits for them, and later builds find them there. A new pod starts with an
   empty store.
-- The store and the build directories are on the node's disk, in a CSI volume. Kubernetes does not count them
-  as the pod's storage, and gives them no limit. The builder removes old paths when the disk is 80 % full, until it
+- Without [a volume of its own](#a-volume-for-the-store), the store is on the node's disk, in a CSI volume, and
+  so are the build directories. Kubernetes does not count them as the pod's storage, and gives them no limit. A
+  build that runs can fill the disk.
+- The builder removes old paths when the disk of its store is 80 % full, until it
   is 70 % full. These are `gc_high_watermark` and `stores.local.gc_target_usage` in `nixkube.nodeBuilders.settings`.
-  A build that runs can still fill the disk. pynixd gives a node no new build with less than
+  pynixd gives a node no new build with less than
   `ranking.min_free_bytes` free, 2 GiB by default, in `nixkube.pynixd.controller.settings`. That value is for each
   store, also pynixd's own. To keep more free on the nodes alone, set `min-free`, in bytes, in
   `nixkube.pynixd.builder.nixConfig.settings`: pynixd adds it for the builders. Keep it above the free space at which

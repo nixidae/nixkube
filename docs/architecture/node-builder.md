@@ -77,11 +77,15 @@ and the kernel could end the whole builder. So nixkube's NRI plugin shows the bu
 three files with these numbers. The floor stays free below both.
 
 **The builder makes room before the kernel has to swap.** Page cache counts as free memory, but the
-kernel does not take it alone. To make room for a build, it can also swap out a service
+kernel does not take only page cache. To make room for a build, it can also swap out a service
 that did nothing for a while. So the builder makes the room first. It keeps the floor
 really free, and asks the kernel to drop page cache for it and to swap nothing. This needs
 Linux 6.9. On an older kernel the builder says so in its log
 (`memory_floor_may_swap`), and the kernel chooses.
+
+The builder makes this room while it has no build too, because a build pod may run beside it.
+So the node does not use the memory of the floor for page cache. With a larger floor, your
+pods read more from disk.
 
 **The kernel swaps only as its last resort while builds run.** A build that writes large files
 needs memory in one piece. To get it, the kernel can swap out other programs, also when
@@ -96,13 +100,10 @@ after the last build.
   the node. When no other one starts, they stay until the node restarts, or until you set them.
 - **With `vm.swappiness` at 0 on your node, the builder changes neither.**
 
-The builder does this while it has no build too, because a build pod may run beside it. So the
-node never uses the memory of the floor for page cache. A larger floor means that your
-pods read more from disk.
-
-**The builder needs no privilege for this.** A container normally cannot make cgroups.
-The NRI plugin makes the container's own cgroup writable, and nothing above it. It does
-so only in nixkube's own namespace, for the container that an
+**The builder needs no privilege for this.** A container normally cannot make cgroups, or
+write settings of the node. The NRI plugin makes the container's own cgroup writable. It
+also gives the container four files of the node to write, which keep other programs out of
+swap. It does so only in nixkube's own namespace, for the container that an
 [annotation](../annotations.md) names.
 
 ## The processor and the disk
