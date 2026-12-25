@@ -537,7 +537,10 @@ in
       };
     };
     loggingConfig = lib.mkOption {
-      description = "Logging configuration for the nixkube service (structlog-based).";
+      description = ''
+        What the pods of the node DaemonSet log. pynixd does not read it: set `log_level` in
+        its own settings.
+      '';
       default = { };
       type = lib.types.submodule {
         options = {
@@ -592,6 +595,7 @@ in
             description = ''
               Per-logger level overrides. Keys are Python logger names (dotted hierarchy).
               All loggers under `nixkube.*` inherit from `nixkube` unless individually overridden.
+              nixkube's documentation lists them on the page "Logs".
             '';
             example = lib.literalExpression ''
               {

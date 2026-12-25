@@ -36,6 +36,7 @@ preview-rendering
 
 annotations
 options
+logging
 compatibility
 changelog
 ```

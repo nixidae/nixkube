@@ -162,7 +162,8 @@ $ kubectl get pods --namespace nixkube --output wide \
 $ kubectl logs --namespace nixkube nix-node-abcde
 ```
 
-`nixkube.loggingConfig` changes the log level.
+`nixkube.loggingConfig` changes the log level. [Logs](../logging.md) lists the parts that
+you can set, and shows how to find the lines of one container.
 
 nixkube also labels the nodes:
 
