@@ -276,7 +276,7 @@ async def check_flake_fence(api: kr8s.asyncio.Api, cp: Machine) -> None:
     """
     namespace = "flake-fence"
     await Namespace({"metadata": {"name": namespace}}, api=api).create()
-    await cp.succeed(f"mkdir -p {NODE_FLAKE} && cat > {NODE_FLAKE}/flake.nix <<'EOF'\n{FLAKE_THAT_READS_A_KEY}EOF")
+    await cp.files.write_text(f"{NODE_FLAKE}/flake.nix", FLAKE_THAT_READS_A_KEY)
     pod = await volume_pod(api, namespace, "reads-a-key", {"flakeRef": f"path:{NODE_FLAKE}#default"})
     try:
 
@@ -287,8 +287,8 @@ async def check_flake_fence(api: kr8s.asyncio.Api, cp: Machine) -> None:
         await until("the node answers for the flake", answered, 120, cp)
         notes = await mount_notes(api, namespace)
         assert f"flake reference 'path:{NODE_FLAKE}#default' is refused" in notes, f"the node took the flake:\n{notes}"
-        locked = await cp.execute(f"test -e {NODE_FLAKE}/flake.lock")
-        assert locked.returncode, "Nix wrote a lock file into the directory of the node"
+        locked = await cp.files.exists(f"{NODE_FLAKE}/flake.lock")
+        assert not locked, "Nix wrote a lock file into the directory of the node"
         print("[test] a flake in a directory of the node was refused")
     finally:
         await delete(pod, cp)

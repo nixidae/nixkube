@@ -14,9 +14,9 @@ from typing import TYPE_CHECKING, Any, Final
 
 import anyio
 from kr8s.asyncio.objects import DaemonSet, Node, Pod
-from nixkube_uml import NAMESPACE, NixOSRollout, Settings, apply, cluster, delete, raw
+from nixkube_uml import NAMESPACE, NixOSRollout, Settings, apply, boot_id, cluster, delete, raw, sleepers
 from vivarium_k8s import until, wait_rolled_out
-from vivarium_runner import Machine, MachineError, Machines
+from vivarium_runner import MachineError, Machines
 
 if TYPE_CHECKING:
     import kr8s.asyncio
@@ -29,7 +29,6 @@ ROLLOUT: Final = "drains-builds"
 POD_SECONDS: Final = 31
 HELD_SECONDS: Final = 7777
 """Longer than any wait here: the test ends this build itself, by its `sleep`."""
-BOOT_ID: Final = "cat /proc/sys/kernel/random/boot_id"
 REBOOT_TIMEOUT: Final = 15 * 60
 
 
@@ -67,10 +66,6 @@ async def _pods(api: kr8s.asyncio.Api, selector: str) -> list[Pod]:
     return [pod async for pod in api.get("pods", namespace=NAMESPACE, label_selector=selector) if isinstance(pod, Pod)]
 
 
-async def _sleeps(vm: Machine, seconds: int) -> bool:
-    return (await vm.execute(f"ps -eo args | grep -qx 'sleep {seconds}'")).returncode == 0
-
-
 async def _check_build_pod(api: kr8s.asyncio.Api, vms: Machines, settings: Settings, central: Pod) -> None:
     cp = vms.cp
     builders = await DaemonSet.get(BUILDERS, namespace=NAMESPACE, api=api)
@@ -87,7 +82,7 @@ async def _check_build_pod(api: kr8s.asyncio.Api, vms: Machines, settings: Setti
         building.start_soon(build.run)
 
         async def runs() -> tuple[bool, str]:
-            found = [name for name in ("cp", "worker") if await _sleeps(vms[name], POD_SECONDS)]
+            found = [name for name in ("cp", "worker") if await sleepers(vms[name], POD_SECONDS)]
             return bool(found), "no node runs it"
 
         await until("the build runs in a build pod", runs, 120, cp)
@@ -113,7 +108,7 @@ async def _check_build_pod(api: kr8s.asyncio.Api, vms: Machines, settings: Setti
 async def _check_rollout(api: kr8s.asyncio.Api, vms: Machines, settings: Settings, central: Pod) -> None:
     cp, worker = vms.cp, vms.worker
     target = settings["hostReboot"]["worker"]
-    boot = (await worker.succeed(BOOT_ID)).stdout.strip()
+    boot = await boot_id(worker)
     build = _Build(central, _expression(settings, "held", HELD_SECONDS))
 
     async def entry() -> dict[str, str]:
@@ -127,7 +122,7 @@ async def _check_rollout(api: kr8s.asyncio.Api, vms: Machines, settings: Setting
         building.start_soon(build.run)
 
         async def runs() -> tuple[bool, str]:
-            return await _sleeps(worker, HELD_SECONDS), "worker does not run it"
+            return bool(await sleepers(worker, HELD_SECONDS)), "worker does not run it"
 
         await until("the build runs on worker's node builder", runs, 180, cp)
         rollout = {
@@ -148,12 +143,10 @@ async def _check_rollout(api: kr8s.asyncio.Api, vms: Machines, settings: Setting
 
         await until("the rollout waits for the build", waits, 300, cp)
         print(f"[nixkube] the rollout: {(await entry())['message']}")
-        if build.ended.is_set() or (await worker.succeed(BOOT_ID)).stdout.strip() != boot:
+        if build.ended.is_set() or await boot_id(worker) != boot:
             raise MachineError(f"[worker] it did not wait:\n{build.said}")
         began = time.monotonic()
-        await worker.succeed(
-            f"ps -eo pid,args | awk '$2 == \"sleep\" && $3 == {HELD_SECONDS} {{print $1}}' | xargs kill"
-        )
+        await worker.succeed("kill " + " ".join(map(str, await sleepers(worker, HELD_SECONDS))))
 
         with anyio.fail_after(60):
             await build.ended.wait()
@@ -166,7 +159,7 @@ async def _check_rollout(api: kr8s.asyncio.Api, vms: Machines, settings: Setting
         return now.get("phase") == "Done", str(now)
 
     await until("the rollout restarts worker into its new system", done, REBOOT_TIMEOUT, cp)
-    if (await worker.succeed(BOOT_ID)).stdout.strip() == boot:
+    if await boot_id(worker) == boot:
         raise MachineError("[worker] the rollout to a new initrd did not reboot it")
     print(f"[nixkube] the build ended with one try, and worker was back {time.monotonic() - began:.0f} s after it")
     await delete(await NixOSRollout.get(ROLLOUT, api=api), cp)

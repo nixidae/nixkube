@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Final
 import anyio
 from httpx_ws import WebSocketUpgradeError
 from kr8s.asyncio.objects import DaemonSet, Node, Pod
-from nixkube_uml import NAMESPACE, Settings, cluster, logs as pod_logs, raw
+from nixkube_uml import NAMESPACE, Settings, cluster, logs as pod_logs, raw, sleepers
 from vivarium_k8s import until, wait_rolled_out
 from vivarium_runner import Machine, MachineError, Machines
 
@@ -366,11 +366,7 @@ async def _builds_noted(api: kr8s.asyncio.Api) -> dict[str, str | None]:
 
 async def _builds_on(vms: Machines, seconds: int) -> list[str]:
     """The nodes that run a build which sleeps *seconds*, by the processes of each guest."""
-    found = []
-    for name in ("cp", "worker"):
-        if (await vms[name].execute(f"ps -eo args | grep -qx 'sleep {seconds}'")).returncode == 0:
-            found.append(name)
-    return found
+    return [name for name in ("cp", "worker") if await sleepers(vms[name], seconds)]
 
 
 async def _runs(vms: Machines, seconds: int) -> str:

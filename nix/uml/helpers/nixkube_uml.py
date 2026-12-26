@@ -114,6 +114,16 @@ NixKubeBundle = new_class(
 APPLY_FIRST = ("Namespace", "CustomResourceDefinition")
 
 
+async def boot_id(vm: Machine) -> str:
+    """Another one after each boot."""
+    return (await vm.files.read_text("/proc/sys/kernel/random/boot_id")).strip()
+
+
+async def sleepers(vm: Machine, seconds: int) -> list[int]:
+    """The processes of *vm* that are ``sleep`` *seconds*, those of its containers too: builds, in the tests."""
+    return [process["pid"] for process in await vm.processes() if process["cmdline"] == f"sleep {seconds}"]
+
+
 async def cluster(vms: Machines) -> kr8s.asyncio.Api:
     """The API server, from the host, in nixkube's namespace."""
     return await vivarium_k8s.cluster(vms, namespace=NAMESPACE)

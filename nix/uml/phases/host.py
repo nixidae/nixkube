@@ -39,6 +39,7 @@ from nixkube_uml import (
     READY_TIMEOUT,
     NixOSRollout,
     apply,
+    boot_id,
     cluster,
     delete,
     listed,
@@ -71,7 +72,6 @@ REBOOT_TIMEOUT = 15 * 60
 VICTIM = "reboot-victim"
 # Added to pynixd's Service selector, so the Service has no endpoint.
 NO_POD = {"nixkube.nixidae.org/test": "no-pod"}
-BOOT_ID = "cat /proc/sys/kernel/random/boot_id"
 # Two tries of `nixkube.host.bootAssessment.timeout` (300 s) each, then a
 # boot of the old system.
 FALLBACK_TIMEOUT = 30 * 60
@@ -297,16 +297,16 @@ async def reboots(api: kr8s.asyncio.Api, hosts: dict[str, Machine], settings: Se
         return any(c["type"] == "Ready" and c["status"] == "True" for c in conditions), pod_state(pod)
 
     await until(f"pod {VICTIM} to be Ready", ready, READY_TIMEOUT, cp)
-    boots = {name: (await vm.succeed(BOOT_ID)).stdout.strip() for name, vm in hosts.items()}
+    boots = {name: await boot_id(vm) for name, vm in hosts.items()}
     # An earlier step's rollout fails on purpose (`broken_halts`), and its
     # Failed Job is the right record of that.
     failed_before = await failed_jobs(api)
 
     await switch_to(api, hosts, target, timeout=REBOOT_TIMEOUT)
 
-    if (await worker.succeed(BOOT_ID)).stdout.strip() == boots["worker"]:
+    if await boot_id(worker) == boots["worker"]:
         raise MachineError("[worker] the rollout to a new initrd did not reboot it")
-    if (await cp.succeed(BOOT_ID)).stdout.strip() != boots["cp"]:
+    if await boot_id(cp) != boots["cp"]:
         raise MachineError("[cp] a plain change rebooted the host")
     booted = await worker.files.read_link("/run/booted-system")
     if booted != target["worker"]:
