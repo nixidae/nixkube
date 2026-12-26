@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import signal
 import time
 from typing import TYPE_CHECKING, Any, Final
 
@@ -146,7 +147,8 @@ async def _check_rollout(api: kr8s.asyncio.Api, vms: Machines, settings: Setting
         if build.ended.is_set() or await boot_id(worker) != boot:
             raise MachineError(f"[worker] it did not wait:\n{build.said}")
         began = time.monotonic()
-        await worker.succeed("kill " + " ".join(map(str, await sleepers(worker, HELD_SECONDS))))
+        for pid in await sleepers(worker, HELD_SECONDS):
+            await worker.proc.signal(pid, signal.SIGTERM)
 
         with anyio.fail_after(60):
             await build.ended.wait()

@@ -216,7 +216,7 @@ async def registered(api: kr8s.asyncio.Api, central: str, builders: set[str]) ->
 
 async def sleeping(vms: Machines, marker: str) -> int:
     """How many processes run `sleep {marker}`, on every node: a node builder's build."""
-    return sum([await vm.count_processes(f"sleep {marker}") for vm in vms.values()])
+    return sum([await vm.proc.count(f"sleep {marker}") for vm in vms.values()])
 
 
 async def check_node_build(api: kr8s.asyncio.Api, cp: Machine, settings: Manifest, what: str) -> None:

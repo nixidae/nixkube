@@ -389,7 +389,7 @@ async def test(vms: Machines) -> None:
         held = await _held_pod(api, cp, settings)
     finally:
         offered = await cp.units.messages("nri-probe")
-        await cp.execute("systemctl stop nri-probe")
+        await cp.units.stop("nri-probe", wait=60)
     for line in offered:
         if line.startswith("{"):
             print(f"[nixkube] the runtime offered the plugin: {line}", flush=True)

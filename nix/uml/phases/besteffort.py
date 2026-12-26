@@ -18,13 +18,14 @@ from __future__ import annotations
 
 import json
 import secrets
+import signal
 from typing import TYPE_CHECKING, Final
 
 import anyio
 from kr8s.asyncio.objects import DaemonSet, Node, Pod
 from nixkube_uml import NAMESPACE, Settings, cluster, logs as pod_logs, raw
 from vivarium_k8s import until, wait_rolled_out
-from vivarium_runner import Machine, MachineError, Machines
+from vivarium_runner import FileKind, Machine, MachineError, Machines
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -89,7 +90,7 @@ class _Node:
         """Wait until *cgroup* has run for a core-second, and then for the builds to give way."""
 
         async def ran() -> tuple[bool, str]:
-            said = (await self.cp.succeed(f"cat {cgroup}/cpu.stat")).stdout
+            said = await self.cp.files.read_text(f"{cgroup}/cpu.stat")
             return int(said.split()[1]) > 1_000_000, said
 
         await until(f"{cgroup} uses the processor", ran, 60, self.cp)
@@ -99,9 +100,9 @@ class _Node:
         """Wait until the kernel's two settings are *wanted*."""
 
         async def there() -> tuple[bool, str]:
-            read = "cat /proc/sys/vm/swappiness /sys/kernel/mm/lru_gen/enabled"
-            values = (await self.cp.succeed(read)).stdout.split()
-            return tuple(values) == wanted, f"they are {values}"
+            files = ("/proc/sys/vm/swappiness", "/sys/kernel/mm/lru_gen/enabled")
+            values = tuple([(await self.cp.files.read_text(path)).strip() for path in files])
+            return values == wanted, f"they are {values}"
 
         await until(f"vm.swappiness and lru_gen are {wanted}", there, seconds, self.cp)
 
@@ -148,9 +149,9 @@ async def _check_cpu(node: _Node) -> None:
         alone, _ = await node.cores(node.builds)
         pod = await _pod(node, _spin(CORES, 600))
         uid = str(raw(pod)["metadata"]["uid"]).replace("-", "_")
-        cgroup = (await node.cp.succeed(f"find /sys/fs/cgroup/kubepods.slice -name '*{uid}*' -type d | head -1")).stdout
-        await node.wants_cores(cgroup.strip())
-        beside_pod = await node.cores(cgroup.strip())
+        cgroup = (await node.cp.files.find("/sys/fs/cgroup/kubepods.slice", f"*{uid}*", kind=FileKind.DIRECTORY))[0]
+        await node.wants_cores(cgroup)
+        beside_pod = await node.cores(cgroup)
         await pod.delete()
         busybox = f"{node.settings['busybox']}/bin"
         await node.cp.succeed(
@@ -158,7 +159,7 @@ async def _check_cpu(node: _Node) -> None:
         )
         await node.wants_cores(f"/sys/fs/cgroup/system.slice/{UNIT}.service")
         beside_service = await node.cores(f"/sys/fs/cgroup/system.slice/{UNIT}.service")
-        await node.cp.succeed(f"systemctl stop {UNIT}")
+        await node.cp.units.stop(UNIT, wait=120)
     print(
         f"[nixkube] a build that wants every core got {alone:.2f} cores alone, {beside_pod[0]:.2f} beside a pod that got"
         f" {beside_pod[1]:.2f}, and {beside_service[0]:.2f} beside a service that got {beside_service[1]:.2f}"
@@ -197,7 +198,9 @@ async def _check_memory(node: _Node) -> None:
             held = ""
     await anyio.sleep(5)
     swapped = await node.swapped_out() - before
-    await node.cp.succeed(f"systemctl stop {UNIT} {UNIT}-idle; swapoff -a")
+    for unit in (UNIT, f"{UNIT}-idle"):
+        await node.cp.units.stop(unit, wait=120)
+    await node.cp.succeed("swapoff -a")
     print(
         f"[nixkube] a build that eats ended with {code}, one on tmpfs with {tmpfs}; {swapped} MiB of other work swapped out"
     )
@@ -218,7 +221,8 @@ async def _check_killed(node: _Node) -> None:
             held = str(error)
         else:
             held = ""
-            await node.cp.succeed(f"kill -9 $(cat {node.builds}/../pynixd/cgroup.procs)")
+            for pid in (await node.cp.files.read_text(f"{node.builds}/../pynixd/cgroup.procs")).split():
+                await node.cp.proc.signal(int(pid), signal.SIGKILL)
     if held:
         raise MachineError(f"[cp] a builder with a build holds no setting: {held}")
     await node.swaps(NODES_OWN, 180)
@@ -227,7 +231,7 @@ async def _check_killed(node: _Node) -> None:
 
 async def _limit(node: _Node) -> str:
     """`io.max` of the builds: a number of bytes, or `max` for none."""
-    said = (await node.cp.succeed(f"cat {node.builds}/io.max")).stdout.strip()
+    said = await node.cp.files.read_text(f"{node.builds}/io.max")
     return next((word[5:] for word in said.split() if word.startswith("wbps=")), "max")
 
 
@@ -255,7 +259,7 @@ def _service(name: str) -> str:
 async def _check_disk(node: _Node) -> None:
     await node.cp.succeed(_service("quiet"))
     await anyio.sleep(5)
-    await node.cp.succeed(f"systemctl stop {UNIT}")
+    await node.cp.units.stop(UNIT, wait=120)
     quiet = await _syncs(node, "quiet")
     # It ends by itself: a client whose `exec` is cancelled goes on in its container, and so does its build.
     writes = (
@@ -276,7 +280,7 @@ async def _check_disk(node: _Node) -> None:
         await node.cp.succeed(_service("beside"))
         await anyio.sleep(2)
         beside = [limit async for limit in _limits(node, 10)]
-        await node.cp.succeed(f"systemctl stop {UNIT}")
+        await node.cp.units.stop(UNIT, wait=120)
     slow = await _syncs(node, "beside")
     held = [int(limit) >> 20 for limit in beside if limit != "max"]
     print(

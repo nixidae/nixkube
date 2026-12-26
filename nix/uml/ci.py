@@ -54,7 +54,7 @@ from nixkube_uml import (
 )
 from src.event_reason import EventReason
 from vivarium_k8s import KUBE_DNS, KUBE_PROXY, bring_up, kubeconfig_path, until
-from vivarium_runner import Machine, MachineError, Machines
+from vivarium_runner import FileKind, Machine, MachineError, Machines
 
 
 async def check_store_split(api: kr8s.asyncio.Api, cp: Machine, nixos: bool) -> None:
@@ -90,7 +90,7 @@ async def check_store_split(api: kr8s.asyncio.Api, cp: Machine, nixos: bool) -> 
         subs = (await cp.succeed(f"{nix} config show substituters")).stdout.strip()
         assert not subs, f"the guest's daemon substitutes from {subs!r}, which hides who fetched"
         own = "/nix/var/nixkube/daemon-socket/socket"
-        await cp.succeed(f"test -S {own} && {nix} store info --store unix://{own}")
+        await cp.succeed(f"{nix} store info --store unix://{own}")
         print(f"[test] the guest's daemon substitutes from nowhere; nixkube's serves {own}")
 
 
@@ -222,8 +222,8 @@ async def evaluators(cp: Machine, marker: str) -> int:
     0.5 s, so the namespace beside the crowd has an evaluator too.
     """
     found = 0
-    for process in await cp.processes():
-        for word in process["cmdline"].split():
+    for process in await cp.proc.find(command="/expr.nix"):
+        for word in process["argv"]:
             if word.endswith("/expr.nix"):
                 # Gone since the list was read: not one that runs.
                 with contextlib.suppress(MachineError):
@@ -485,8 +485,7 @@ async def check_hook_sockets(api: kr8s.asyncio.Api, cp: Machine) -> None:
         if m["mountPath"] == "/nix"
     ]
     [root] = [v["hostPath"]["path"] for v in spec["volumes"] if v["name"] == volume]
-    found = await cp.succeed(f"find {root}/var/nixkube -maxdepth 2 -type s -name 'wait-*.sock'")
-    sockets = found.stdout.split()
+    sockets = await cp.files.find(f"{root}/var/nixkube", "wait-*.sock", kind=FileKind.SOCKET, depth=2)
     assert len(sockets) == 2, f"expected the hook's two sockets, found {sockets}"
     for socket in sockets:
         await cp.fail(f"setpriv --reuid 65534 --regid 65534 --clear-groups test -e {socket}")
@@ -1020,7 +1019,7 @@ async def hold(cp: Machine, unit: str, path: str) -> None:
 
 async def release(cp: Machine, unit: str) -> None:
     await cp.succeed(f"timeout 10 sh -c 'echo go > {COEXIST}/{unit}.release'")
-    await cp.wait_until_fails(f"systemctl is-active --quiet {unit}", timeout=30)
+    await cp.units.wait_ended(unit, timeout=30)
     log = (await cp.files.read_text(f"{COEXIST}/{unit}.log")).rstrip("\n")
     assert log.strip() == "null", f"the session that held a root ended with:\n{log}"
 
@@ -1093,11 +1092,11 @@ async def check_root_socket(cp: Machine) -> None:
         "systemd-run --unit=coexist-gc-sync --collect /bin/sh -c"
         f" 'exec 3>{COEXIST}/gc-sync; : > {COEXIST}/gc-waits; read x < {COEXIST}/gc-sync.release'"
     )
-    await cp.wait_until_succeeds(f"test -e {COEXIST}/gc-waits", timeout=60, poll=0.2)
+    await cp.files.wait(f"{COEXIST}/gc-waits", timeout=60)
     await cp.fail("flock --nonblock --shared /nix/var/nix/gc.lock true")
     await hold(cp, "coexist-hold-socket", path)
     await cp.succeed(f"timeout 10 sh -c 'echo go > {COEXIST}/gc-sync.release'")
-    await cp.wait_until_fails("systemctl is-active --quiet coexist-gc", timeout=300)
+    await cp.units.wait_ended("coexist-gc", timeout=300)
     gc_log = (await cp.files.read_text(f"{COEXIST}/gc-socket.log")).rstrip("\n")
     assert f"got new GC root '{path}'" in gc_log, f"the collector got no root for {path} over its socket"
     assert f"deleting '{path}'" not in gc_log, f"the collector deleted {path}, which the node's server held"
@@ -1170,7 +1169,7 @@ async def check_publish_under_gc(api: kr8s.asyncio.Api, cp: Machine, templates: 
         await until("the jobs to complete under collection", complete, 300, cp)
     finally:
         await cp.files.append_text(f"{COEXIST}/stop", "")
-        await cp.wait_until_fails("systemctl is-active --quiet coexist-gc-loop", timeout=300)
+        await cp.units.wait_ended("coexist-gc-loop", timeout=300)
     runs = (await cp.succeed(f"grep -c '^run$' {COEXIST}/gc-loop.log")).stdout.strip()
     pods = [p for n in names for p in await listed(Pod, api, namespace=NAMESPACE, label_selector={"job-name": n})]
     ours = {p.name for p in pods}
@@ -1235,7 +1234,8 @@ async def check_busy_node(api: kr8s.asyncio.Api, cp: Machine, system: str) -> No
 
 async def check_coexistence(api: kr8s.asyncio.Api, cp: Machine, templates: dict[str, Manifest], system: str) -> None:
     """The node's store server and the host's daemon share /nix: locks and temporary roots, both ways."""
-    await cp.succeed(f"rm -rf {COEXIST} && mkdir -p {COEXIST}")
+    await cp.files.remove(COEXIST, recursive=True)
+    await cp.files.make_directory(COEXIST)
     await check_writers(cp)
     await check_root_file(cp)
     await check_root_socket(cp)

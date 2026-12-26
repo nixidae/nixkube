@@ -241,8 +241,7 @@ async def _until_unrooted(cp: Machine, settings: Settings, path: str) -> None:
 
 async def _old_store_retires(cp: Machine) -> None:
     async def gone() -> tuple[bool, str]:
-        done = await cp.execute(f"test -e {OLD_STORE}")
-        return done.returncode != 0, f"{OLD_STORE} is still there"
+        return not await cp.files.exists(OLD_STORE), f"{OLD_STORE} is still there"
 
     async def held() -> tuple[bool, str]:
         said = (await _node_log(cp)).splitlines()
@@ -297,7 +296,7 @@ async def test(vms: Machines) -> None:
         if not any(line.startswith(kind) for line in before):
             raise MachineError(f"[cp] no {kind} has the old name, so there is nothing to move:\n{before}")
     if settings["hostStore"]:
-        socket_directory = (await cp.succeed(f"stat --format %i {OLD}/daemon-socket")).stdout
+        socket_directory = (await cp.files.stat(f"{OLD}/daemon-socket"))["inode"]
         await cp.succeed(
             f"mkdir -p {OLD_STORE}/nix/store/x {OLD_STORE_USER} && touch {OLD_STORE}/nix/store/x/file"
             f" && mount --bind {OLD_STORE}/nix/store/x {OLD_STORE_USER}"
@@ -318,7 +317,7 @@ async def test(vms: Machines) -> None:
     print("[nixkube] every pod reads its store after the move and a collection", flush=True)
 
     if settings["hostStore"]:
-        if (await cp.succeed(f"stat --format %i {NEW}/daemon-socket")).stdout != socket_directory:
+        if (await cp.files.stat(f"{NEW}/daemon-socket"))["inode"] != socket_directory:
             raise MachineError("[cp] the socket's directory is another one, so a workload that mounts it lost it")
         await _old_store_retires(cp)
 

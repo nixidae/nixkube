@@ -154,7 +154,7 @@ async def _check_store_disk(api: kr8s.asyncio.Api, cp: Machine, settings: Settin
     used = await until("kubelet counts the output on the emptyDir", counted, STATS_TIMEOUT, cp)
     uid = raw(pod)["metadata"]["uid"]
     disk = f"/var/lib/kubelet/pods/{uid}/volumes/kubernetes.io~empty-dir/disk"
-    leaked = int((await cp.succeed(f"grep -c ' {disk}/' /proc/self/mountinfo || true")).stdout.strip() or 0)
+    leaked = sum(1 for mount in await cp.files.mounts() if mount["path"].startswith(f"{disk}/"))
     roots = f"{settings['workloadStorePath']} {settings['busybox']}"
     closure = int((await cp.succeed(f"du -scb $(nix-store --query --requisites {roots}) | tail -1")).stdout.split()[0])
     await pod.delete()
@@ -232,16 +232,17 @@ async def _check_retried_publish(cp: Machine) -> None:
     an OOM killed nix-node mid-publish, and the node's openssl lost its files."""
     root = "/var/lib/kubelet/nixkube-retried-publish"
     disk = f"{root}/pods/u/volumes/kubernetes.io~empty-dir/store"
-    await cp.succeed(f'mkdir -p {root} && printf %s "$SCRIPT" > {root}/publish.py', env={"SCRIPT": RETRIED_PUBLISH})
+    await cp.files.write_text(f"{root}/publish.py", RETRIED_PUBLISH)
     # The node container's Python: the interpreter of the `nixkube` script its wrapper execs.
     container = "$(crictl ps --name nix-node -q | head -1)"
     wrapper = (await cp.succeed(f"crictl exec {container} cat /nix/var/result/bin/nixkube")).stdout
     script = wrapper.strip().splitlines()[-1].split('"')[1]
     python = (await cp.succeed(f"crictl exec {container} head -1 {script}")).stdout.strip().removeprefix("#!")
     await cp.succeed(f"crictl exec {container} {python} {root}/publish.py {root}")
-    reached = (await cp.execute(f"cat {disk}/store/fake/lib.so")).returncode == 0
-    await cp.execute(f"rm -rf {disk}")
-    kept = (await cp.execute(f"cat {root}/src/fake/lib.so")).stdout.strip()
+    reached = await cp.files.exists(f"{disk}/store/fake/lib.so")
+    await cp.files.remove(disk, recursive=True)
+    source = f"{root}/src/fake/lib.so"
+    kept = (await cp.files.read_text(source)).strip() if await cp.files.exists(source) else ""
     await cp.execute(f"crictl exec {container} umount -l {root}/volume/nix; rm -rf {root}")
     if reached or kept != "payload":
         raise MachineError(f"[cp] a retried publish's farm reached the emptyDir: {reached}; the source kept {kept!r}")
@@ -305,10 +306,11 @@ async def _check_pod_store_race(cp: Machine, settings: Settings) -> None:
     # With the environment the wrapper exports: the database is `nix-store --load-db`, found on its PATH.
     exports = "\n".join(line for line in wrapper.splitlines() if line.startswith("export "))
     run = f"{exports}\nexec {python} {root}.py {root} {settings['busybox']}\n"
-    await cp.succeed(f'printf %s "$RUN" > {root}.sh', env={"RUN": run})
+    await cp.files.write_text(f"{root}.sh", run)
     said = (await cp.succeed(f"crictl exec {container} sh {root}.sh")).stdout
-    leaked = (await cp.succeed(f"find {root}/outside -mindepth 1 | head -5")).stdout.strip()
-    await cp.execute(f"rm -rf {root} {root}.py {root}.sh")
+    leaked = (await cp.files.find(f"{root}/outside"))[:5]
+    for path in (root, f"{root}.py", f"{root}.sh"):
+        await cp.files.remove(path, recursive=True)
     if leaked:
         raise MachineError(f"[cp] the pod store's root writes left the emptyDir through a link: {leaked}\n{said}")
     # Else the check proves nothing: the writer, which the links race, never ran.
@@ -389,7 +391,7 @@ MOUNT_SAMPLE_SECONDS = 0.2
 
 async def _pod_mounts(node: Machine) -> int:
     """The mounts under the kubelet's pods directory that the node's PID 1 sees: what systemd makes a unit of."""
-    return int((await node.succeed(f"grep -c '{POD_MOUNT}' /proc/1/mountinfo || true")).stdout.strip() or 0)
+    return sum(POD_MOUNT in line for line in (await node.files.read_text("/proc/1/mountinfo")).splitlines())
 
 
 async def _sample_pod_mounts(nodes: list[Machine], peak: dict[str, int]) -> None:
@@ -1066,8 +1068,8 @@ async def test(vms: Machines) -> None:
     for node in nodes:
 
         async def gone(node: Machine = node) -> tuple[bool, str]:
-            done = await node.execute(f"test -e {SECCOMP_DIR}/nixkube")
-            return done.returncode != 0, f"{SECCOMP_DIR}/nixkube still on {node.name}"
+            path = f"{SECCOMP_DIR}/nixkube"
+            return not await node.files.exists(path), f"{path} still on {node.name}"
 
         await until(f"{node.name} removes the profile", gone, ROLL_TIMEOUT, cp)
     print("[nixkube] with the mode off, every node removed the profile", flush=True)

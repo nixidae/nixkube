@@ -99,12 +99,11 @@ async def running(vm: Machine) -> str:
 
 
 async def profile(vm: Machine) -> str:
-    return (await vm.succeed("readlink --canonicalize /nix/var/nix/profiles/system")).stdout.strip()
+    return await vm.files.resolve("/nix/var/nix/profiles/system")
 
 
 async def armed(vm: Machine) -> bool:
-    rc = (await vm.execute(f"systemctl is-active --quiet {REVERT_UNIT}.timer")).returncode
-    return rc == 0
+    return await vm.units.state(f"{REVERT_UNIT}.timer") == "active"
 
 
 async def the_rollout(api: kr8s.asyncio.Api) -> dict[str, Any]:
@@ -236,8 +235,7 @@ async def test(vms: Machines) -> None:
 
     await switch_to(api, hosts, first)
     for name, vm in hosts.items():
-        rc = (await vm.execute(f"test -e {MARKER}")).returncode
-        if rc == 0:
+        if await vm.files.exists(MARKER):
             raise MachineError(f"[{name}] {MARKER} survived the switch back")
     print(f"[nixkube] the rollout switched both hosts back: {first}", flush=True)
 

@@ -48,10 +48,9 @@ async def test(vms: Machines) -> None:
     # Read through the agent, not a shell: a shell's own command line holds
     # the pattern, and a grep for it finds the shell.
     # pynixd's own daemon runs `--store /data`, and is not this.
-    own = [p for p in await cp.processes() if p["cmdline"].startswith("nix daemon --store local")]
+    own = [p for p in await cp.proc.find() if p["cmdline"].startswith("nix daemon --store local")]
     if len(own) != 1:
         raise MachineError(f"[cp] nixkube should run one nix-daemon of its own, not {own}")
-    await cp.succeed(f"test -S {OWN_SOCKET}")
     await cp.succeed(f"nix --extra-experimental-features nix-command store info --store unix://{OWN_SOCKET}")
     assert await cp.units.state("nix-daemon.socket") == "active"
     print(
@@ -69,8 +68,8 @@ async def test(vms: Machines) -> None:
     await refuses_delete(cp, settings["workloadStorePath"], "the resident pod's volume")
 
     async def retired() -> tuple[bool, str]:
-        rc = (await cp.execute(f"test -e {settings['hostMountPath']}")).returncode
-        return rc != 0, f"{settings['hostMountPath']} is still there"
+        path = settings["hostMountPath"]
+        return not await cp.files.exists(path), f"{path} is still there"
 
     await until("the separate store to be retired", retired, READY_TIMEOUT, cp)
     print(f"[nixkube] {settings['hostMountPath']} is retired", flush=True)
