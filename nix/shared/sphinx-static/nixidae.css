@@ -227,5 +227,6 @@ article div.graphviz object, article div.graphviz img { max-width: none; }
 }
 
 /* A terminal recording (nixidae_recording.py), and the text that says what it shows. */
-.nixidae-recording { margin: 1.25rem 0; }
+/* isolate: the player's z-index goes up to 30, over furo's mobile header and menu. */
+.nixidae-recording { margin: 1.25rem 0; isolation: isolate; }
 .nixidae-recording figcaption { font-size: var(--font-size--small); color: var(--color-foreground-secondary); }
