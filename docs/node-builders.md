@@ -114,14 +114,39 @@ nixkube.nodeBuilders.volume = {
 ```
 
 - A build that writes too much fills its own volume, and not the node's disk.
-- Builds give way when other volumes on the same disk wait longer than 2 ms. Without the volume, there is
-  no limit on the speed of their I/O. On a disk that needs longer for an `fsync` without any build, builds would stay
-  at 5 MB/s for nothing. Give it a higher limit, in milliseconds:
-  `nixkube.nodeBuilders.settings.stores.local.pressure.yield_disk_ms = 10;`.
+- Builds give way when other volumes on the same disk wait for them. Without the volume, there is
+  no limit on the speed of their I/O. The builder learns how long each volume waits when builds are quiet, so there
+  is nothing to set for a slow disk.
+- When builds give way, they keep 5 MB/s and 20 I/Os per second. A build that starts a database and has a time
+  limit can fail there, and pass alone. Turn `fsync` off in a database that only a test uses.
 - The StorageClass must have storage on each node. The pod's volume goes with the pod.
 - **A node needs room for two volumes.** An update starts the new pod beside the old one, and with
   room for one volume the new pod waits for ever.
 - The volume starts as a copy of what the builder runs, so a new pod needs some seconds more.
+
+## How far builds give way
+
+A build always costs the node a little: a busy processor or disk answers later. The defaults
+keep that small. Change them in `nixkube.nodeBuilders.settings.stores.local.pressure`:
+
+| Setting | Default | More of it |
+| --- | --- | --- |
+| `yield_cpu_least_cores` | 0.05 | builds keep more of a busy processor |
+| `yield_disk_least_mb` | 5 | builds keep more MB/s of a busy disk |
+| `yield_disk_least_ios` | 20 | builds that sync many small files keep more I/Os per second |
+| `yield_disk_slowdown` | 0.1 | a slow volume may wait longer beside builds, here a tenth longer than usual |
+
+On nodes that only build, turn it off, and builds take all of the processor and the disk:
+
+```nix
+nixkube.nodeBuilders.settings.stores.local.pressure = {
+  yield_cpu = false;
+  yield_disk_ms = null;
+};
+```
+
+Keep the memory floor there too. Without it, a build that takes all memory can take the kubelet
+with it.
 
 ## Limits
 
