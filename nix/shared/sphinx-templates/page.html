@@ -1,0 +1,7 @@
+{#- furo's page, with the notice that the mark needs wherever it appears.
+    dotgithub/assets/README.md has the text: copy it word for word. #}
+{% extends "!page.html" %}
+{% block footer %}
+{{ super() }}
+<p class="nixidae-notice">"Python" and the Python logos are trademarks of the Python Software Foundation, used with permission. Nixidae is not affiliated with the Python Software Foundation. The nixidae mark also uses the <a href="https://github.com/NixOS/nixos-artwork">NixOS logo</a>, © NixOS contributors, <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>. Nixidae is not affiliated with, endorsed by, or sponsored by the NixOS Foundation.</p>
+{% endblock %}

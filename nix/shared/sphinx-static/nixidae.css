@@ -57,6 +57,15 @@
   background: url("nixidae.svg") center / contain no-repeat;
 }
 
+/* The notice for the mark, under furo's footer (page.html). */
+.nixidae-notice {
+  margin: 1rem 0;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--color-foreground-muted);
+}
+.nixidae-notice a { color: inherit; }
+
 /* The toctree in a page body, such as an index page: cards, not bullets. */
 article .toctree-wrapper > p.caption {
   font-size: 0.75rem;
