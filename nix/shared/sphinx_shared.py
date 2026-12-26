@@ -5,6 +5,7 @@ A source's `docs/conf.py` imports these names and adds its own.
 
 from __future__ import annotations
 
+import json
 import os
 
 author = "Carl Andersson"
@@ -37,6 +38,11 @@ smartquotes = False
 
 # A Nix build has no network, so it sets this variable and skips the inventory fetch.
 intersphinx_mapping = {} if os.environ.get("NIXIDAE_DOCS_OFFLINE") else {"python": ("https://docs.python.org/3", None)}
+# The nixidae sites that this one links, from `inventories` in sphinx-site.nix.
+intersphinx_mapping |= {
+    project: (f"https://nixidae.org/{project}/", inventory)
+    for project, inventory in json.loads(os.environ.get("NIXIDAE_INVENTORIES", "{}")).items()
+}
 
 autodoc_member_order = "bysource"
 autodoc_typehints = "description"

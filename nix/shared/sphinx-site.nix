@@ -45,6 +45,10 @@
   # The options a `nix-options` directive renders: an options-json.nix
   # result, or an attribute set of them that `:source:` picks from.
   optionsJson ? null,
+  # The sites whose names this site links, by project: `{ huggorm = <site>; }`.
+  # The links follow the dependencies of the code. Two sites that read each
+  # other's inventory cannot build, so a link back is a URL.
+  inventories ? { },
   # Whether a page plays a terminal recording (nixidae_recording.py).
   recordings ? false,
 }:
@@ -96,6 +100,9 @@ stdenvNoCC.mkDerivation {
           if lib.isDerivation optionsJson then { default = optionsJson; } else optionsJson
         )
       );
+    }
+    // lib.optionalAttrs (inventories != { }) {
+      NIXIDAE_INVENTORIES = builtins.toJSON (lib.mapAttrs (_: site: "${site}/objects.inv") inventories);
     }
     // lib.optionalAttrs recordings { NIXIDAE_ASCIINEMA_PLAYER = "${player}"; };
 
