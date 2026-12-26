@@ -8,6 +8,8 @@
 {
   lib,
   stdenvNoCC,
+  fetchurl,
+  runCommand,
   python ? null,
   sphinx ? null,
   myst-parser ? null,
@@ -43,7 +45,26 @@
   # The options a `nix-options` directive renders: an options-json.nix
   # result, or an attribute set of them that `:source:` picks from.
   optionsJson ? null,
+  # Whether a page plays a terminal recording (nixidae_recording.py).
+  recordings ? false,
 }:
+let
+  # The site serves the player, so a reader's browser asks no other host.
+  player =
+    runCommand "asciinema-player-3.19.0"
+      {
+        src = fetchurl {
+          url = "https://registry.npmjs.org/asciinema-player/-/asciinema-player-3.19.0.tgz";
+          hash = "sha512-iS+5f8PPlCOPiMcoXBGXep0wwTc0xfjx0kL8xvgTRjev4oomfMR4tOXL44mB0PdVZbN5mTDOjY7wEvjX5P0rUg==";
+        };
+      }
+      ''
+        tar --extract --gzip --file $src
+        mkdir --parents $out/asciinema-player
+        cp package/LICENSE package/dist/bundle/asciinema-player.css package/dist/bundle/asciinema-player.min.js \
+          $out/asciinema-player
+      '';
+in
 stdenvNoCC.mkDerivation {
   pname = "${name}-docs";
   version = "0";
@@ -58,6 +79,7 @@ stdenvNoCC.mkDerivation {
         (root + "/nix/shared/nixidae_options.py")
         (root + "/nix/shared/nixidae_api.py")
         (root + "/nix/shared/nixidae_reference.py")
+        (root + "/nix/shared/nixidae_recording.py")
         (root + "/nix/shared/sphinx-static")
         (root + "/nix/shared/sphinx-templates")
       ]
@@ -67,13 +89,15 @@ stdenvNoCC.mkDerivation {
 
   nativeBuildInputs = [ pythonEnv ] ++ tools;
 
-  env = lib.optionalAttrs (optionsJson != null) {
-    NIXIDAE_OPTIONS_JSON = builtins.toJSON (
-      lib.mapAttrs (_: toString) (
-        if lib.isDerivation optionsJson then { default = optionsJson; } else optionsJson
-      )
-    );
-  };
+  env =
+    lib.optionalAttrs (optionsJson != null) {
+      NIXIDAE_OPTIONS_JSON = builtins.toJSON (
+        lib.mapAttrs (_: toString) (
+          if lib.isDerivation optionsJson then { default = optionsJson; } else optionsJson
+        )
+      );
+    }
+    // lib.optionalAttrs recordings { NIXIDAE_ASCIINEMA_PLAYER = "${player}"; };
 
   buildPhase = lib.concatLines (
     [ "runHook preBuild" ]

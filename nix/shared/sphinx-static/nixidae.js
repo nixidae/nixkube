@@ -100,7 +100,15 @@ function nixidaeShortModuleNames() {
   }
 }
 
+// The terminal recordings (nixidae_recording.py). Each starts when asked to.
+function nixidaeRecordings() {
+  for (const box of document.querySelectorAll(".nixidae-recording > [data-cast]")) {
+    AsciinemaPlayer.create(box.dataset.cast, box, { poster: box.dataset.poster, controls: true });
+  }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
+  nixidaeRecordings();
   nixidaeInternalOptions();
   nixidaeShortModuleNames();
   nixidaeProjects();

@@ -225,3 +225,7 @@ article div.graphviz object, article div.graphviz img { max-width: none; }
   article table.docutils:has(th:nth-child(3)) td:first-child { font-weight: 650; }
   .table-wrapper:has(table.docutils th:nth-child(3)) { overflow: visible; }
 }
+
+/* A terminal recording (nixidae_recording.py), and the text that says what it shows. */
+.nixidae-recording { margin: 1.25rem 0; }
+.nixidae-recording figcaption { font-size: var(--font-size--small); color: var(--color-foreground-secondary); }
