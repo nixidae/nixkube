@@ -65,6 +65,14 @@ let
           gc_enabled = false;
           ranking.min_schedule_score = -1.0e9;
           ranking.min_free_bytes = 0;
+          # How long a silent controller keeps the pod (pynixd's pod_build.py): what pynixd.nix gives the builders.
+          reverse_initiator = lib.filterAttrs (
+            key: _:
+            lib.elem key [
+              "keepalive_interval"
+              "keepalive_count_max"
+            ]
+          ) (cfg.pynixd.builder.settings.reverse_initiator or { });
         } pods.podSettings
       )
     );

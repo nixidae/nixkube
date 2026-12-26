@@ -920,6 +920,7 @@ let
           (kubenixInstance {
             module.nixkube = {
               nodeBuilders.enable = true;
+              buildPods.builds = true;
               pynixd = {
                 inherit replicas;
                 controller.settings.stores.local = lib.optionalAttrs (replicas > 1) {
@@ -938,12 +939,37 @@ let
             (builtins.fromJSON resources.ConfigMap.builder-config.data."config.json")
             (templateSettings resources.DaemonSet.nixkube-node-builder)
           ];
+        # A build pod's file is a store path its template names (build-pods.nix).
+        podFiles =
+          replicas:
+          lib.concatMap
+            (
+              template:
+              map (env: env.value) (
+                lib.filter (env: env.name == "PYNIXD_CONFIG") (
+                  lib.concatMap (container: container.env or [ ]) template.pod.spec.containers
+                )
+              )
+            )
+            (
+              lib.attrValues (instance replicas)
+                .nixkube.pynixd.controller.settings.provisioning.kubernetes.templates
+            );
       in
       assert lib.all (
         one: one.keepalive_interval == 3.0 && one.keepalive_count_max == 3 && one.reconnect_max_delay == 3.0
       ) (initiators 2);
       assert lib.all (one: !(one ? keepalive_interval)) (initiators 1);
-      pkgs.runCommand "ha-builders-leave-a-silent-holder" { } "echo ok > $out";
+      assert podFiles 2 != [ ] && podFiles 1 != [ ];
+      pkgs.runCommand "ha-builders-leave-a-silent-holder" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        for file in ${toString (podFiles 2)}; do
+          jq --exit-status '.reverse_initiator | .keepalive_interval == 3 and .keepalive_count_max == 3' "$file"
+        done
+        for file in ${toString (podFiles 1)}; do
+          jq --exit-status '.reverse_initiator | has("keepalive_interval") | not' "$file"
+        done
+        echo ok > $out
+      '';
 
     /*
       Only the node's nix.conf names a `store`.
