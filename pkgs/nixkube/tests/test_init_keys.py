@@ -3,16 +3,20 @@
 """What the init Job makes, and what it refuses (nixidae/security#35). ``nix/uml/ci.py`` runs the Job itself."""
 
 import base64
+from collections.abc import AsyncIterator
+from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import load_ssh_private_key, load_ssh_public_key
+from kr8s.asyncio.objects import Secret
 
 from src.init_keys import (
     OWNER,
     OWNER_LABEL,
     Found,
     Held,
+    _find,
     foreign,
     missing,
     nix_key_pair,
@@ -80,3 +84,21 @@ def test_the_signing_key_is_what_nix_reads() -> None:
 def test_the_refusal_names_the_command_that_adopts_the_objects() -> None:
     text = refusal("nixkube", [Held.SSH_KEY, Held.NIX_KEY])
     assert f"kubectl --namespace nixkube label secret/ssh-key secret/nix-key {OWNER_LABEL}={OWNER}" in text
+
+
+@pytest.mark.anyio
+async def test_the_list_is_read_to_its_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A generator of kr8s that stays open ends in a traceback once the event loop closes it."""
+    api: Any = object()
+    ended = False
+
+    async def listed(**_: object) -> AsyncIterator[Secret]:
+        nonlocal ended
+        yield Secret({"metadata": {"name": "ssh-key", "namespace": "nixkube", "labels": OURS}}, api=api)
+        ended = True
+
+    monkeypatch.setattr(Secret, "list", listed)
+    found = await _find(api, "nixkube", Held.SSH_KEY)
+    assert found is not None
+    assert found[0].labels == OURS
+    assert ended

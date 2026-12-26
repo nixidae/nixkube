@@ -122,7 +122,10 @@ def missing(found: Mapping[Held, Found]) -> dict[Held, dict[str, str]]:
 async def _find(api: Api, namespace: str, held: Held) -> tuple[Found, Secret | ConfigMap] | None:
     kind = ConfigMap if held is Held.SSH_PUBLIC else Secret
     field = {"metadata.name": held.object_name}
-    async for item in kind.list(namespace=namespace, api=api, field_selector=field):
+    # Read to the end: a `return` from the loop leaves kr8s' generators open, and the event loop then logs
+    # "generator didn't stop after athrow()" for each as it closes.
+    items = [item async for item in kind.list(namespace=namespace, api=api, field_selector=field)]
+    for item in items:
         if not isinstance(item, (Secret, ConfigMap)):  # `list` gives a dict only with `raw`
             continue
         raw: dict[str, Any] = item.raw  # any Kubernetes object

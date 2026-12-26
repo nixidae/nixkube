@@ -759,8 +759,10 @@ class BuilderManager:
     async def _get_node(self, node_name: str) -> Node | None:
         try:
             api = await k8s.api()
-            async for node in api.get("nodes", node_name):
-                return _expect(node, Node)
+            # To the end: a `return` from the loop leaves kr8s' generators open.
+            nodes = [_expect(node, Node) async for node in api.get("nodes", node_name)]
+            if nodes:
+                return nodes[0]
         except Exception:
             log.warning("probe_node_read_failed", node=node_name, exc_info=True)
         return None

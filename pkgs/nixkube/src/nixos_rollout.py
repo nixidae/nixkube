@@ -1038,7 +1038,9 @@ class Controller:
                 raise
 
     async def job_termination_message(self, job: str) -> str | None:
-        async for pod in Pod.list(namespace=self.namespace, label_selector={"job-name": job}):
+        # To the end, as `init_keys._find` does: a `return` from the loop leaves kr8s' generators open.
+        pods = [pod async for pod in Pod.list(namespace=self.namespace, label_selector={"job-name": job})]
+        for pod in pods:
             if not isinstance(pod, Pod):
                 raise RuntimeError(f"Pod.list yielded {type(pod).__name__}, not a Pod")
             return termination_message(pod_doc(pod))
@@ -1097,7 +1099,8 @@ class Controller:
 
     async def job_log(self, job: str) -> str:
         try:
-            async for pod in Pod.list(namespace=self.namespace, label_selector={"job-name": job}):
+            pods = [pod async for pod in Pod.list(namespace=self.namespace, label_selector={"job-name": job})]
+            for pod in pods:
                 if not isinstance(pod, Pod):
                     raise RuntimeError(f"Pod.list yielded {type(pod).__name__}, not a Pod")
                 lines = [line async for line in pod.logs(tail_lines=5)]
