@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Final
 
 import anyio
+
 from nri import nri_pb2
 
 DELEGATE_ANNOTATION: Final = "nixkube.nixidae.org/delegate-cgroup"

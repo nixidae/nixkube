@@ -51,7 +51,9 @@ def test_the_cgroup_of_all_pods(parent: str, expected: str | None) -> None:
 
 
 def test_the_container_reads_the_limit_of_all_pods() -> None:
-    mounts = delegation_mounts("/kubepods.slice/kubepods-pod1.slice", writable={NODE_RECLAIM: f"{CGROUP}/memory.reclaim"})
+    mounts = delegation_mounts(
+        "/kubepods.slice/kubepods-pod1.slice", writable={NODE_RECLAIM: f"{CGROUP}/memory.reclaim"}
+    )
     added = {m.destination: m for m in mounts}
     limit = added[f"{ALL_PODS}/memory.max"]
     assert limit.source == f"{CGROUP}/kubepods.slice/memory.max"

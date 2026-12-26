@@ -277,7 +277,7 @@ async def check_node_builder_takeover(
         new, taken = seen["new"], seen["taken"]
         print(
             f"[test] node builders: at the takeover {len(seen['registered'])} of {len(builders)} had registered at"
-            f" {new}, and {seen["running"]} processes of the frozen pod's build ran"
+            f" {new}, and {seen['running']} processes of the frozen pod's build ran"
         )
         await until(f"every node builder registers at {new}", lambda: all_at(new), REDIAL, cp)
         print(
