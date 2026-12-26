@@ -1186,13 +1186,61 @@ async def check_publish_under_gc(api: kr8s.asyncio.Api, cp: Machine, templates: 
         await delete(await Job.get(name, namespace=NAMESPACE, api=api), cp)
 
 
-async def check_coexistence(api: kr8s.asyncio.Api, cp: Machine, templates: dict[str, Manifest]) -> None:
+# Under the kubelet's 120 s for one mount call, so a mount that only its second try ends does not pass.
+BUSY_MOUNT = 100
+
+
+async def check_busy_node(api: kr8s.asyncio.Api, cp: Machine, system: str) -> None:
+    """A volume that needs a build mounts while other programs of the node keep every CPU busy."""
+    cpus = int((await cp.succeed("nproc")).stdout)
+    # A new path, so no image of it is in the store.
+    path = await garbage(cp, "busy-node")
+    units = [f"busy-node-{n}" for n in range(2 * cpus)]
+    pod = None
+    try:
+        for unit in units:
+            await cp.succeed(f"systemd-run --unit={unit} --collect /bin/sh -c 'while :; do :; done'")
+
+        # The kernel's 10 s average. pynixd reads the load over a few seconds, so it has seen it by then.
+        async def busy() -> tuple[bool, str]:
+            some = (await cp.files.read_text("/proc/pressure/cpu")).splitlines()[0]
+            return float(some.split("avg10=")[1].split()[0]) >= 50, some
+
+        await until("the node's CPUs to be busy", busy, 60, cp)
+        started = time.monotonic()
+        pod = await volume_pod(api, NAMESPACE, "busy-node", {system: path})
+        # By uid: the events of an earlier pod of this name outlive it.
+        uid = raw(pod)["metadata"]["uid"]
+
+        async def mounted() -> tuple[bool, str]:
+            events = [
+                raw(e)
+                for e in await listed(Event, api, namespace=NAMESPACE)
+                if raw(e)["involvedObject"].get("uid") == uid
+            ]
+            notes = "\n".join(f"{e.get('reason')}: {e.get('message')}" for e in events)
+            return any(e.get("reason") == EventReason.VOLUME_MOUNT.value for e in events), notes
+
+        await until("a volume to mount on the busy node", mounted, BUSY_MOUNT, cp)
+        _, still = await busy()
+        print(
+            f"[test] with {len(units)} busy loops on {cpus} CPUs a new volume mounted in"
+            f" {time.monotonic() - started:.1f} s; CPU pressure {still}"
+        )
+    finally:
+        await cp.succeed(f"systemctl stop {' '.join(units)}")
+        if pod is not None:
+            await delete(pod, cp)
+
+
+async def check_coexistence(api: kr8s.asyncio.Api, cp: Machine, templates: dict[str, Manifest], system: str) -> None:
     """The node's store server and the host's daemon share /nix: locks and temporary roots, both ways."""
     await cp.succeed(f"rm -rf {COEXIST} && mkdir -p {COEXIST}")
     await check_writers(cp)
     await check_root_file(cp)
     await check_root_socket(cp)
     await check_publish_under_gc(api, cp, templates)
+    await check_busy_node(api, cp, system)
 
 
 def node_line(node: Node) -> str:
@@ -1341,7 +1389,7 @@ async def test(vms: Machines) -> None:
     await check_store_outage(api, cp, outage, nri_outage)
 
     if coexist:
-        await check_coexistence(api, cp, templates)
+        await check_coexistence(api, cp, templates, settings["system"])
 
     # What `vivarium.diskSize` has to cover, measured rather than
     # guessed: the images this node pulled, every store path the jobs
