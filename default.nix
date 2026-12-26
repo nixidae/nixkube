@@ -868,6 +868,34 @@ let
       pkgs.runCommand "ha-pair-routes-every-port" { } "echo ok > $out";
 
     # The pods of an HA pair keep to two nodes when two can take them; a single central has no constraint.
+    # A bucket central's init container reads the bucket as pynixd does: the same HOME, and the keys
+    # `extraVolumeMounts` put in it (nixidae/nixidae#2243). Without them it seeds from its older image.
+    bucketCentralInitReadsTheKey =
+      let
+        podSpec =
+          (kubenixInstance {
+            module.nixkube.pynixd = {
+              extraVolumes.bucket-key.secret.secretName = "bucket-key";
+              extraVolumeMounts.bucket-key.mountPath = "/data/var/nixkube/root/.aws";
+              controller.settings.stores.local.bucket = {
+                type = "s3-binary-cache";
+                bucket = "nars";
+                endpoint = "http://rgw";
+              };
+            };
+          }).config.kubernetes.resources.nixkube.StatefulSet.pynixd.spec.template.spec;
+        named = name: containers: lib.head (lib.filter (c: c.name == name) containers);
+        envOf = c: lib.listToAttrs (map (e: lib.nameValuePair e.name (e.value or null)) c.env);
+        init = named "appstarter-init" podSpec.initContainers;
+        central = named "pynixd" podSpec.containers;
+        keyAt = c: map (m: m.mountPath) (lib.filter (m: m.name == "bucket-key") c.volumeMounts);
+      in
+      assert keyAt init == [ "/data/var/nixkube/root/.aws" ];
+      assert keyAt init == keyAt central;
+      assert (envOf init).HOME == (envOf central).HOME;
+      assert (envOf init).APPSTARTER_SUBSTITUTERS == "s3://nars?endpoint=http%3A%2F%2Frgw&trusted=1";
+      pkgs.runCommand "bucket-central-init-reads-the-key" { } "echo ok > $out";
+
     haPairSpreadsOverNodes =
       let
         spread =
@@ -2308,8 +2336,8 @@ let
           };
           pynixd.trustClusterKey = true;
           pynixd.replicas = 2;
-          # The pods' shared bucket is a node directory, which the init container does not mount: it boots from the
-          # image's own `cacheEnv` when its claim lacks one.
+          # Nothing pushes pynixd into the pods' shared bucket before the first boot, and a named substituter refuses
+          # the image's `cacheEnv` (nixidae/nixidae#1930). With none, the init container boots from the image.
           pynixd.bootSubstituters = [ ];
           pynixd.extraVolumes.ha-bucket.hostPath = {
             path = "/var/lib/pynixd-bucket";
@@ -2524,6 +2552,7 @@ let
         pynixdTakesEverySetting
         haPairRoutesEveryPort
         haPairSpreadsOverNodes
+        bucketCentralInitReadsTheKey
         haBuildersLeaveASilentHolder
         podConfigRefusesSecrets
         buildPodsToggle

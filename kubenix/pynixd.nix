@@ -72,6 +72,8 @@ let
   # the binary cache. One binding, because the probes, the container port and
   # the scrape discovery all have to name the same number.
   pynixdHttpPort = 8080;
+  # On the claim, so the init container and pynixd share it.
+  pynixdHome = "/data/var/nixkube/root";
 
   # Two replicas share one store: a PostgreSQL lease picks the one that serves, and it points the
   # selector-less Services at itself (pynixd's docs/design/kubernetes-ha-routing.md).
@@ -305,9 +307,11 @@ in
     };
     extraVolumeMounts = lib.mkOption {
       description = ''
-        Extra volume mounts keyed by name. Merged into the pynixd
-        container volumeMounts. Mount external SSH client keys into
-        HOME/.ssh/ for asyncssh auto-discovery.
+        Extra volume mounts keyed by name. Merged into the volumeMounts
+        of the pynixd container and of its init container, which have
+        the same HOME. Mount external SSH client keys into HOME/.ssh/
+        for asyncssh auto-discovery, and a bucket's `credentials` into
+        HOME/.aws/, which pynixd and the init container's Nix both read.
       '';
       type = lib.types.attrsOf jsonFormat.type;
       default = { };
@@ -327,8 +331,9 @@ in
         on disk, so the default names its bucket: a Nix binary cache that
         holds what `ekn deploy` pushed. `trusted=1`, because the bucket is
         the store this pod is about to serve, and the key that signs it is
-        a Secret made at run time. An `s3-binary-cache` reads the bucket's
-        keys from the init container's environment: add them there.
+        a Secret made at run time. The init container has the HOME and the
+        `extraVolumeMounts` of pynixd, so Nix finds the bucket's keys where
+        pynixd finds them (nixidae/nixidae#2243).
 
         With an entry here, the init container does not fall back to the
         programs of its image. The pod stays down when no substituter has
@@ -656,6 +661,8 @@ in
                       );
                       APPSTARTER_ROLE.value = "cache";
                       PYNIXD_ENABLED.value = "false";
+                      # pynixd's, so Nix in here reads the keys `extraVolumeMounts` put in HOME/.aws.
+                      HOME.value = pynixdHome;
                     }
                     // lib.optionalAttrs (cfg.pynixd.bootSubstituters != [ ]) {
                       APPSTARTER_SUBSTITUTERS.value = lib.concatStringsSep " " cfg.pynixd.bootSubstituters;
@@ -665,14 +672,17 @@ in
                   # container. At /data too, so a `file://` bucket on the claim
                   # has the path it has for pynixd.
                   volumeMounts =
-                    lib.mapAttrsToList (name: mount: mount // { inherit name; }) {
-                      nix-store.mountPath = "/nix-volume";
-                      nix-config.mountPath = "/etc/nix";
+                    lib.mapAttrsToList (name: mount: mount // { inherit name; }) (
+                      {
+                        nix-store.mountPath = "/nix-volume";
+                        nix-config.mountPath = "/etc/nix";
 
-                      ssh-config.mountPath = "/etc/ssh";
-                      ssh-key.mountPath = "/etc/ssh-key";
-                      ssh-dynauth.mountPath = "/etc/ssh-dynauth";
-                    }
+                        ssh-config.mountPath = "/etc/ssh";
+                        ssh-key.mountPath = "/etc/ssh-key";
+                        ssh-dynauth.mountPath = "/etc/ssh-dynauth";
+                      }
+                      // cfg.pynixd.extraVolumeMounts
+                    )
                     ++ [
                       {
                         name = "nix-store";
@@ -706,7 +716,7 @@ in
                       PYNIXD_SSH_PORT.value = "22";
                       PYNIXD_HTTP_PORT.value = toString pynixdHttpPort;
                       PYNIXD_SSH_HOST_KEY.value = "/etc/ssh-key/id_ed25519";
-                      HOME.value = "/data/var/nixkube/root";
+                      HOME.value = pynixdHome;
                       PYNIXD_KUBE_NAMESPACE.valueFrom.fieldRef.fieldPath = "metadata.namespace";
                       # Each build pod names this pod as its owner, so the build pods go when it does.
                       PYNIXD_POD_NAME.valueFrom.fieldRef.fieldPath = "metadata.name";
