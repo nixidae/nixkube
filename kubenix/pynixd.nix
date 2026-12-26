@@ -329,6 +329,10 @@ in
         the store this pod is about to serve, and the key that signs it is
         a Secret made at run time. An `s3-binary-cache` reads the bucket's
         keys from the init container's environment: add them there.
+
+        With an entry here, the init container does not fall back to the
+        programs of its image. The pod stays down when no substituter has
+        `cacheEnv`, and its log names them.
       '';
       type = lib.types.listOf lib.types.str;
       default =

@@ -42,7 +42,8 @@ Then add this:
 - In this example, the pods get their access to the bucket from the cloud, as the role
   of the pod or the node. With a key, mount a Secret with the file `credentials` at
   `/data/var/nixkube/root/.aws`, and set `bootSubstituters = [ ]`. The init container
-  does not have the key, so it cannot read the bucket.
+  does not have the key, so it cannot read the bucket (nixidae/nixidae#2243). It takes
+  pynixd from the public caches, or else the older one from its image.
 
 **The pair starts with an empty store.** It does not take the paths that your pynixd
 has now.

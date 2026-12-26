@@ -40,6 +40,12 @@ volume, and pynixd runs from that volume and serves it. The init container looks
 the volume first: a new version that you pushed to pynixd is already there. Then it
 looks in its image and in the public caches.
 
+A pynixd with its [store in a bucket](https://nixidae.org/pynixd/guides/s3.html) also
+looks in the bucket, which `nixkube.pynixd.bootSubstituters` names by default. When the
+download fails, it does not copy the programs of its image, because they can be too old
+for the bucket. The pod does not start, and the log of the init container names the
+places where it looked.
+
 ## A path travels to a node
 
 ```{graphviz} path-to-node.dot
