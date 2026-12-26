@@ -26,6 +26,9 @@ from vivarium_k8s import KUBE_DNS, KUBE_PROXY, bring_up, kubeconfig_path, until
 from vivarium_runner import GuestTimeout, Machine, Machines
 
 PYNIXD = {"app.kubernetes.io/component": "pynixd"}
+CONFIG_ANNOTATION = "nixkube/pynixd-config"
+"""`nix/pod-config.nix`: pynixd's settings, part of each revision of the pod template."""
+CONFIG_FILE = "/etc/pynixd-config/config.json"
 NODE_BUILDER = {"app.kubernetes.io/component": "node-builder"}
 ROOM = {"app.kubernetes.io/component": "node-builder-room"}
 ROOM_BASE = "1Mi"
@@ -370,6 +373,74 @@ async def check_rollout(api: kr8s.asyncio.Api, cp: Machine, nix: str, store: str
     )
 
 
+async def _config_file(api: kr8s.asyncio.Api, pod: str) -> str:
+    """The ``config.json`` that the pynixd container of *pod* reads."""
+    found = await Pod.get(pod, namespace=NAMESPACE, api=api)
+    return (await found.exec(["cat", CONFIG_FILE], container="pynixd")).stdout.decode()
+
+
+async def check_rollout_keeps_revisions(api: kr8s.asyncio.Api, cp: Machine, nix: str, store: str) -> None:
+    """A pod of the old revision that starts again during a rollout reads the old revision's settings.
+
+    A ConfigMap with a fixed name gave it the new file, and pynixd refuses a store setting it does not know: the old pod
+    then never starts, and an `OrderedReady` rollout stops at it (nixidae/nixidae#2215). A `partition` holds pynixd-0
+    at the old revision while it starts again, so the check does not race the rollout. The new settings differ in
+    `log_level` only, which both revisions take, so the rollout must also end.
+    """
+    sts = await StatefulSet.get("pynixd", namespace=NAMESPACE, api=api)
+    replicas = raw(sts)["spec"]["replicas"]
+    old = raw(sts)["spec"]["template"]["metadata"]["annotations"][CONFIG_ANNOTATION]
+    level = "INFO" if json.loads(old).get("log_level") == "WARNING" else "WARNING"
+    new = json.dumps({**json.loads(old), "log_level": level})
+    last = "pynixd-0"
+    await sts.patch(
+        {
+            "spec": {
+                "updateStrategy": {"rollingUpdate": {"partition": replicas - 1}},
+                "template": {"metadata": {"annotations": {CONFIG_ANNOTATION: new}}},
+            }
+        }
+    )
+    await sts.refresh()
+    current = raw(sts)["status"]["currentRevision"]
+    gone = raw(await Pod.get(last, namespace=NAMESPACE, api=api))["metadata"]["uid"]
+    await (await Pod.get(last, namespace=NAMESPACE, api=api)).delete(grace_period=30)
+
+    async def again() -> tuple[bool, str]:
+        try:
+            pod = raw(await Pod.get(last, namespace=NAMESPACE, api=api))
+        except kr8s.NotFoundError:
+            return False, f"no {last}"
+        revision = pod["metadata"]["labels"].get("controller-revision-hash")
+        running = any(c.get("state", {}).get("running") for c in pod["status"].get("containerStatuses", []))
+        fresh = pod["metadata"]["uid"] != gone and "deletionTimestamp" not in pod["metadata"]
+        return fresh and running, f"{last} {pod['metadata']['uid']} at {revision}"
+
+    await until(f"{last} runs again", again, TAKEOVER, cp)
+    pod = raw(await Pod.get(last, namespace=NAMESPACE, api=api))
+    if pod["metadata"]["labels"].get("controller-revision-hash") != current:
+        raise AssertionError(f"{last} started again at {pod['metadata']['labels']}, not at the old revision {current}")
+    said = await _config_file(api, last)
+    if json.loads(said) != json.loads(old):
+        raise AssertionError(f"{last} of the old revision reads other settings than its revision's: {said[:300]}")
+    print(f"[test] revisions: {last}, started again at the old revision, read its own revision's settings")
+    await sts.patch({"spec": {"updateStrategy": {"rollingUpdate": {"partition": 0}}}})
+
+    async def rolled() -> tuple[bool, str]:
+        await sts.refresh()
+        status = raw(sts).get("status", {})
+        done = status.get("updatedReplicas") == replicas and status.get("readyReplicas") == replicas
+        return done and status.get("currentRevision") == status.get("updateRevision"), json.dumps(status)
+
+    await until("the rollout of the new settings", rolled, 600, cp)
+    for index in range(replicas):
+        if json.loads(await _config_file(api, f"pynixd-{index}")) != json.loads(new):
+            raise AssertionError(f"pynixd-{index} of the new revision does not read the new settings")
+    await holder(api, cp)
+    await served(cp, nix, store)
+    print("[test] revisions: the rollout ended, and every pod reads the new settings")
+
+
 async def test(vms: Machines) -> None:
     settings = vms.settings
     cp = await bring_up(vms, addons=(KUBE_PROXY, KUBE_DNS))
@@ -397,3 +468,4 @@ async def test(vms: Machines) -> None:
     await check_takeover(api, cp, nix, store, what="kill", end=lambda pod: kill_container(cp, pod), at_least=KILLED)
     await check_takeover(api, cp, nix, store, what="release", end=delete, within=RELEASE_SECONDS)
     await check_rollout(api, cp, nix, store)
+    await check_rollout_keeps_revisions(api, cp, nix, store)

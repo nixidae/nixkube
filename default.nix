@@ -157,6 +157,15 @@ let
       lib.findFirst (
         object: object.metadata.name == name
       ) (throw "no rendered object ${name}") instance.config.kubernetes.generated;
+    # The pynixd settings a workload's pod template carries (nix/pod-config.nix). A build pod template names store
+    # paths; a check reads the settings only.
+    podConfig = import ./nix/pod-config.nix { inherit lib; };
+    templateSettings =
+      workload:
+      builtins.fromJSON (
+        builtins.unsafeDiscardStringContext
+          workload.spec.template.metadata.annotations.${podConfig.annotation}
+      );
     kubenixInstance =
       {
         module ? { },
@@ -642,11 +651,11 @@ let
         room = pod "nixkube-node-builder-room";
         containers = spec: spec.containers ++ spec.initContainers or [ ];
         priority = name: on.none.PriorityClass.${name}.value;
-        config = builtins.fromJSON on.nixkube.ConfigMap.nixkube-node-builder.data."config.json";
+        config = templateSettings on.nixkube.DaemonSet.nixkube-node-builder;
         inherit (config.stores.local) pressure;
         ownVolume = (instanceWith { volume.size = "60Gi"; }).kubernetes.resources.nixkube;
         ownVolumePod = ownVolume.DaemonSet.nixkube-node-builder.spec.template.spec;
-        ownVolumeConfig = builtins.fromJSON ownVolume.ConfigMap.nixkube-node-builder.data."config.json";
+        ownVolumeConfig = templateSettings ownVolume.DaemonSet.nixkube-node-builder;
         volume = name: lib.findFirst (v: v.name == name) { } ownVolumePod.volumes;
         settings = enable: (instance enable).nixkube.pynixd.controller.settings;
         central = settings true;
@@ -756,23 +765,22 @@ let
           name: instance:
           let
             inherit ((kubenixInstance instance).config) nixkube kubernetes;
-            rendered = lib.concatMapAttrs (
-              map: object:
-              lib.concatMapAttrs (file: text: {
-                "${name}-${map}-${file}" = builtins.fromJSON (builtins.unsafeDiscardStringContext text);
-              }) (lib.filterAttrs (file: _: isSettings map file) object.data or { })
-            ) kubernetes.resources.nixkube.ConfigMap;
+            rendered =
+              lib.concatMapAttrs (
+                map: object:
+                lib.concatMapAttrs (file: text: {
+                  "${name}-${map}-${file}" = builtins.fromJSON (builtins.unsafeDiscardStringContext text);
+                }) (lib.filterAttrs (file: _: isSettings map file) object.data or { })
+              ) kubernetes.resources.nixkube.ConfigMap
+              //
+                lib.mapAttrs' (workload: object: lib.nameValuePair "${name}-${workload}" (templateSettings object))
+                  (
+                    lib.filterAttrs (
+                      _: object: (object.spec.template.metadata.annotations or { }) ? ${podConfig.annotation}
+                    ) (kubernetes.resources.nixkube.StatefulSet // kubernetes.resources.nixkube.DaemonSet)
+                  );
             isSettings =
-              map: file:
-              lib.hasPrefix "pynixd" file
-              || (
-                file == "config.json"
-                && lib.elem map [
-                  "pynixd-config"
-                  "builder-config"
-                  "nixkube-node-builder"
-                ]
-              );
+              map: file: lib.hasPrefix "pynixd" file || (file == "config.json" && map == "builder-config");
             # Each build pod names a file of its own.
             podFiles = lib.concatMap (
               template:
@@ -809,9 +817,10 @@ let
             module.nixkube.pynixd.enable = true;
           }).config.kubernetes.resources.nixkube;
         settings = name: builtins.fromJSON resources.ConfigMap.${name}.data."config.json";
+        central = templateSettings resources.StatefulSet.pynixd;
       in
-      assert (settings "pynixd-config").http_host == "";
-      assert (settings "pynixd-config").ssh_host == "";
+      assert central.http_host == "";
+      assert central.ssh_host == "";
       assert (settings "builder-config").http_host == "";
       assert (settings "builder-config").ssh_host == "";
       pkgs.runCommand "pynixd-binds-every-interface" { } "echo ok > $out";
@@ -840,10 +849,7 @@ let
               };
             };
           }).config.kubernetes.resources.nixkube;
-        # The build pod templates name store paths; the check reads the settings only.
-        settings = builtins.fromJSON (
-          builtins.unsafeDiscardStringContext resources.ConfigMap.pynixd-config.data."config.json"
-        );
+        settings = templateSettings resources.StatefulSet.pynixd;
         inherit (settings.stores.local.postgres.lease) kubernetes;
         central = lib.findFirst (
           c: c.name == "pynixd"
@@ -886,31 +892,51 @@ let
       pkgs.runCommand "ha-pair-spreads-over-nodes" { } "echo ok > $out";
 
     # Behind a pair, a builder and a build pod leave a silent holder one lease ttl after it went quiet.
+    # A pod template's pynixd settings hold no PostgreSQL password, and fit the annotation limit (nix/pod-config.nix).
+    podConfigRefusesSecrets =
+      let
+        holds =
+          conninfo: annotations:
+          lib.all (one: one.assertion) (
+            podConfig.assertions "test" { stores.local.postgres = { inherit conninfo; }; } annotations
+          );
+        small = {
+          a = "b";
+        };
+      in
+      assert holds "host=db dbname=pynixd passfile=/etc/pgpass" small;
+      assert holds "postgresql://pynixd@db/pynixd" small;
+      assert !holds "host=db password=hunter2" small;
+      assert !holds "password = hunter2 host=db" small;
+      assert !holds "postgresql://pynixd:hunter2@db/pynixd" small;
+      assert !holds "postgres://pynixd:hunter2@db/pynixd" small;
+      assert !holds "host=db" { a = lib.strings.replicate (256 * 1024) "x"; };
+      pkgs.runCommand "pod-config-refuses-secrets" { } "echo ok > $out";
+
     haBuildersLeaveASilentHolder =
       let
+        instance =
+          replicas:
+          (kubenixInstance {
+            module.nixkube = {
+              nodeBuilders.enable = true;
+              pynixd = {
+                inherit replicas;
+                controller.settings.stores.local = lib.optionalAttrs (replicas > 1) {
+                  bucket = { };
+                  postgres.lease.ttl = 9;
+                };
+              };
+            };
+          }).config;
         initiators =
           replicas:
           let
-            resources =
-              (kubenixInstance {
-                module.nixkube = {
-                  nodeBuilders.enable = true;
-                  pynixd = {
-                    inherit replicas;
-                    controller.settings.stores.local = lib.optionalAttrs (replicas > 1) {
-                      bucket = { };
-                      postgres.lease.ttl = 9;
-                    };
-                  };
-                };
-              }).config.kubernetes.resources.nixkube;
-            initiator =
-              configMap:
-              (builtins.fromJSON resources.ConfigMap.${configMap}.data."config.json").reverse_initiator or { };
+            resources = (instance replicas).kubernetes.resources.nixkube;
           in
-          map initiator [
-            "builder-config"
-            "nixkube-node-builder"
+          map (settings: settings.reverse_initiator or { }) [
+            (builtins.fromJSON resources.ConfigMap.builder-config.data."config.json")
+            (templateSettings resources.DaemonSet.nixkube-node-builder)
           ];
       in
       assert lib.all (
@@ -2383,6 +2409,7 @@ let
         haPairRoutesEveryPort
         haPairSpreadsOverNodes
         haBuildersLeaveASilentHolder
+        podConfigRefusesSecrets
         buildPodsToggle
         nodeBuildersShape
         onlyTheNodeNamesAStore

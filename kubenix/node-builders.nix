@@ -22,10 +22,12 @@
   lib,
   csiPkgs,
   ekn,
+  nixkubeLib,
   ...
 }:
 let
   inherit (ekn.lib) packageRef;
+  inherit (nixkubeLib) podConfig;
   cfg = config.nixkube;
   own = cfg.nodeBuilders;
   name = "nixkube-node-builder";
@@ -218,12 +220,15 @@ in
   };
 
   config = lib.mkIf (cfg.enable && own.enable) {
-    assertions = [
-      {
-        assertion = cfg.pynixd.enable && cfg.buildPods.enable && cfg.buildPods.builds;
-        message = "nixkube.nodeBuilders needs nixkube.pynixd.enable and nixkube.buildPods.builds: the builders register at the build pods' acceptor, and a build that does not fit a node's builder goes to a pod.";
-      }
-    ];
+    assertions =
+      podConfig.assertions "nixkube.nodeBuilders.settings" settings
+        config.kubernetes.resources.${cfg.namespace}.DaemonSet.${name}.spec.template.metadata.annotations
+      ++ [
+        {
+          assertion = cfg.pynixd.enable && cfg.buildPods.enable && cfg.buildPods.builds;
+          message = "nixkube.nodeBuilders needs nixkube.pynixd.enable and nixkube.buildPods.builds: the builders register at the build pods' acceptor, and a build that does not fit a node's builder goes to a pod.";
+        }
+      ];
     nixkube.pynixd.controller.settings = {
       reverse_acceptor = {
         authorized_builder_keys = [ "${key}.pub" ];
@@ -253,10 +258,6 @@ in
       };
     };
     kubernetes.resources.${cfg.namespace} = {
-      ConfigMap.${name} = {
-        metadata.labels = labels;
-        data."config.json" = builtins.toJSON settings;
-      };
       # Its own account: the pod runs builds, and nixkube's account reads the namespace's Secrets.
       ServiceAccount.${name}.metadata.labels = labels;
       Role.${name} = {
@@ -349,10 +350,12 @@ in
           template = {
             metadata = {
               inherit labels;
-              annotations = template.metadata.annotations // {
-                "nixkube.nixidae.org/delegate-cgroup" = container;
-                configHash = builtins.hashString "sha256" (builtins.toJSON settings);
-              };
+              annotations =
+                template.metadata.annotations
+                // {
+                  "nixkube.nixidae.org/delegate-cgroup" = container;
+                }
+                // podConfig.annotations settings;
             };
             spec =
               lib.recursiveUpdate spec {
@@ -372,7 +375,7 @@ in
                     resources.requests.memory = "${toString own.baseMemory}Mi";
                   }
                 ) spec.containers;
-                volumes = overName "builder-config" (volume: volume // { configMap = { inherit name; }; }) (
+                volumes = overName "builder-config" (volume: { inherit (volume) name; } // podConfig.volume) (
                   if own.volume.size == null then spec.volumes else ownVolume spec.volumes
                 );
               }

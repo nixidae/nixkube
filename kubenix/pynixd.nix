@@ -6,10 +6,12 @@
   csiPkgs,
   curPkgs,
   ekn,
+  nixkubeLib,
   ...
 }:
 let
   packageRef = ekn.lib.packageRef;
+  inherit (nixkubeLib) podConfig;
   readConfigurationFile = import ./readConfigurationFile.nix;
   cfg = config.nixkube;
   nsRes = config.kubernetes.resources.${cfg.namespace};
@@ -417,12 +419,12 @@ in
         #
         # PynixdSettings reads env first and this file second, so moving the
         # value here keeps the behaviour and drops the phantom field. A string
-        # inside a ConfigMap is not an EnvVar and survives.
+        # inside config.json is not an EnvVar and survives.
         ssh_host = "";
         # The same value for the HTTP server, and stated rather than left to
         # the image's default: the probes are `httpGet` on this port, and an
         # IPv4-only bind fails every one of them on a single-stack IPv6
-        # cluster. Stating it here fixes a running pod on a render alone.
+        # cluster. Stating it here fixes a running pod with a render and its rollout.
         http_host = "";
         # pynixd admits only the keys these files list, and reads them at
         # each authentication, so a ConfigMap update applies with no restart.
@@ -507,17 +509,20 @@ in
       build-dir = lib.mkDefault "/nix/var/nix/builds";
     };
 
-    assertions = [
-      {
-        assertion =
-          !ha || ((localStore.postgres.lease or null) != null && (localStore.bucket or null) != null);
-        message = "nixkube.pynixd.replicas > 1 needs controller.settings.stores.local.bucket and stores.local.postgres.lease: two pods serve one store only through a shared bucket and database, and the lease picks the one that writes.";
-      }
-      {
-        assertion = cfg.buildPods.enable;
-        message = "nixkube.pynixd needs nixkube.buildPods.enable: a builder pod runs no Nix daemon, and pynixd sandboxes its builds under the seccomp profile the node DaemonSet installs (nixidae/nixidae#1855). Under RuntimeDefault, Nix's daemon built with no sandbox, silently (measured on sg1). For the profile alone, with no build pods: buildPods = { enable = true; builds = false; }.";
-      }
-    ];
+    assertions =
+      podConfig.assertions "nixkube.pynixd.controller.settings" cfg.pynixd.controller.settings
+        nsRes.StatefulSet.pynixd.spec.template.metadata.annotations
+      ++ [
+        {
+          assertion =
+            !ha || ((localStore.postgres.lease or null) != null && (localStore.bucket or null) != null);
+          message = "nixkube.pynixd.replicas > 1 needs controller.settings.stores.local.bucket and stores.local.postgres.lease: two pods serve one store only through a shared bucket and database, and the lease picks the one that writes.";
+        }
+        {
+          assertion = cfg.buildPods.enable;
+          message = "nixkube.pynixd needs nixkube.buildPods.enable: a builder pod runs no Nix daemon, and pynixd sandboxes its builds under the seccomp profile the node DaemonSet installs (nixidae/nixidae#1855). Under RuntimeDefault, Nix's daemon built with no sandbox, silently (measured on sg1). For the profile alone, with no build pods: buildPods = { enable = true; builds = false; }.";
+        }
+      ];
 
     kubernetes.resources.${cfg.namespace} = {
       # The controller and the builders both serve `/metrics`, and neither is
@@ -582,12 +587,10 @@ in
               # be rolled forward at all. Issue #55, and issue #27's cycle.
               "nixkube/appstarter-init-exclude" = "true";
               configHash = lib.hashAttrs (
-                { }
-                // nsRes.ConfigMap.pynixd or { }
-                // nsRes.ConfigMap.ssh-config or { }
-                // nsRes.ConfigMap.pynixd-config or { }
+                { } // nsRes.ConfigMap.pynixd or { } // nsRes.ConfigMap.ssh-config or { }
               );
             }
+            // podConfig.annotations cfg.pynixd.controller.settings
             // lib.optionalAttrs (cfg.metrics.enable && cfg.metrics.annotations) {
               "prometheus.io/scrape" = "true";
               "prometheus.io/port" = toString pynixdHttpPort;
@@ -795,10 +798,7 @@ in
                     secretName = "ssh-key";
                     defaultMode = 256; # 400
                   };
-                  pynixd-config.configMap = {
-                    name = "pynixd-config";
-                    defaultMode = 292; # 444
-                  };
+                  pynixd-config = podConfig.volume;
                 }
                 // cfg.pynixd.extraVolumes
               );
@@ -922,11 +922,12 @@ in
           "nix.conf" = readConfigurationFile packageRef.enabled cfg.pynixd.builder.nixConfig.nixConf;
         };
       };
+      # Read by no pod of this revision. A pod of an older revision mounts it, and the StatefulSet makes such a pod
+      # again when one goes during the rollout to this revision: without the ConfigMap it never starts, and the rollout
+      # stops there. It goes with nixidae/nixidae#2222.
       ConfigMap.pynixd-config = {
         metadata.labels = pynixdLabels;
-        data = {
-          "config.json" = builtins.toJSON cfg.pynixd.controller.settings;
-        };
+        data."config.json" = builtins.toJSON cfg.pynixd.controller.settings;
       };
       ConfigMap.builder-config = {
         metadata.labels = builderLabels;

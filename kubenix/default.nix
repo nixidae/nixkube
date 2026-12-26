@@ -10,9 +10,10 @@
   # Helpers for the modules that render workloads next to nixkube: whoever
   # imports nixkube gets them, enabled or not, so a component can name them
   # unconditionally. `bundle`: ../nix/bundle.nix; `rootInit`:
-  # ../nix/rootinit.nix.
+  # ../nix/rootinit.nix; `podConfig`: ../nix/pod-config.nix.
   _module.args.nixkubeLib = {
     bundle = import ../nix/bundle.nix { inherit lib sources; };
+    podConfig = import ../nix/pod-config.nix { inherit lib; };
     rootInit = import ../nix/rootinit.nix {
       inherit lib;
       inherit (sources) dinix;
