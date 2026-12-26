@@ -76,8 +76,13 @@ def requested_by(annotations: Mapping[str, str], container: str) -> bool:
     return annotations.get(REQUEST_ANNOTATION) == container
 
 
+def namespace_allowed(namespace: str, allowed: Collection[str]) -> bool:
+    """Whether a pattern of *allowed* matches *namespace*."""
+    return any(fnmatch.fnmatchcase(namespace, pattern) for pattern in allowed)
+
+
 def check_namespace(namespace: str, allowed: Collection[str]) -> None:
-    if not any(fnmatch.fnmatchcase(namespace, pattern) for pattern in allowed):
+    if not namespace_allowed(namespace, allowed):
         raise RequestRefused(
             f"{REQUEST_ANNOTATION}: namespace {namespace!r} is not one the node lets ask for store paths"
         )

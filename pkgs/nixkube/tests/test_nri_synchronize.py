@@ -12,6 +12,7 @@ from grpclib.server import Stream
 from nri import nri_pb2
 from src.nri import server
 from src.nri.builds import BuildRegistry
+from src.nri.store_requests import REQUEST_ANNOTATION, StoreRequests
 from src.nri.zmq import ZeroMQServer
 
 
@@ -70,3 +71,44 @@ async def test_an_earlier_part_does_not(sweeps: list[Sweep]) -> None:
         await _plugin(tg).Synchronize(stream)
     assert isinstance(stream.sent[0], nri_pb2.SynchronizeResponse)
     assert sweeps == []
+
+
+class _Requests(StoreRequests):
+    """Records what is armed, and listens on nothing."""
+
+    def __init__(self) -> None:
+        self.armed: list[str] = []
+
+    def arm(self, container_id: str, pid: int, uid: int, gid: int) -> None:
+        self.armed.append(container_id)
+
+
+@pytest.mark.asyncio
+async def test_a_restart_listens_again_where_a_pattern_allows_the_namespace(
+    sweeps: list[Sweep], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(server, "NRI_STORE_REQUEST_NAMESPACES", frozenset({"builds", "nested-*"}))
+    namespaces = ("builds", "nested-1", "default")
+    request = nri_pb2.SynchronizeRequest(
+        pods=[
+            nri_pb2.PodSandbox(id=f"pod-{name}", namespace=name, annotations={REQUEST_ANNOTATION: "worker"})
+            for name in namespaces
+        ],
+        containers=[
+            nri_pb2.Container(
+                id=name,
+                pod_sandbox_id=f"pod-{name}",
+                name="worker",
+                state=nri_pb2.ContainerState.CONTAINER_RUNNING,
+                pid=7,
+                user=nri_pb2.User(uid=1000, gid=100),
+            )
+            for name in namespaces
+        ],
+    )
+    requests = _Requests()
+    async with anyio.create_task_group() as tg:
+        plugin = _plugin(tg)
+        plugin.store_requests = requests
+        await plugin.Synchronize(_Stream(request))
+    assert requests.armed == ["builds", "nested-1"]

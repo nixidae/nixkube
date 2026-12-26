@@ -130,6 +130,7 @@ from .store_requests import (
     RequestRefused,
     StoreRequests,
     check_namespace,
+    namespace_allowed,
     requested_by,
 )
 from .vm import (
@@ -691,7 +692,7 @@ class NriPlugin(NriPluginBase):
                 continue
             if not requested_by(pod.annotations, container.name) or not container.HasField("user"):
                 continue
-            if pod.namespace not in NRI_STORE_REQUEST_NAMESPACES:
+            if not namespace_allowed(pod.namespace, NRI_STORE_REQUEST_NAMESPACES):
                 continue
             self.store_requests.arm(container.id, container.pid, container.user.uid, container.user.gid)
             log.info("store_requests_rearmed", container_id=container.id, pid=container.pid)
