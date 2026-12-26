@@ -296,9 +296,9 @@ async def _check_pod_store_race(cp: Machine, settings: Settings) -> None:
     """The NRI pod store's root writes stay in the pod's emptyDir, whatever links the pod plants there while
     they run. nixidae/nixidae#1835."""
     root = "/var/lib/kubelet/nixkube-pod-store-race"
-    await cp.succeed(
-        f'rm -rf {root} && mkdir -p {root} && printf %s "$SCRIPT" > {root}.py', env={"SCRIPT": RACED_POD_STORE}
-    )
+    await cp.files.remove(root, recursive=True)
+    await cp.files.make_directory(root)
+    await cp.files.write_text(f"{root}.py", RACED_POD_STORE)
     container = "$(crictl ps --name nix-node -q | head -1)"
     wrapper = (await cp.succeed(f"crictl exec {container} cat /nix/var/result/bin/nixkube")).stdout
     script = wrapper.strip().splitlines()[-1].split('"')[1]

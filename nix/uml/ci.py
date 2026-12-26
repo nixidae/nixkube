@@ -995,11 +995,10 @@ async def hold(cp: Machine, unit: str, path: str) -> None:
     content = (await cp.files.read_text(path)).rstrip("\n")
     nix = (await cp.succeed("command -v nix")).stdout.strip()
     await cp.succeed(f"mkfifo {COEXIST}/{unit}.release")
-    await cp.succeed(
-        f"cat > {COEXIST}/{unit}.nix <<'EOF'\n"
+    await cp.files.write_text(
+        f"{COEXIST}/{unit}.nix",
         f'builtins.seq (builtins.toFile "{name}" "{content}")'
-        f' (builtins.exec ["/bin/sh" "-c" "read x < {COEXIST}/{unit}.release; echo null"])\n'
-        "EOF"
+        f' (builtins.exec ["/bin/sh" "-c" "read x < {COEXIST}/{unit}.release; echo null"])\n',
     )
     await cp.succeed(
         f"systemd-run --unit={unit} --collect --property=StandardOutput=file:{COEXIST}/{unit}.log"
@@ -1038,13 +1037,13 @@ async def valid_to_both(cp: Machine, path: str, valid: bool) -> None:
 async def check_writers(cp: Machine) -> None:
     """Each store writer writes while the other runs, and each sees the other's path at once."""
     content = os.urandom(8).hex()
-    await cp.succeed(f"echo {content} > {COEXIST}/by-node")
+    await cp.files.write_text(f"{COEXIST}/by-node", f"{content}\n")
     node_path, node_s = await timed(cp, f"nix-store --store unix://{NODE_SOCKET} --add {COEXIST}/by-node")
     await valid_to_both(cp, node_path, valid=True)
     print(f"[test] the node's server added {node_path} in {node_s:.2f} s; the host's daemon holds it at once")
 
     content = os.urandom(8).hex()
-    await cp.succeed(f"echo {content} > {COEXIST}/by-host")
+    await cp.files.write_text(f"{COEXIST}/by-host", f"{content}\n")
     # Asked of the node before the host adds it: an answer it kept would now be wrong.
     expected = (await cp.succeed(f"{NIX} store add --dry-run --store daemon {COEXIST}/by-host")).stdout.strip()
     await cp.fail(f"nix-store --store unix://{NODE_SOCKET} --check-validity {expected}")
@@ -1170,7 +1169,8 @@ async def check_publish_under_gc(api: kr8s.asyncio.Api, cp: Machine, templates: 
     finally:
         await cp.files.append_text(f"{COEXIST}/stop", "")
         await cp.units.wait_ended("coexist-gc-loop", timeout=300)
-    runs = (await cp.succeed(f"grep -c '^run$' {COEXIST}/gc-loop.log")).stdout.strip()
+    runs = (await cp.files.read_text(f"{COEXIST}/gc-loop.log")).splitlines().count("run")
+    assert runs, "the collector never ran"
     pods = [p for n in names for p in await listed(Pod, api, namespace=NAMESPACE, label_selector={"job-name": n})]
     ours = {p.name for p in pods}
     failed = [

@@ -150,11 +150,10 @@ async def _lowest_memory(cp: Machine, seconds: list[int]) -> None:
 
 
 async def _reserve(cp: Machine, central: Pod) -> None:
-    await cp.succeed(
-        f"grep -v '^systemReserved' {KUBELET} > /tmp/kubelet;"
-        f" echo 'systemReserved: {{memory: {RESERVED_MIB}Mi}}' >> /tmp/kubelet;"
-        f" cat /tmp/kubelet > {KUBELET}; systemctl restart kubelet"
-    )
+    lines = (await cp.files.read_text(KUBELET)).splitlines()
+    kept = [line for line in lines if not line.startswith("systemReserved")]
+    await cp.files.write_text(KUBELET, "\n".join([*kept, f"systemReserved: {{memory: {RESERVED_MIB}Mi}}", ""]))
+    await cp.units.restart("kubelet", wait=120)
 
     async def limited() -> tuple[bool, str]:
         pods, node = await _pods_limit_mib(cp), await _node_mib(cp)
@@ -191,13 +190,10 @@ async def _check_bounds(api: kr8s.asyncio.Api, cp: Machine) -> None:
     limit = (await cp.succeed(find)).stdout.strip()
     if not limit.isdigit():
         raise MachineError(f"[cp] the builds have no memory limit: {limit!r}\n{await pod_logs(pod, 'pynixd')}")
-    pods = (
-        await cp.succeed(
-            "cd /sys/fs/cgroup/kubepods.slice; cat memory.max memory.current;"
-            " awk '/^(active|inactive)_file / { sum += $2 } END { print sum }' memory.stat"
-        )
-    ).stdout.split()
-    most, current, cache = (int(value) >> 20 for value in pods)
+    slice_ = "/sys/fs/cgroup/kubepods.slice"
+    most, current = [int(await cp.files.read_text(f"{slice_}/memory.{one}")) >> 20 for one in ("max", "current")]
+    stat = dict(line.split() for line in (await cp.files.read_text(f"{slice_}/memory.stat")).splitlines())
+    cache = (int(stat["active_file"]) + int(stat["inactive_file"])) >> 20
     print(
         f"[nixkube] the node builder {pod.name} has no privilege, and its builds a limit of {int(limit) >> 20} MiB;"
         f" all pods hold {current - cache} of {most} MiB"

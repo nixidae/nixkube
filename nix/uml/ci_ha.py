@@ -167,7 +167,7 @@ async def check_freeze(
     before = await restarts(api, name)
     cgroup = await container_cgroup(cp, name)
     started = time.monotonic()
-    await cp.succeed(f"echo 1 > {cgroup}/cgroup.freeze")
+    await cp.files.write_kernel(f"{cgroup}/cgroup.freeze", "1")
     try:
         new, address, taken = await holder(api, cp, after=epoch)
         seconds = time.monotonic() - started
@@ -183,7 +183,7 @@ async def check_freeze(
         if while_frozen is not None:
             await while_frozen(new)
     finally:
-        await cp.succeed(f"echo 0 > {cgroup}/cgroup.freeze")
+        await cp.files.write_kernel(f"{cgroup}/cgroup.freeze", "0")
 
     async def returned() -> tuple[bool, str]:
         count = await restarts(api, name)
