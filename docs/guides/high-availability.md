@@ -36,7 +36,8 @@ Then add this:
 :language: nix
 ```
 
-- Do not write the password in `conninfo`: the settings are in a ConfigMap.
+- Do not write the password in `conninfo`: everyone who can read the pods can read the
+  settings. nixkube refuses a `conninfo` with a password.
 - `/etc/nix-key/nix_ed25519` is the cluster's signing key, which is there already.
 - In this example, the pods get their access to the bucket from the cloud, as the role
   of the pod or the node. With a key, mount a Secret with the file `credentials` at
@@ -66,16 +67,16 @@ somebody changes it. The nodes and your clients use the same names as before. A
 PodDisruptionBudget keeps one pod when you drain nodes.
 
 The [node builders](../node-builders.md) and the build pods connect to the working pod
-themselves. When it does not answer for one `ttl` of the lease, 15 seconds by default, a
-node builder leaves it. The node builder then dials the Service until the other pod works.
-nixkube takes the times from `stores.local.postgres.lease.ttl` in
+themselves. When it does not answer for one `ttl` of the lease, 15 seconds by default,
+they leave it. A node builder then dials the Service until the other pod works. A build
+pod ends. nixkube takes the times from `stores.local.postgres.lease.ttl` in
 `nixkube.pynixd.controller.settings`. To choose them yourself, set `reverse_initiator` in
 `nixkube.pynixd.builder.settings`, as
 [pynixd's guide](https://nixidae.org/pynixd/guides/postgres.html#a-reverse-builder-of-the-pair)
 describes.
 
-A build pod leaves after 60 seconds, and ends. `reverse_initiator` in
-`nixkube.buildPods.podSettings` changes that time.
+A build pod takes the same `keepalive_interval` and `keepalive_count_max`, until you set
+others in `reverse_initiator` of `nixkube.buildPods.podSettings`.
 
 pynixd's [design page](https://nixidae.org/pynixd/design/kubernetes-ha-routing.html)
 has the details.

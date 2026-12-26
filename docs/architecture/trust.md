@@ -11,12 +11,16 @@ the rights below after you deploy that version.
 | create a pod in any namespace | choose store paths that the node downloads, and with a volume of CSI a flake or an expression that the node evaluates and builds |
 | create a pod or a Job in nixkube's namespace | become root on a node, and use the cluster's keys |
 | read Secrets in nixkube's namespace | log in to pynixd as a node does, and sign paths that every node accepts |
+| read pods in nixkube's namespace | read the settings of pynixd and of the node builders, which are annotations of their pods |
 | create or change a `NixOSRollout`, with `nixkube.nixosHost.enable` | choose what the NixOS nodes run, as root |
 | log in to pynixd with a key of `nixkube.pynixd.adminKeys` | add any path without a signature |
 | log in to pynixd with a key of `nixkube.pynixd.authorizedKeys` | read its store, build, and add signed paths |
 | reach port 8080 of pynixd's pod | read its store: the port serves it as a binary cache, by default with no login |
 
-So treat nixkube's namespace as you treat `kube-system`, and give the right on
+So put no secret in `nixkube.pynixd.controller.settings` or `nixkube.nodeBuilders.settings`.
+Name a file there, and mount a Secret.
+
+Treat nixkube's namespace as you treat `kube-system`, and give the right on
 `nixosrollouts` only to the administrators of the nodes.
 
 No setting of nixkube names the namespaces that may use it. When only some may, refuse

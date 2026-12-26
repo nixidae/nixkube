@@ -47,6 +47,13 @@ What changes for a person who runs nixkube.
 - New: `nixkube.pynixd.replicas = 2` runs a second pynixd that takes over when the first
   one stops. It needs a bucket and a PostgreSQL database:
   [Run two pynixd](guides/high-availability.md).
+- The settings of pynixd are part of its pod, as the annotation `nixkube/pynixd-config`.
+  So a pod of the old version that restarts during an update reads the settings of its own
+  version, and the update can finish.
+  - Everyone who can read the pods can read the settings. nixkube refuses a password in
+    the `conninfo` of a store: use `passfile=` or `PGPASSFILE`.
+  - `ConfigMap/pynixd-config` is there for the pods of the old version only. A later
+    version removes it. Do not skip this version when you update.
 - New: [a builder on every node](node-builders.md), with
   `nixkube.nodeBuilders.enable`. A build starts there without a new pod, and none
   starts on a node that is cordoned. A `NixOSRollout` waits up to 10 minutes for the
