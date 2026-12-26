@@ -66,6 +66,9 @@ What changes for a person who runs nixkube.
 - `kubectl drain --ignore-daemonsets --delete-emptydir-data` evicts build pods. Before,
   it also needed `--force`. Cluster Autoscaler may remove a node with a build pod. The
   build starts again, and this counts as no failure.
+- A build no longer waits because each builder that can take it is busy with other work.
+  To keep builds off a busy builder, set `ranking.min_schedule_score = 0` in the settings
+  of pynixd.
 - With `builder-max = 0`, central starts no probe pod on the nodes.
 - New: the annotation `nixkube.nixidae.org/delegate-cgroup` gives a container without
   privilege its own cgroup to write.
