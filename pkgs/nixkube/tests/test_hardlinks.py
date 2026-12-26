@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import os
 import shutil
 import tempfile
 import threading
-import time
 from pathlib import Path
 
 import anyio
@@ -240,36 +240,38 @@ class TestEventLoopStaysAlive:
     async def test_a_walk_on_a_slow_disk_leaves_the_loop_free(self) -> None:
         """A link costs microseconds on an idle disk and milliseconds on a busy one: sg1's nodes ran at
         18-35% IO pressure under a build burst. A checkpoint every few hundred entries then holds the loop
-        for a second. Issue nixidae/nixidae#1829."""
-        gaps: list[float] = []
-        last = [time.monotonic()]
+        for a second. Issue nixidae/nixidae#1829.
+
+        Each link here ends only after the loop ran a step, so no speed of the machine changes the answer."""
+        loop = asyncio.get_running_loop()
+        loop_thread = threading.get_ident()
+        on_the_loop: list[str] = []
+        without_a_step: list[str] = []
         real_link = Path.hardlink_to
 
-        def slow_link(self: Path, target: Path) -> None:
-            time.sleep(0.002)
+        def held_link(self: Path, target: Path) -> None:
+            if threading.get_ident() == loop_thread:
+                on_the_loop.append(self.name)
+            else:
+                stepped = threading.Event()
+                loop.call_soon_threadsafe(stepped.set)
+                if not stepped.wait(60):
+                    without_a_step.append(self.name)
             real_link(self, target)
-
-        async def watch() -> None:
-            while True:
-                await anyio.sleep(0.005)
-                now = time.monotonic()
-                gaps.append(now - last[0])
-                last[0] = now
 
         with tempfile.TemporaryDirectory() as tmpdir, pytest.MonkeyPatch.context() as patch:
             src_dir = Path(tmpdir) / "src"
             src_dir.mkdir()
             for i in range(_YIELD_EVERY * 2):
                 (src_dir / f"f{i:05d}").write_text("x")
-            patch.setattr(Path, "hardlink_to", slow_link)
+            patch.setattr(Path, "hardlink_to", held_link)
+            dst = Path(tmpdir) / "dst"
+            await hardlink_closure({src_dir}, dst)
+            linked = len(list((dst / "src").iterdir()))
 
-            async with anyio.create_task_group() as pump:
-                pump.start_soon(watch)
-                await hardlink_closure({src_dir}, Path(tmpdir) / "dst")
-                gaps.append(time.monotonic() - last[0])
-                pump.cancel_scope.cancel()
-
-        assert max(gaps) < 0.1, f"the loop stood still for {max(gaps):.2f}s"
+        assert linked == _YIELD_EVERY * 2
+        assert not on_the_loop, f"{len(on_the_loop)} links ran on the loop's thread"
+        assert not without_a_step, "the loop ran no step while a link was held"
 
 
 class TestWhichSideWasMissing:
