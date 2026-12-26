@@ -478,6 +478,23 @@ in
         # holds the public half beside the private key.
         ssh_admin_keys = [ "/etc/ssh-key/id_ed25519.pub" ];
       })
+      # A frozen or lost holder answers nothing and closes nothing: a builder then leaves it one ttl later, about when
+      # the standby takes over, and dials the new holder. At pynixd's 15 s x 4 it came 60 s late
+      # (nixidae/nixidae#2216). Until the takeover the Service refuses each dial, and the doubling wait between them
+      # (60 s at most) grew to 32 s by then, measured: so the wait stays under a third of the ttl as well.
+      # 15 is pynixd's own ttl.
+      (lib.mkIf ha (
+        let
+          ttl = localStore.postgres.lease.ttl or 15;
+        in
+        lib.mapAttrsRecursive (n: v: lib.mkDefault v) {
+          reverse_initiator = {
+            keepalive_interval = ttl / 3.0;
+            keepalive_count_max = 3;
+            reconnect_max_delay = ttl / 3.0;
+          };
+        }
+      ))
       config.nixkube.pynixd.settings
     ];
 

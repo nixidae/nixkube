@@ -39,6 +39,9 @@ KILLED = 15.0
 """The lease's `ttl`: a standby takes no lease of a holder that renewed less than this ago."""
 TAKEOVER = 60.0
 """Longer than the lease's `ttl` plus `grace` (25 s by default) and a pod's start."""
+REDIAL = KILLED + 5
+"""A node builder leaves a silent holder one `ttl` after it froze, before the takeover; then one dial. At pynixd's own
+keepalive, 15 s x 4, it came 60 s after the takeover (nixidae/nixidae#2216)."""
 
 type Manifest = dict[str, Any]
 
@@ -232,9 +235,10 @@ async def check_node_builder_takeover(
 ) -> None:
     """A build runs on a node builder while its central pod freezes. nixidae/nixidae#2198.
 
-    The builder's SSH connection to the frozen pod stays open: neither end sends anything. The thawed pod exits, its
-    connections close, and the builder ends that pod's build and registers at the new holder. The client, a plain Nix
-    on `ssh-ng`, loses its session with the old pod; a pynixd client asks again (docs/design/upgrade-handover.md).
+    The builder's SSH connection to the frozen pod stays open, and the frozen pod answers no keepalive. nixkube sets
+    the builder's keepalive from the lease's `ttl`, so the builder ends the link and that pod's build, and registers
+    at the new holder soon after the takeover. The client, a plain Nix on `ssh-ng`, loses its session with the old
+    pod; a pynixd client asks again (docs/design/upgrade-handover.md).
     """
     builders = await node_builders(api)
     if not builders:
@@ -275,7 +279,7 @@ async def check_node_builder_takeover(
             f"[test] node builders: at the takeover {len(seen['registered'])} of {len(builders)} had registered at"
             f" {new}, and {seen["running"]} processes of the frozen pod's build ran"
         )
-        await until(f"every node builder registers at {new}", lambda: all_at(new), TAKEOVER * 2, cp)
+        await until(f"every node builder registers at {new}", lambda: all_at(new), REDIAL, cp)
         print(
             f"[test] node builders: every builder registered at {new} {time.monotonic() - taken:.1f} s after it took over"
         )
@@ -284,19 +288,8 @@ async def check_node_builder_takeover(
             count = await sleeping(vms, marker)
             return count == 0, f"{count} builds"
 
-        await until("the frozen pod's build ends on its node builder", ended, TAKEOVER * 2, cp)
+        await until("the frozen pod's build ends on its node builder", ended, REDIAL, cp)
         print(f"[test] node builders: the frozen pod's build ended {time.monotonic() - taken:.1f} s after the takeover")
-    # Where the minute went: the frozen pod's end, and each builder's dials, by the clock of the logs.
-    for name, previous, events in [
-        (first, True, ("lease_lost_exiting", "server_shutting_down", "lease_released")),
-        *[(b, False, ("reverse_initiator_connecting", "reverse_initiator_connected")) for b in sorted(builders)],
-    ]:
-        pod = await Pod.get(name, namespace=NAMESPACE, api=api)
-        lines = [line async for line in pod.logs(previous=previous)]
-        found = [line for line in lines if any(f'"{event}"' in line for event in events)]
-        print(f"[test] node builders: {name}{' (before its restart)' if previous else ''}: " + " | ".join(found[-6:]))
-        if previous and lines:
-            print(f"[test] node builders: {name}'s last line before its restart: {lines[-1][:300]}")
     ((code, said),) = client
     print(f"[test] node builders: the plain Nix client of the frozen pod exited {code}: {said.strip()[-300:]}")
     await check_node_build(api, cp, settings, "after the takeover")

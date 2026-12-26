@@ -885,6 +885,40 @@ let
       assert (lib.head pair).whenUnsatisfiable == "DoNotSchedule";
       pkgs.runCommand "ha-pair-spreads-over-nodes" { } "echo ok > $out";
 
+    # Behind a pair, a builder and a build pod leave a silent holder one lease ttl after it went quiet.
+    haBuildersLeaveASilentHolder =
+      let
+        initiators =
+          replicas:
+          let
+            resources =
+              (kubenixInstance {
+                module.nixkube = {
+                  nodeBuilders.enable = true;
+                  pynixd = {
+                    inherit replicas;
+                    controller.settings.stores.local = lib.optionalAttrs (replicas > 1) {
+                      bucket = { };
+                      postgres.lease.ttl = 9;
+                    };
+                  };
+                };
+              }).config.kubernetes.resources.nixkube;
+            initiator =
+              configMap:
+              (builtins.fromJSON resources.ConfigMap.${configMap}.data."config.json").reverse_initiator or { };
+          in
+          map initiator [
+            "builder-config"
+            "nixkube-node-builder"
+          ];
+      in
+      assert lib.all (
+        one: one.keepalive_interval == 3.0 && one.keepalive_count_max == 3 && one.reconnect_max_delay == 3.0
+      ) (initiators 2);
+      assert lib.all (one: !(one ? keepalive_interval)) (initiators 1);
+      pkgs.runCommand "ha-builders-leave-a-silent-holder" { } "echo ok > $out";
+
     /*
       Only the node's nix.conf names a `store`.
 
@@ -2348,6 +2382,7 @@ let
         pynixdTakesEverySetting
         haPairRoutesEveryPort
         haPairSpreadsOverNodes
+        haBuildersLeaveASilentHolder
         buildPodsToggle
         nodeBuildersShape
         onlyTheNodeNamesAStore
