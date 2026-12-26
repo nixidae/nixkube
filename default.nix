@@ -998,6 +998,33 @@ let
       assert stores "builder" == [ ];
       pkgs.runCommand "only-the-node-names-a-store" { } "echo ok > $out";
 
+    # `nixkube.nixConfig` reaches each nix.conf whole, and a role's own lines come after it: in nix.conf the last wins.
+    sharedNixConfigReachesEveryPod =
+      let
+        inherit
+          ((kubenixInstance {
+            module.nixkube = {
+              pynixd.enable = true;
+              nixConfig.extraOptions = "keep-outputs = true";
+              node.nixConfig.extraOptions = "keep-outputs = false";
+            };
+          }).config.kubernetes.resources.nixkube
+          )
+          ConfigMap
+          ;
+        lines =
+          name:
+          lib.filter (lib.hasPrefix "keep-outputs ") (lib.splitString "\n" ConfigMap.${name}.data."nix.conf");
+      in
+      assert
+        lines "nix-node" == [
+          "keep-outputs = true"
+          "keep-outputs = false"
+        ];
+      assert lines "pynixd" == [ "keep-outputs = true" ];
+      assert lines "builder" == [ "keep-outputs = true" ];
+      pkgs.runCommand "shared-nix-config-reaches-every-pod" { } "echo ok > $out";
+
     /*
       Every `appstarter-init` is exempt from NRI injection, and the exemption
       names it.
@@ -2439,6 +2466,7 @@ let
         buildPodsToggle
         nodeBuildersShape
         onlyTheNodeNamesAStore
+        sharedNixConfigReachesEveryPod
         pynixdProbesSurviveAPush
         sourcesAreLocked
         presentationChartIsCurrent

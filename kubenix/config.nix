@@ -9,7 +9,8 @@
 let
   cfg = config.nixkube;
   readConfigurationFile = import ./readConfigurationFile.nix;
-
+  # Before a role's own lines: in nix.conf the last of two lines wins.
+  sharedLines = lib.mkBefore cfg.nixConfig.extraOptions;
 in
 {
   config = lib.mkIf cfg.enable {
@@ -76,8 +77,15 @@ in
             extra-trusted-public-keys = pynixdKeys;
           })
         ];
-      pynixd.builder.nixConfig.settings = cfg.nixConfig.settings;
-      pynixd.controller.nixConfig.settings = cfg.nixConfig.settings;
+      node.nixConfig.extraOptions = sharedLines;
+      pynixd.builder.nixConfig = {
+        inherit (cfg.nixConfig) settings;
+        extraOptions = sharedLines;
+      };
+      pynixd.controller.nixConfig = {
+        inherit (cfg.nixConfig) settings;
+        extraOptions = sharedLines;
+      };
     };
     kubernetes.resources.${cfg.namespace} = {
       ConfigMap.nix-node = {

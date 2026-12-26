@@ -160,7 +160,11 @@ in
       };
     };
     nixConfig = lib.mkOption {
-      description = "Shared nix.conf defaults inherited by node, pynixd controller, and builder.";
+      description = ''
+        Shared nix.conf defaults inherited by node, pynixd controller, and builder.
+
+        Lines of `extraOptions` come after all `settings`, so one there also wins over the `settings` of a role.
+      '';
       type = (import ./nixOptions.nix) {
         pkgs = curPkgs;
         nix = config.nixkube.nix.package;

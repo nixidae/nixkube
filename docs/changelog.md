@@ -115,6 +115,8 @@ What changes for a person who runs nixkube.
   `nixkube.pynixd.controller.settings`, `nixkube.pynixd.builder.settings`, `nixkube.nodeBuilders.settings`,
   `nixkube.node.pynixd.settings` and `nixkube.buildPods.podSettings` before you update.
   `allow_unknown_store_settings = true` beside `stores` skips them with a warning.
+- `nixkube.nixConfig.extraOptions` reaches each `nix.conf`. Before, it had no effect: look at
+  what yours says before you update.
 - `nixkube.cache` is `nixkube.pynixd`. The old name works, with a warning.
 - `nixkube.pynixd.builder.daemon` is gone. A builder runs no Nix daemon, and
   needs `nixkube.buildPods.enable` for its sandbox.
