@@ -1,7 +1,7 @@
 # A build runs on a node builder
 
-With `nixkube.nodeBuilders.enable`, each node has a pod that waits for builds. This
-page follows one build through that pod. It starts when a client asks pynixd for a
+With `nixkube.nodeBuilders.enable`, each node where a build can make its sandbox has a
+pod that waits for builds. This page follows one build through that pod. It starts when a client asks pynixd for a
 build, and ends when the outputs are in pynixd's store. On the way, it shows why the
 pods beside the build do not pay for it.
 
@@ -227,7 +227,7 @@ An update keeps the node. A cordon says that the node may go, and another rule h
 | What fails | What happens |
 | --- | --- |
 | The builder's pod disappears | Its builds go back to pynixd's queue. This counts as no failure of the build. |
-| pynixd restarts, or [a second pynixd](../guides/high-availability.md) takes over | The builder connects again within a minute after pynixd serves again. It can take a minute longer when the old pynixd went silent, as on a node that lost its network. Each build starts again when its client asks again. |
+| pynixd restarts, or [a second pynixd](../guides/high-availability.md) takes over | The builder connects again within a minute after pynixd serves again. It can take a minute longer when the old pynixd went silent, as on a node that lost its network. With two pynixd, it takes some seconds after the takeover. Each build starts again when its client asks again. |
 | The builder cannot reach the Kubernetes API | The placeholder keeps its last request, and the builds go on. |
 | The builder's container has no writable cgroup | The builds have no common limit. The log of the builder has `memory_floor_off`. |
 | The kubelet's limit for all pods is not visible | The floor counts the memory of the node only. The log has `memory_floor_shared_limit_missing`. |

@@ -198,7 +198,7 @@ in
 
           With it, a build that writes too much finds its own volume full, and not the node's disk. Builds also give way
           when other volumes on the same disk wait. A node needs room for two: an update starts the new pod beside the
-          old one. The store of a new pod is empty, as it is without this option.
+          old one. The store of a new pod holds what the builder runs, and no input of a build.
         '';
         example = "60Gi";
       };

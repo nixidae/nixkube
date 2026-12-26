@@ -1,7 +1,8 @@
 # Annotations and attributes
 
 A test in nixkube fails when an annotation, a volume attribute or a node label
-of the code is not on this page. It does not check the `nixkube/TARGET` names.
+of the node program is not on this page. It does not check the `nixkube/TARGET` names,
+nor what pynixd writes.
 
 ## Annotations of a pod
 
@@ -61,6 +62,14 @@ nixkube sets these labels.
 | `nixkube/userns` | `true` when a build pod can make Nix's sandbox. The annotation `nixkube/userns-error` has the reason when it cannot. |
 | `nixkube/nri-store` | `true` when NRI on the node serves `store-volume`. |
 | `nixkube/build-runner` | `true` on each node where nixkube's NRI plugin runs. |
+| `nixkube/probed` | `true` after pynixd ran a test build on the node, for its builder pods. |
+
+pynixd also writes two annotations on a node:
+
+| Annotation | Meaning |
+| --- | --- |
+| `nixkube.nixidae.org/builds` | On a cordoned node with a node builder: [how many builds still run there](node-builders.md#restart-or-remove-a-node). |
+| `nixkube/features` | The features that the test build found, with commas between them. |
 
 ## Labels of the cluster's keys
 

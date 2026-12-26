@@ -66,12 +66,16 @@ somebody changes it. The nodes and your clients use the same names as before. A
 PodDisruptionBudget keeps one pod when you drain nodes.
 
 The [node builders](../node-builders.md) and the build pods connect to the working pod
-themselves. When it does not answer for one `ttl` of the lease, 15 seconds by default,
-they leave it. A node builder then dials the Service until the other pod works. A build
-pod ends. nixkube takes the times from `stores.local.postgres.lease.ttl` in `nixkube.pynixd.controller.settings`. To
-choose them yourself, set `reverse_initiator` in `nixkube.pynixd.builder.settings`, as
+themselves. When it does not answer for one `ttl` of the lease, 15 seconds by default, a
+node builder leaves it. The node builder then dials the Service until the other pod works.
+nixkube takes the times from `stores.local.postgres.lease.ttl` in
+`nixkube.pynixd.controller.settings`. To choose them yourself, set `reverse_initiator` in
+`nixkube.pynixd.builder.settings`, as
 [pynixd's guide](https://nixidae.org/pynixd/guides/postgres.html#a-reverse-builder-of-the-pair)
 describes.
+
+A build pod leaves after 60 seconds, and ends. `reverse_initiator` in
+`nixkube.buildPods.podSettings` changes that time.
 
 pynixd's [design page](https://nixidae.org/pynixd/design/kubernetes-ha-routing.html)
 has the details.

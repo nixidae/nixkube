@@ -1,7 +1,7 @@
 # A builder on every node
 
-With `nixkube.nodeBuilders.enable`, each node runs one builder pod that stays. A
-build starts there at once. A [build pod](build-pods.md) starts for one build, and
+With `nixkube.nodeBuilders.enable`, each node that [can](#what-a-node-needs) runs one
+builder pod that stays. A build starts there at once. A [build pod](build-pods.md) starts for one build, and
 costs seconds before that build begins. [Where Nix builds run in
 Kubernetes](https://nixidae.org/pynixd/design/kubernetes-builds.html) compares the
 two, with measurements.
@@ -14,6 +14,20 @@ two, with measurements.
 ```
 
 Build pods stay on. A build that does not fit on a node's builder goes to one.
+
+## What a node needs
+
+- **The label `nixkube/userns` with the value `true`.** nixkube sets it where a build
+  can make its sandbox. A node with `false` gets no node builder, and its annotation
+  `nixkube/userns-error` says why. When only some nodes have a node builder, set
+  `nixkube.buildPods.lastResort = false`.
+- **No taint, or one that `nixkube.node.tolerations` tolerates.**
+- **NRI in the container runtime, and cgroup v2.** Without them the builds have no common
+  memory limit, and the log of the builder has `memory_floor_off`.
+- **Kubernetes 1.33**, which can change the memory request of a pod that runs. On an older
+  version the scheduler does not see the memory of the builds.
+- **Linux 6.9**, to free page cache without swapping programs out. On an older kernel, the
+  kernel chooses.
 
 ## What runs on a node
 
@@ -112,8 +126,8 @@ nixkube.nodeBuilders.volume = {
 ## Limits
 
 - The inputs of a build come from central to the pod's own store. The first build on a
-  node waits for them, and later builds find them there. A new pod starts with an
-  empty store.
+  node waits for them, and later builds find them there. A new pod starts with
+  none of them.
 - Without [a volume of its own](#a-volume-for-the-store), the store is on the node's disk, in a CSI volume, and
   so are the build directories. Kubernetes does not count them as the pod's storage, and gives them no limit. A
   build that runs can fill the disk.

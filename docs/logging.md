@@ -1,7 +1,7 @@
 # Logs
 
-nixkube writes its log to the output of its pods, one JSON object on each line. The
-field `logger` names the part that wrote the line. `nixkube.loggingConfig` sets the
+The node pods of nixkube write their log to their output, one JSON object on each line.
+The field `logger` names the part that wrote the line. `nixkube.loggingConfig` sets the
 format and the level of each part:
 
 ```nix
@@ -21,12 +21,16 @@ that is not in `loggers`, such as the Kubernetes client, has the level of
 Only the pods of the node DaemonSet read `nixkube.loggingConfig`. Others have a setting
 of their own, or none:
 
-| Pod | Level |
-| --- | --- |
-| pynixd's central | `log_level` in `nixkube.pynixd.controller.settings` |
-| Node builders | `log_level` in `nixkube.nodeBuilders.settings` |
-| Build pods | `log_level` in `nixkube.buildPods.podSettings` |
-| The controllers of `NixOSRollout` and `NixKubeBundle` | none: they write each line |
+| Pod | Level | Format |
+| --- | --- | --- |
+| pynixd's central | `log_level` in `nixkube.pynixd.controller.settings` | JSON, with no `logger` |
+| Builder pods | `log_level` in `nixkube.pynixd.builder.settings` | JSON, with no `logger` |
+| Node builders | `log_level` in `nixkube.nodeBuilders.settings`, else that of the builder pods | JSON, with no `logger` |
+| Build pods | `log_level` in `nixkube.buildPods.podSettings` | that of pynixd |
+| The controllers of `NixOSRollout` and `NixKubeBundle` | none: they write each line | text |
+
+The level of pynixd is `WARNING` by default. `log_level` in `nixkube.pynixd.settings` sets
+it for the central, the builder pods and the node builders together.
 
 ## The loggers of a node
 

@@ -62,6 +62,21 @@ These apply only with `nixkube.buildPods.enable`.
 | cgroup v2 with a delegated memory controller | Optional for per-build cgroups (`build_cgroups_off`). pynixd's pressure monitor requires cgroup v2. |
 | A CNI that enforces NetworkPolicy | Optional in effect. The policy limits a build pod to two ports of central (`ssh` and `reverse`) and the cluster DNS. With `buildPods.runner`, a runner pod can also reach ports 443 and 6443, for the API server. Without enforcement the pod's network is open. |
 
+### Node builders
+
+These apply only with `nixkube.nodeBuilders.enable`, and in addition to those of the build
+pods.
+
+| needs | without it |
+| --- | --- |
+| The label `nixkube/userns=true` on the node | The node gets no node builder. |
+| NRI, and cgroup v2 | The builds have no common memory limit. Log: `memory_floor_off`. |
+| Kubernetes 1.33 (`pods/resize`) | The placeholder pod keeps its first request, so the scheduler does not see the memory of the builds. |
+| Linux 6.9 (`swappiness=` in `memory.reclaim`) | The kernel can swap out other programs to make room. |
+| PriorityClasses -1 and -3 | Required. nixkube makes them. |
+
+### The runner template
+
 The runner template needs the NRI items below, and an NRI with containerd/nri
 193a7fdfa4 (after v0.12.5) to remove variables. Without that fix the build
 sees the eight `KUBERNETES_*` variables and `HOSTNAME`. The plugin labels each

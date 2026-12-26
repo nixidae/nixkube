@@ -24,7 +24,14 @@ in
   options.nixkube = {
     enable = lib.mkEnableOption "nixkube";
     undeploy = lib.mkOption {
-      description = "When true, removes all nixkube Kubernetes resources on the next apply.";
+      description = ''
+        Remove nixkube from the nodes. Set `nixkube.enable = false` with it.
+
+        Remove the pods that use nixkube first. A privileged DaemonSet, `nixkube-cleanup`, then
+        deletes the store at `nixkube.hostMountPath` and the seccomp profile of the build pods on
+        each node. The other objects of nixkube go when your apply prunes. Turn this option off
+        afterwards, to remove the DaemonSet.
+      '';
       type = lib.types.bool;
       default = false;
     };

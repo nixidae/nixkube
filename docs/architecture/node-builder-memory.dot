@@ -37,5 +37,5 @@ digraph node_builder_memory {
   kubelet -> other [lhead = cluster_pods, label = "  sets the limit\l"];
   scheduler -> room [style = dashed, label = "  reads the request\l"];
   pynixd -> room [constraint = false];
-  pynixd -> a [lhead = cluster_builds, label = "  sets the limit,\l  twice a second\l"];
+  pynixd -> a [lhead = cluster_builds, label = "  sets the limit,\l  ten times a second\l"];
 }

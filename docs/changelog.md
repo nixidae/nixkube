@@ -104,8 +104,8 @@ What changes for a person who runs nixkube.
   before you update. Without it, the node pods restart again and again, and no pod
   gets a store. nixkube does not work on a version before 1.30.
 - pynixd refuses a setting inside `stores` that it does not know, and its pod then does
-  not start. Look for misspelt names in `nixkube.pynixd.controller.settings`,
-  `nixkube.pynixd.builder.settings`, `nixkube.nodeBuilders.settings`,
+  not start. Look for misspelt names in `nixkube.pynixd.settings`,
+  `nixkube.pynixd.controller.settings`, `nixkube.pynixd.builder.settings`, `nixkube.nodeBuilders.settings`,
   `nixkube.node.pynixd.settings` and `nixkube.buildPods.podSettings` before you update.
   `allow_unknown_store_settings = true` beside `stores` skips them with a warning.
 - `nixkube.cache` is `nixkube.pynixd`. The old name works, with a warning.
@@ -115,6 +115,8 @@ What changes for a person who runs nixkube.
   `nix-daemon`.
 
 ## 0.5.0, 2026-03-06
+
+This version has no release tag.
 
 - New: [NRI](guides/nri.md). An annotation or a store path in the command gives
   a container its store, with no volume.

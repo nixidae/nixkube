@@ -125,6 +125,15 @@ these names is there without the label, the job changes nothing and fails.
 | The cluster's SSH key | The node pods, pynixd, the builder pods, the NixOS controller and its jobs | They log in to each other with it, and know each other by it. |
 | The cluster's signing key | The node pods and pynixd | A node signs the paths that it copies to pynixd, and trusts this signature. |
 
+With `nixkube.deploySecrets = false` there is no job, and you make three objects in
+nixkube's namespace yourself:
+
+| Object | Its keys |
+| --- | --- |
+| `Secret/ssh-key` | `id_ed25519`: a private key in the format of OpenSSH. `id_ed25519.pub`: its public key. |
+| `ConfigMap/ssh-dynauth` | `authorized_keys`: the line of `id_ed25519.pub`. `ssh_known_hosts`: `*`, a space, and the same line. |
+| `Secret/nix-key` | `nix_ed25519`: the output of `nix key generate-secret`. `nix_ed25519.pub`: what `nix key convert-secret-to-public` makes of it. |
+
 pynixd knows two sorts of clients. An *untrusted* client can read, build, and add
 paths that have a trusted signature. A *trusted* one can also add paths with no
 signature. Your keys go in `nixkube.pynixd.authorizedKeys` (untrusted) or
