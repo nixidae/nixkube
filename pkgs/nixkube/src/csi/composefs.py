@@ -315,7 +315,7 @@ def _probe(where: Path) -> Verdict:
             listing = os.listdir(target)
             content = (target / "probe").read_bytes() if "probe" in listing else b""
         finally:
-            subprocess.run(["umount", str(target)], check=False, capture_output=True)
+            _libc.umount2(os.fsencode(target), MNT_DETACH)
         if probe_root_is_exact(listing, content):
             return Verdict(ok=True, why="one file, read through the image", final=True)
         return Verdict(ok=False, why=f"the root shows {sorted(listing)}: no data-only lower layers", final=True)
