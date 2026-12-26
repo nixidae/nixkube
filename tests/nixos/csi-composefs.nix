@@ -62,7 +62,7 @@ let
     async def main() -> None:
         results: dict = {"available": await composefs.available()}
         image = await composefs.build_image(
-            {primary}, primary, Path("/var/csi/gcroots/vol/composefs"), []
+            {primary}, primary, Path("/var/csi/gcroots/vol/composefs")
         )
         results["image"] = str(image)
         for readonly in (True, False):
