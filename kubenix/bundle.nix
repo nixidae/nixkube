@@ -29,6 +29,7 @@ let
   matchLabels = cfg.matchLabels // {
     "app.kubernetes.io/component" = "bundles";
   };
+  loggingHash = builtins.hashString "sha256" (builtins.toJSON cfg.loggingConfig);
   storePathPattern = "^/nix/store/[0-9a-z]{32}-[^/]+(/.*)?$";
   strings = {
     type = "array";
@@ -259,6 +260,8 @@ in
           selector.matchLabels = matchLabels;
           template = {
             metadata.labels = labels;
+            # The controller reads the file at its start alone.
+            metadata.annotations.configHash = loggingHash;
             spec = {
               serviceAccountName = name;
               containers = lib.mkNamedList {
@@ -286,6 +289,7 @@ in
                       mountPath = "/nix";
                       subPath = "nix";
                     };
+                    nix-config.mountPath = "/etc/nix";
                   };
                 };
               };
@@ -295,6 +299,7 @@ in
                   readOnly = true;
                   volumeAttributes = storeVolumeAttributes;
                 };
+                nix-config.configMap.name = "nix-node";
               };
             };
           };

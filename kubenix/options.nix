@@ -549,8 +549,8 @@ in
     };
     loggingConfig = lib.mkOption {
       description = ''
-        What the pods of the node DaemonSet log. pynixd does not read it: set `log_level` in
-        its own settings.
+        What the pods of the node DaemonSet and the controllers of `NixOSRollout` and `NixKubeBundle`
+        log. pynixd does not read it: set `log_level` in its own settings.
       '';
       default = { };
       type = lib.types.submodule {

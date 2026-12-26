@@ -42,6 +42,7 @@ let
   };
 
   group = "nixkube.nixidae.org";
+  loggingHash = builtins.hashString "sha256" (builtins.toJSON cfg.loggingConfig);
 
   str = {
     type = "string";
@@ -424,6 +425,8 @@ in
           selector.matchLabels = matchLabels;
           template = {
             metadata.labels = labels;
+            # The controller reads its log settings at its start alone.
+            metadata.annotations.configHash = loggingHash;
             spec = {
               serviceAccountName = name;
               containers = lib.mkNamedList {

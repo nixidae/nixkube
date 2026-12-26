@@ -26,6 +26,7 @@ from kr8s import ALL, NotFoundError, ServerError
 from kr8s.asyncio.objects import APIObject, new_class
 
 from .constants import NIXKUBE_REGISTRY_PORT
+from .log_config import configure_logging, read_logging_config
 from .nri.bundle import GROUP, KIND, PLURAL, VERSION, WATCHED, Owner, Watched, owner_patch, referenced
 
 if TYPE_CHECKING:
@@ -140,4 +141,5 @@ async def run() -> None:
 
 
 def main() -> None:
+    configure_logging(read_logging_config() or {})
     anyio.run(run, backend="asyncio")

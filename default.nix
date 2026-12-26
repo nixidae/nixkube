@@ -1058,6 +1058,36 @@ let
       assert lib.intersectAttrs pressure rendered.stores.local.pressure == pressure;
       pkgs.runCommand "node-builder-settings-merge" { } "echo ok > $out";
 
+    # The controllers read `nixkube.loggingConfig` at their start, from the file that `src/log_config.py` names.
+    controllersReadTheLoggingConfig =
+      let
+        deployments =
+          level:
+          (kubenixInstance {
+            module.nixkube = {
+              nixosHost.enable = true;
+              loggingConfig.loggers."nixkube.bundles".level = level;
+            };
+          }).config.kubernetes.resources.nixkube.Deployment;
+        names = [
+          "nixkube-bundles"
+          "nixkube-nixos-rollout"
+        ];
+        template = level: name: (deployments level).${name}.spec.template;
+        byName = name: lib.findFirst (entry: entry.name == name) { };
+        readsIt =
+          name:
+          let
+            inherit (template "INFO" name) spec;
+          in
+          (byName "nix-config" spec.volumes).configMap.name == "nix-node"
+          && (byName "nix-config" (lib.head spec.containers).volumeMounts).mountPath == "/etc/nix";
+        hash = level: name: (template level name).metadata.annotations.configHash;
+      in
+      assert lib.all readsIt names;
+      assert lib.all (name: hash "INFO" name != hash "DEBUG" name) names;
+      pkgs.runCommand "controllers-read-the-logging-config" { } "echo ok > $out";
+
     /*
       Every `appstarter-init` is exempt from NRI injection, and the exemption
       names it.
@@ -2501,6 +2531,7 @@ let
         onlyTheNodeNamesAStore
         sharedNixConfigReachesEveryPod
         nodeBuilderSettingsMerge
+        controllersReadTheLoggingConfig
         pynixdProbesSurviveAPush
         sourcesAreLocked
         presentationChartIsCurrent

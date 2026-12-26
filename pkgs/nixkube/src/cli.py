@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
-import json
 import logging
-import sys
 from pathlib import Path
-from typing import TypedDict
 
 import anyio
 import anyio.to_thread
@@ -37,6 +34,7 @@ from .constants import (
 )
 from .csi.server import csi_serve
 from .gc_task import gc_loop
+from .log_config import LOGGING_CONFIG, configure_logging, read_logging_config
 from .migrate import migrate
 from .nix import get_current_system
 from .nri.server import nri_serve
@@ -44,68 +42,6 @@ from .retire import retire_loop
 from .startup import run_setup
 from .store_server import supervise_store_server
 from .supervision import supervised
-
-
-def configure_structlog(renderer: str = "json") -> None:
-    """Configure structlog with stdlib integration and chosen renderer.
-
-    Sets up a shared processor chain for both structlog and stdlib loggers
-    (third-party libraries like kr8s, grpclib). The ProcessorFormatter routes
-    all log records through structlog processors so output format is uniform
-    regardless of source.
-
-    Args:
-        renderer: "json" (default, for production/Kubernetes) or "console" (for dev)
-    """
-    shared_processors: list[structlog.types.Processor] = [
-        structlog.contextvars.merge_contextvars,
-        structlog.stdlib.add_logger_name,
-        structlog.stdlib.add_log_level,
-        structlog.stdlib.PositionalArgumentsFormatter(),
-        structlog.processors.StackInfoRenderer(),
-    ]
-
-    if renderer == "console":
-        # Auto-detect colors: use ANSI only when stdout is a real terminal.
-        # In a Kubernetes container stdout is a pipe (isatty=False), so colors are
-        # disabled and the output stays plain text — safe for log aggregators and
-        # copy-paste. Colors are enabled automatically when running in a local terminal.
-        final_renderer: structlog.types.Processor = structlog.dev.ConsoleRenderer(colors=sys.stdout.isatty())
-    elif renderer == "logfmt":
-        # Logfmt: key=value pairs on a single line, human-readable and machine-parseable.
-        final_renderer = structlog.processors.LogfmtRenderer()
-    else:
-        # JSON (default). No asctime — Kubernetes captures stdout with its own timestamps.
-        # default=str converts non-serializable types (e.g. Path values) to strings.
-        final_renderer = structlog.processors.JSONRenderer(default=str)
-
-    structlog.configure(
-        processors=[*shared_processors, structlog.stdlib.ProcessorFormatter.wrap_for_formatter],
-        logger_factory=structlog.stdlib.LoggerFactory(),
-        wrapper_class=structlog.stdlib.BoundLogger,
-        cache_logger_on_first_use=True,
-    )
-
-    # ConsoleRenderer formats exceptions natively; ExceptionRenderer is only
-    # needed for machine-readable formats (json/logfmt) to serialize exc_info.
-    pre_render: list[structlog.types.Processor] = (
-        [] if renderer == "console" else [structlog.processors.ExceptionRenderer()]
-    )
-
-    formatter = structlog.stdlib.ProcessorFormatter(
-        foreign_pre_chain=shared_processors,
-        processors=[
-            structlog.stdlib.ProcessorFormatter.remove_processors_meta,
-            *pre_render,
-            final_renderer,
-        ],
-    )
-
-    handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(formatter)
-    root_logger = logging.getLogger()
-    root_logger.handlers.clear()
-    root_logger.addHandler(handler)
 
 
 def log_effective_log_config(renderer: str) -> None:
@@ -163,16 +99,6 @@ def store_loops(*, host_store: bool) -> frozenset[str]:
     return frozenset({"store-server", "gc"})
 
 
-class LoggerLevel(TypedDict, total=False):
-    level: str
-
-
-class LoggingConfig(TypedDict, total=False):
-    renderer: str
-    loggers: dict[str, LoggerLevel]
-    root: LoggerLevel
-
-
 async def async_main() -> None:
     """Run one-shot setup, then supervise the store server, GC, CSI, and NRI concurrently.
 
@@ -186,35 +112,16 @@ async def async_main() -> None:
     with backoff. That is what the group buys over `asyncio.gather`, which
     propagates the first exception and leaves its siblings running.
     """
-    config: LoggingConfig = {}
-    # `anyio.Path`, not `pathlib.Path`: `open()` in an async function blocks
-    # the event loop. It costs nothing here, since nothing else is running
-    # yet, but the rule is worth keeping whole -- this is the only place in
-    # the service that reads a file from async code.
-    logging_config_path = anyio.Path("/etc/nix/logging.json")
-    config_present = await logging_config_path.exists()
-
-    if config_present:
-        config = json.loads(await logging_config_path.read_text())
-
-    renderer = config.pop("renderer", "json")
-    configure_structlog(renderer)
-
-    # Apply per-logger levels from config
-    for name, settings in config.get("loggers", {}).items():
-        if isinstance(settings, dict) and "level" in settings:
-            logging.getLogger(name).setLevel(settings["level"])
-
-    root_level = config.get("root", {}).get("level", "WARNING")
-    logging.getLogger().setLevel(root_level)
+    config = await anyio.to_thread.run_sync(read_logging_config)
+    configure_logging(config or {})
 
     logger = structlog.get_logger("nixkube")
-    if config_present:
-        logger.info("logging_config_loaded", path=str(logging_config_path))
+    if config is not None:
+        logger.info("logging_config_loaded", path=str(LOGGING_CONFIG))
     else:
-        logger.info("logging_config_fallback", path=str(logging_config_path))
+        logger.info("logging_config_fallback", path=str(LOGGING_CONFIG))
 
-    log_effective_log_config(renderer)
+    log_effective_log_config((config or {}).get("renderer", "json"))
     log_effective_app_config()
 
     logger.info("nri_plugin", enabled=NRI_ENABLED)

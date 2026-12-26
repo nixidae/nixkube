@@ -115,6 +115,8 @@ What changes for a person who runs nixkube.
   `nixkube.pynixd.controller.settings`, `nixkube.pynixd.builder.settings`, `nixkube.nodeBuilders.settings`,
   `nixkube.node.pynixd.settings` and `nixkube.buildPods.podSettings` before you update.
   `allow_unknown_store_settings = true` beside `stores` skips them with a warning.
+- The controllers of `NixOSRollout` and `NixKubeBundle` write JSON, as the node pods do, and
+  take their levels from [`nixkube.loggingConfig`](logging.md).
 - `nixkube.nixConfig.extraOptions` reaches each `nix.conf`. Before, it had no effect: look at
   what yours says before you update.
 - Two modules can each set a part of `nixkube.nodeBuilders.settings`. Before, one of them

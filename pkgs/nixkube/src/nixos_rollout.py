@@ -59,6 +59,7 @@ from .kube_docs import (
     rollout_doc,
     secret_doc,
 )
+from .log_config import configure_logging, read_logging_config
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -1139,6 +1140,7 @@ class Controller:
 
 
 def main() -> None:
+    configure_logging(read_logging_config() or {})
     controller = Controller(
         namespace=os.environ["NAMESPACE"],
         revert_delay=int(os.environ["REVERT_DELAY"]),
