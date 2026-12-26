@@ -54,7 +54,7 @@ from nixkube_uml import (
 )
 from src.event_reason import EventReason
 from vivarium_k8s import KUBE_DNS, KUBE_PROXY, bring_up, kubeconfig_path, until
-from vivarium_runner import Machine, Machines
+from vivarium_runner import Machine, MachineError, Machines
 
 
 async def check_store_split(api: kr8s.asyncio.Api, cp: Machine, nixos: bool) -> None:
@@ -173,8 +173,9 @@ async def check_fence(api: kr8s.asyncio.Api) -> None:
 
 # `nixkube.nodeBuilds`: what a node runs, and what one namespace of it runs.
 NODE_BUILDS, NAMESPACE_BUILDS = 8, 4
+CROWD = "one of a crowd"
 # Evaluates for minutes and builds nothing. The number makes each one another expression.
-SLOW_EXPR = """
+SLOW_EXPR = f"""# {CROWD}
 builtins.foldl' (sum: outer: builtins.foldl' (a: b: a + b) (sum + outer) (builtins.genList (x: x) 100000))
   %d (builtins.genList (x: x) 1000000)
 """
@@ -214,6 +215,22 @@ async def mount_notes(api: kr8s.asyncio.Api, namespace: str) -> str:
     return "\n".join(str(raw(e).get("message")) for e in await listed(Event, api, namespace=namespace))
 
 
+async def evaluators(cp: Machine, marker: str) -> int:
+    """How many evaluators on the node run an expression that holds *marker*.
+
+    By the expression, because every evaluator has the same command: the kubelet mounts a failed volume again after
+    0.5 s, so the namespace beside the crowd has an evaluator too.
+    """
+    found = 0
+    for process in await cp.processes():
+        for word in process["cmdline"].split():
+            if word.endswith("/expr.nix"):
+                # Gone since the list was read: not one that runs.
+                with contextlib.suppress(MachineError):
+                    found += marker in await cp.files.read_text(f"/proc/{process['pid']}/root{word}")
+    return found
+
+
 async def check_build_share(api: kr8s.asyncio.Api, cp: Machine) -> None:
     """A namespace that asks for more expression builds than a node runs does not hold another one's back.
 
@@ -227,8 +244,8 @@ async def check_build_share(api: kr8s.asyncio.Api, cp: Machine) -> None:
     try:
 
         async def full() -> tuple[bool, str]:
-            running = await cp.count_processes("/expr.nix")
-            return running >= NAMESPACE_BUILDS, f"{running} evaluators run"
+            running = await evaluators(cp, CROWD)
+            return running >= NAMESPACE_BUILDS, f"{running} evaluators of the crowd run"
 
         await until("the crowd's builds run", full, 60, cp)
         started = time.monotonic()
@@ -239,8 +256,9 @@ async def check_build_share(api: kr8s.asyncio.Api, cp: Machine) -> None:
 
         await until("another namespace's build has a turn", served, 45, cp)
         print(f"[test] another namespace had its turn after {time.monotonic() - started:.1f} s")
-        running = await cp.count_processes("/expr.nix")
-        assert running <= NAMESPACE_BUILDS, f"the crowd runs {running} evaluators, and its share is {NAMESPACE_BUILDS}"
+        running, others = await evaluators(cp, CROWD), await evaluators(cp, TURN)
+        print(f"[test] the crowd runs {running} evaluators, and the other namespace {others}")
+        assert running == NAMESPACE_BUILDS, f"the crowd runs {running} evaluators, and its share is {NAMESPACE_BUILDS}"
 
         async def told() -> tuple[bool, str]:
             notes = await mount_notes(api, crowd)
