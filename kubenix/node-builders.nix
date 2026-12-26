@@ -21,6 +21,7 @@
   config,
   lib,
   csiPkgs,
+  curPkgs,
   ekn,
   nixkubeLib,
   ...
@@ -212,7 +213,7 @@ in
       };
     };
     settings = lib.mkOption {
-      type = lib.types.attrs;
+      inherit (curPkgs.formats.json { }) type;
       default = { };
       description = "pynixd settings of these builders, over those of `nixkube.pynixd.builder.settings`.";
       example.log_level = "DEBUG";

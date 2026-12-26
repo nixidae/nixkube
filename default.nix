@@ -1025,6 +1025,39 @@ let
       assert lines "builder" == [ "keep-outputs = true" ];
       pkgs.runCommand "shared-nix-config-reaches-every-pod" { } "echo ok > $out";
 
+    # Two modules that each set one of the node builders' settings.
+    nodeBuilderSettingsMerge =
+      let
+        pressure = {
+          swap_hold = null;
+          yield_disk_ms = 10;
+        };
+        one = name: {
+          nixkube.nodeBuilders.settings.stores.local.pressure.${name} = pressure.${name};
+        };
+        inherit
+          ((kubenixInstance {
+            module.imports = [
+              {
+                nixkube = {
+                  buildPods.builds = true;
+                  nodeBuilders.enable = true;
+                };
+              }
+              (one "swap_hold")
+              (one "yield_disk_ms")
+            ];
+          }).config.kubernetes.resources.nixkube
+          )
+          DaemonSet
+          ;
+        rendered =
+          builtins.fromJSON
+            DaemonSet.nixkube-node-builder.spec.template.metadata.annotations."nixkube/pynixd-config";
+      in
+      assert lib.intersectAttrs pressure rendered.stores.local.pressure == pressure;
+      pkgs.runCommand "node-builder-settings-merge" { } "echo ok > $out";
+
     /*
       Every `appstarter-init` is exempt from NRI injection, and the exemption
       names it.
@@ -2467,6 +2500,7 @@ let
         nodeBuildersShape
         onlyTheNodeNamesAStore
         sharedNixConfigReachesEveryPod
+        nodeBuilderSettingsMerge
         pynixdProbesSurviveAPush
         sourcesAreLocked
         presentationChartIsCurrent

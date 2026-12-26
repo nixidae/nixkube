@@ -117,6 +117,9 @@ What changes for a person who runs nixkube.
   `allow_unknown_store_settings = true` beside `stores` skips them with a warning.
 - `nixkube.nixConfig.extraOptions` reaches each `nix.conf`. Before, it had no effect: look at
   what yours says before you update.
+- Two modules can each set a part of `nixkube.nodeBuilders.settings`. Before, one of them
+  won with no message. Two lists for one setting are joined, and two different values for one
+  setting are an error.
 - `nixkube.cache` is `nixkube.pynixd`. The old name works, with a warning.
 - `nixkube.pynixd.builder.daemon` is gone. A builder runs no Nix daemon, and
   needs `nixkube.buildPods.enable` for its sandbox.
