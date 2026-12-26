@@ -41,9 +41,9 @@ Then add this:
 - `/etc/nix-key/nix_ed25519` is the cluster's signing key, which is there already.
 - In this example, the pods get their access to the bucket from the cloud, as the role
   of the pod or the node. With a key, mount a Secret with the file `credentials` at
-  `/data/var/nixkube/root/.aws`, and set `bootSubstituters = [ ]`. The init container
-  does not have the key, so it cannot read the bucket (nixidae/nixidae#2243). It takes
-  pynixd from the public caches, or else the older one from its image.
+  `/data/var/nixkube/root/.aws`, with `extraVolumes` and `extraVolumeMounts` of
+  `nixkube.pynixd`. The init container gets the same mount, because it takes pynixd's
+  programs from the bucket.
 
 **The pair starts with an empty store.** It does not take the paths that your pynixd
 has now.

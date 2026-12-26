@@ -76,7 +76,7 @@ that reached nixkube, the log of the node pod has it too:
 | Message | What to do |
 | --- | --- |
 | `No such file or directory` | The container has no socket. Look at the annotation `nixkube.nixidae.org/store-requests`: it must have the name of this container. |
-| `Connection refused` | nixkube does not listen, for example while its pod on the node restarts. Try again. When only a pattern such as `nested-*` allows the namespace, nixkube does not listen again after that restart: restart the container (nixidae/nixidae#2076). |
+| `Connection refused` | nixkube does not listen, for example while its pod on the node restarts. Try again. |
 | `Permission denied` | Run the command as the user of the container. |
 | `'...' is not a store path` | Name the store path itself, not a file in it. |
 | `Failed to substitute ... requested paths` | See the next section. |
@@ -151,6 +151,12 @@ nixkube.node.criSocket = "/run/containerd/containerd.sock";
 
 For CRI-O, it is `/run/crio/crio.sock`. Some distributions have the socket in another
 place.
+
+## An init container ends with status 2
+
+`which this appstarter does not read: the image is older than the module that deployed it`
+in the log of the container `appstarter-init` says that `nixkube.images.nix` names an image
+from before your version of nixkube. Remove your own value, or name a newer image.
 
 ## Look at the node
 

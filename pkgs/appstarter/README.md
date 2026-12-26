@@ -62,3 +62,8 @@ update stops at the first such node (nixidae/nixidae#1220). It keeps serving.
 
 `run` writes two for the application it starts: `APPSTARTER_WANTED_STORE_PATH`
 and `APPSTARTER_RUNNING_STORE_PATH`.
+
+Both modes end with status 2 when the pod sets an `APPSTARTER_` variable that is not
+listed here, and the error names it. The module that writes the pod and the image come
+from different builds, so the image can be too old to read a new variable
+(nixidae/nixidae#2242). A changed meaning of a known variable is not noticed.

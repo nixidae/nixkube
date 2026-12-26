@@ -52,8 +52,19 @@ What changes for a person who runs nixkube.
   version, and the update can finish.
   - Everyone who can read the pods can read the settings. nixkube refuses a password in
     the `conninfo` of a store: use `passfile=` or `PGPASSFILE`.
-  - `ConfigMap/pynixd-config` is there for the pods of the old version only. A later
-    version removes it. Do not skip this version when you update.
+  - `ConfigMap/pynixd-config` is gone. **From a version before 26 December 2026, update in
+    two steps.** First deploy
+    [this version](https://github.com/nixidae/nixkube/tree/8ef48bbf6903f531c32a90ff22e2f930aaff3c6c),
+    the last one with the ConfigMap, and wait until the new pynixd runs. Without this step,
+    a pod of the old version that restarts during the update does not start again, and
+    the update stops there.
+- A pynixd with its store in a bucket does not start when its database did not write that
+  bucket, for example after somebody made the bucket again:
+  [the whole store in a bucket](https://nixidae.org/pynixd/guides/s3.html#the-whole-store-in-a-bucket).
+- The init container of pynixd has the `nixkube.pynixd.extraVolumeMounts` too, so it can
+  read a bucket that needs a key. Delete `bootSubstituters = [ ]` if you set it for that.
+- `nixkube.images.nix` must be as new as your nixkube. An image that is too old for a
+  setting now stops the pod with an error that names it, and does not ignore the setting.
 - New: [a builder on every node](node-builders.md), with
   `nixkube.nodeBuilders.enable`. A build starts there without a new pod, and none
   starts on a node that is cordoned. A `NixOSRollout` waits up to 10 minutes for the
