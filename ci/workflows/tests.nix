@@ -342,7 +342,8 @@ ghalib.evalWorkflow {
     */
     test-qemu = {
       runs-on = "ubuntu-latest";
-      timeout-minutes = 60;
+      # A green run takes 56 minutes, and a slower runner needs more.
+      timeout-minutes = 90;
       ghanix = guest;
       steps = [
         {
