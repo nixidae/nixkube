@@ -107,7 +107,7 @@ class _Node:
         await until(f"vm.swappiness and lru_gen are {wanted}", there, seconds, self.cp)
 
     async def swapped_out(self) -> int:
-        return int((await self.cp.succeed("awk '/^pswpout/ { print $2 }' /proc/vmstat")).stdout) // 256
+        return (await self.cp.memory.counters())["pswpout"] // 256
 
 
 async def _pod(node: _Node, script: str) -> Pod:

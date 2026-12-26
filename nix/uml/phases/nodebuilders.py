@@ -173,7 +173,7 @@ async def _reserve(cp: Machine, central: Pod) -> None:
 
 
 async def _node_mib(cp: Machine) -> int:
-    return (await cp.meminfo())["MemTotal"] // 1024
+    return (await cp.memory.info())["MemTotal"] // 1024
 
 
 async def _pods_limit_mib(cp: Machine) -> int:
