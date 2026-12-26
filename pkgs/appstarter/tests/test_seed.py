@@ -82,6 +82,27 @@ def test_a_failed_fetch_with_no_fallback_fails(tmp_path: Path, monkeypatch: pyte
     assert config.State.read(tmp_path) is None
 
 
+def test_a_bucket_central_refuses_the_image_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """nixidae/nixidae#1930: the image's pynixd is older than the bucket it would serve."""
+    monkeypatch.setenv("PYNIXD_ENABLED", "false")
+    monkeypatch.setenv("APPSTARTER_SUBSTITUTERS", "s3://central?endpoint=http://rgw")
+    copied: list[str] = []
+
+    def refuse(*_args: object) -> None:
+        raise store.StoreError("no substituter that can build it")
+
+    monkeypatch.setattr(store, "build", refuse)
+    monkeypatch.setattr(store, "copy", lambda target, *_args: copied.append(target))
+
+    with caplog.at_level(logging.INFO, logger="appstarter.init"):
+        assert seed.run("/nix/store/wanted", "/nix/store/image", tmp_path) == 1
+    assert copied == []
+    assert config.State.read(tmp_path) is None
+    assert "s3://central?endpoint=http://rgw" in caplog.text
+
+
 def test_only_an_unreachable_pynixd_is_asked_twice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A pynixd that answered will not have the path a minute later."""
     monkeypatch.setenv("PYNIXD_ENABLED", "true")
