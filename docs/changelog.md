@@ -130,6 +130,9 @@ What changes for a person who runs nixkube.
   needs `nixkube.buildPods.enable` for its sandbox.
 - `nixkube.node.storeServer = "pynixd"` is refused. Use `pynixd-daemonless` or
   `nix-daemon`.
+- **A NixOS rollout no longer halts on a node that has just booted.** Its switch or boot Job waits for pynixd to
+  answer before it copies the new system, for `nixkube.nixosHost.storeWaitSeconds` at most. Before, one failed name
+  lookup halted the rollout.
 
 ## 0.5.0, 2026-03-06
 

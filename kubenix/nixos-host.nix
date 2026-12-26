@@ -66,6 +66,7 @@ in
                 TOPLEVEL.value = "";
                 FETCH_FROM.value = "";
                 REVERT_DELAY.value = toString cfg.nixosHost.revertDelay;
+                STORE_WAIT_SECONDS.value = toString cfg.nixosHost.storeWaitSeconds;
               };
               securityContext.privileged = true;
               # A plain list, not mkNamedList: that keys a mount by its

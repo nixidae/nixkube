@@ -21,6 +21,7 @@ import selectors
 import shutil
 import subprocess
 import sys
+import time
 from enum import StrEnum
 from pathlib import Path
 from typing import Final
@@ -58,6 +59,7 @@ POD_ENV: Final = Path("/nix/var/result")
 # opened through /proc/1.
 NAMESPACES: Final = ("cgroup", "ipc", "uts", "net", "pid", "mnt")
 BOOT_PARTS: Final = ("kernel", "initrd", "kernel-modules")
+STORE_RETRY_SECONDS: Final = 5.0
 
 
 class SwitchError(Exception):
@@ -89,6 +91,37 @@ def copy_argv(source: str, paths: list[str]) -> list[str]:
         HOST_STORE,
         *paths,
     ]
+
+
+def store_answers(store: str) -> bool:
+    """Connect to `store` and nothing else, so that its error is about the connection."""
+    argv = ["nix", "--extra-experimental-features", "nix-command", "store", "info", "--store", store]
+    return subprocess.run(argv, check=False, stdout=subprocess.DEVNULL).returncode == 0
+
+
+def fetch(source: str, paths: list[str], wait: float) -> None:
+    """Copy `paths` from `source` to the host, waiting up to `wait` seconds for `source` to answer.
+
+    A node that has just booted runs this before its pod network reaches the
+    cluster DNS (#1952), and pynixd restarts. A copy that fails while the
+    store answers is a real failure. Nothing has touched the host yet, so the
+    copy is safe to repeat; the Job is not.
+    """
+    deadline = time.monotonic() + wait
+    while True:
+        # A poll: nothing tells a pod that a name resolves.
+        while not store_answers(source):
+            if time.monotonic() + STORE_RETRY_SECONDS > deadline:
+                raise SwitchError(f"{source} did not answer for {wait:g} s")
+            print(f"{source} does not answer; trying again in {STORE_RETRY_SECONDS:g} s", flush=True)
+            time.sleep(STORE_RETRY_SECONDS)
+        try:
+            run(*copy_argv(source, paths))
+        except subprocess.CalledProcessError:
+            if store_answers(source):
+                raise
+        else:
+            return
 
 
 def readlink(path: Path) -> str | None:
@@ -352,7 +385,7 @@ def main() -> None:
         # From the pod's own store: the CSI driver put it there to run it.
         run(*copy_argv("local", [me]))
         if fetch_from and action in (Action.SWITCH, Action.BOOT):
-            run(*copy_argv(fetch_from, [toplevel]))
+            fetch(fetch_from, [toplevel], float(os.environ["STORE_WAIT_SECONDS"]))
         termination = TERMINATION_LOG.open("w")
         enter_host()
         realise(me, SELF_ROOT)

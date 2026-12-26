@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import subprocess
 import threading
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from src.nixos_switch import (
     boot_parts_changed,
     copy_argv,
     enter_host,
+    fetch,
     journal_lines,
     store_path,
 )
@@ -31,6 +33,54 @@ def test_copy_goes_to_the_hosts_daemon() -> None:
     assert argv[argv.index("--from") + 1] == "ssh-ng://nix@pynixd"
     assert argv[argv.index("--to") + 1] == HOST_STORE
     assert argv[-1] == "/nix/store/abc-system"
+
+
+class _Nix:
+    """`nix store info` answers from the `answers`-th try on; `nix copy` exits with `copies` in turn."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, answers: list[bool], copies: list[int]) -> None:
+        self.answers, self.copies, self.clock = answers, copies, 0.0
+        monkeypatch.setattr("src.nixos_switch.subprocess.run", self.run)
+        monkeypatch.setattr("src.nixos_switch.time.monotonic", lambda: self.clock)
+        monkeypatch.setattr("src.nixos_switch.time.sleep", self.sleep)
+
+    def sleep(self, seconds: float) -> None:
+        self.clock += seconds
+
+    def run(self, argv: list[str], *, check: bool, **_: object) -> subprocess.CompletedProcess[str]:
+        code = self.copies.pop(0) if "copy" in argv else int(not self.answers.pop(0))
+        if check and code:
+            raise subprocess.CalledProcessError(code, argv)
+        return subprocess.CompletedProcess(argv, code)
+
+
+STORE = "ssh-ng://nix@pynixd"
+
+
+def test_a_copy_waits_for_a_store_that_does_not_answer_yet(monkeypatch: pytest.MonkeyPatch) -> None:
+    nix = _Nix(monkeypatch, answers=[False, False, True], copies=[0])
+    fetch(STORE, ["/nix/store/abc-system"], 600)
+    assert nix.copies == []
+
+
+def test_a_copy_cut_by_a_restart_of_the_store_runs_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    nix = _Nix(monkeypatch, answers=[True, False, False, True], copies=[1, 0])
+    fetch(STORE, ["/nix/store/abc-system"], 600)
+    assert nix.copies == []
+
+
+def test_a_copy_that_fails_while_the_store_answers_is_not_repeated(monkeypatch: pytest.MonkeyPatch) -> None:
+    nix = _Nix(monkeypatch, answers=[True, True], copies=[1, 0])
+    with pytest.raises(subprocess.CalledProcessError):
+        fetch(STORE, ["/nix/store/abc-system"], 600)
+    assert nix.copies == [0]
+
+
+def test_a_store_that_never_answers_ends_the_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    nix = _Nix(monkeypatch, answers=[False] * 10, copies=[0])
+    with pytest.raises(SwitchError, match="did not answer for 20 s"):
+        fetch(STORE, ["/nix/store/abc-system"], 20)
+    assert nix.copies == [0]
 
 
 def _system(root: Path, **parts: str) -> Path:

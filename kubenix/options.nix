@@ -294,6 +294,9 @@ in
         before a build that pynixd's absence failed becomes BuildFailed.
         pynixd restarts on a nixidae bump, often in the same apply that
         changes a rollout's source.
+
+        A switch or boot Job waits as long before it copies the system from
+        pynixd: a node that has just booted may not resolve names yet.
       '';
       type = lib.types.ints.positive;
       default = 600;
