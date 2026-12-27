@@ -678,7 +678,7 @@ let
         && priority builder.priorityClassName < 0;
       assert config.stores.local.pressure.memory_floor_mb == 2048;
       # Its builds take what the node's other work leaves. The disk only with a file system of its own.
-      assert pressure.yield_cpu && pressure.reclaim_file == "/run/nixkube/node/memory.reclaim";
+      assert pressure.yield_cpu && pressure.reclaim_file == "/run/nixkube/kubepods/memory.reclaim";
       assert pressure.swap_hold.swappiness == "/run/nixkube/node/swappiness";
       assert pressure.yield_disk_ms == null && ownVolumeConfig.stores.local.pressure.yield_disk_ms == 2;
       assert

@@ -11,7 +11,8 @@ from src.nri.cgroup import (
     ALL_PODS,
     CGROUP,
     DELEGATE_ANNOTATION,
-    NODE_RECLAIM,
+    PODS_RECLAIM,
+    RECLAIM,
     SWAP_SAVED,
     all_pods,
     delegates,
@@ -52,14 +53,14 @@ def test_the_cgroup_of_all_pods(parent: str, expected: str | None) -> None:
 
 def test_the_container_reads_the_limit_of_all_pods() -> None:
     mounts = delegation_mounts(
-        "/kubepods.slice/kubepods-pod1.slice", writable={NODE_RECLAIM: f"{CGROUP}/memory.reclaim"}
+        "/kubepods.slice/kubepods-pod1.slice", writable={PODS_RECLAIM: f"{CGROUP}/kubepods.slice/memory.reclaim"}
     )
     added = {m.destination: m for m in mounts}
     limit = added[f"{ALL_PODS}/memory.max"]
     assert limit.source == f"{CGROUP}/kubepods.slice/memory.max"
     assert "ro" in limit.options
-    assert added[NODE_RECLAIM].source == f"{CGROUP}/memory.reclaim"
-    assert "rw" in added[NODE_RECLAIM].options
+    assert added[PODS_RECLAIM].source == f"{CGROUP}/kubepods.slice/memory.reclaim"
+    assert "rw" in added[PODS_RECLAIM].options
 
 
 @pytest.mark.anyio
@@ -67,8 +68,21 @@ def test_the_container_reads_the_limit_of_all_pods() -> None:
 async def test_each_file_that_it_mounts_is_there(tmp_path: Path) -> None:
     """A mount of nothing fails the container."""
     (tmp_path / "run").mkdir()
-    files = await node_files(tmp_path)
+    files = await node_files(tmp_path, "/system.slice")
     assert SWAP_SAVED.startswith("/run/"), "a reboot must take it away"
     assert SWAP_SAVED in files.values()
     assert (tmp_path / SWAP_SAVED.lstrip("/")).exists()
     assert all(Path(source).exists() for source in files.values() if source != SWAP_SAVED)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+async def test_the_container_frees_memory_of_pods_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """From the node's own file the kernel takes page cache of its services (nixidae/nixidae#2276)."""
+    (tmp_path / "run").mkdir()
+    (tmp_path / "memory.reclaim").touch()
+    monkeypatch.setattr("src.nri.cgroup.RECLAIM", str(tmp_path / "memory.reclaim"))
+    files = await node_files(tmp_path, "/kubepods.slice/kubepods-pod1.slice")
+    assert files[PODS_RECLAIM] == f"{CGROUP}/kubepods.slice/memory.reclaim"
+    assert RECLAIM not in files.values()
+    assert PODS_RECLAIM not in await node_files(tmp_path, "/system.slice")

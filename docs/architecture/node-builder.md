@@ -79,13 +79,18 @@ three files with these numbers. The floor stays free below both.
 **The builder makes room before the kernel has to swap.** Page cache counts as free memory, but the
 kernel does not take only page cache. To make room for a build, it can also swap out a service
 that did nothing for a while. So the builder makes the room first. It keeps the floor
-really free, and asks the kernel to drop page cache for it and to swap nothing. This needs
+really free, and asks the kernel to drop page cache for it and to swap nothing. The page
+cache of the builds goes first, then that of the builder itself, and that of other pods
+last. The builder asks nothing of the node's own services, such as containerd and the
+kubelet. This needs
 Linux 6.9. On an older kernel the builder says so in its log
 (`memory_floor_may_swap`), and the kernel chooses.
 
 The builder makes this room while it has no build too, because a build pod may run beside it.
 So the node does not use the memory of the floor for page cache. With a larger floor, your
-pods read more from disk.
+pods read more from disk. When a pod reads back at once what it lost, the builder waits
+before it asks the pods again: one second first, then twice as long each time, up to a
+minute.
 
 **The kernel swaps only as its last resort while builds run.** A build that writes large files
 needs memory in one piece. To get it, the kernel can swap out other programs, also when

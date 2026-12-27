@@ -23,9 +23,12 @@ ALL_PODS: Final = "/run/nixkube/kubepods"
 """Where the container finds the memory of all pods of its node: pynixd's ``pressure.shared_cgroup``."""
 MEMORY_FILES: Final = ("memory.max", "memory.current", "memory.stat")
 RECLAIM: Final = f"{CGROUP}/memory.reclaim"
-NODE_RECLAIM: Final = "/run/nixkube/node/memory.reclaim"
-"""Where the container asks the kernel to free memory of the whole node: pynixd's ``pressure.reclaim_file``. Whoever writes
-it can take page cache from every pod, and swap them out. The builds in the container do not see it."""
+PODS_RECLAIM: Final = f"{ALL_PODS}/memory.reclaim"
+"""Where the container asks the kernel to free memory of all pods: pynixd's ``pressure.reclaim_file``. Whoever writes it can
+take page cache from every pod, and swap them out. The builds in the container do not see it.
+
+Not the node's own file: the kubelet can protect the memory of all pods together, and the kernel then takes from the node's
+services alone (nixidae/nixidae#2276)."""
 SWAP_SAVED: Final = "/run/nixkube-swap-hold"
 """A file of the node with what the settings were before a builder moved them. It goes with a reboot, as they do."""
 SWAP_HOLD: Final = {
@@ -54,14 +57,18 @@ def all_pods(cgroup_parent: str) -> str | None:
     return None
 
 
-async def node_files(host_root: Path) -> dict[str, str]:
-    """The files of the node that the container writes, by where it finds them. *host_root* is the node's ``/``.
+async def node_files(host_root: Path, cgroup_parent: str) -> dict[str, str]:
+    """The files of the node that the container writes, by where it finds them. *host_root* is the node's ``/``, and
+    *cgroup_parent* the cgroup of the container's pod.
 
     Without those that this kernel lacks (``memory.reclaim`` came with Linux 5.19): a mount of nothing fails the container.
     """
     await anyio.Path(host_root / SWAP_SAVED.lstrip("/")).touch()
-    files = {NODE_RECLAIM: RECLAIM, **SWAP_HOLD}
-    return {to: source for to, source in files.items() if source == SWAP_SAVED or await anyio.Path(source).exists()}
+    files = {to: at for to, at in SWAP_HOLD.items() if at == SWAP_SAVED or await anyio.Path(at).exists()}
+    pods = all_pods(cgroup_parent)
+    if pods is not None and await anyio.Path(RECLAIM).exists():
+        files[PODS_RECLAIM] = f"{CGROUP}/{pods}/memory.reclaim"
+    return files
 
 
 def delegation_mounts(cgroup_parent: str, *, writable: Mapping[str, str]) -> list[nri_pb2.Mount]:

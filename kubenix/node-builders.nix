@@ -79,7 +79,7 @@ let
           memory_floor_mb = own.memoryFloor;
           shared_cgroup = "/run/nixkube/kubepods";
           # nixkube's NRI plugin mounts it, on a kernel that has the file.
-          reclaim_file = "/run/nixkube/node/memory.reclaim";
+          reclaim_file = "/run/nixkube/kubepods/memory.reclaim";
           swap_hold = {
             swappiness = "/run/nixkube/node/swappiness";
             lru_gen = "/run/nixkube/node/lru_gen";
