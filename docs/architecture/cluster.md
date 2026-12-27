@@ -88,7 +88,10 @@ These settings make pynixd sign, with the key that the nodes trust already:
 }
 ```
 
-pynixd does not sign the paths that it has from before.
+pynixd does not sign the paths that it has from before by itself. It signs such a
+path when a trusted client sends the path again. `ekn kubeapply` and `ekn deploy` do
+that for the paths that they need, when `ekn.assertCachedKeys` names the keys of the
+nodes: [Push the store paths](https://nixidae.org/easykubenix/guides/apply.html#push-the-store-paths).
 
 ## A build gets to a machine
 
