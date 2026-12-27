@@ -55,6 +55,13 @@ def main(argv: list[str] | None = None) -> int:
         format="%(name)s %(levelname)s %(message)s",
     )
     args = _parser().parse_args(argv)
+    if names := config.unknown(os.environ):
+        print(
+            f"appstarter {args.mode}: the pod sets {', '.join(names)}, which this appstarter does not read:"
+            " the image is older than the module that deployed it (nixidae/nixidae#2242)",
+            file=sys.stderr,
+        )
+        return 2
 
     if args.mode == "run":
         return start.run(args.program, args.argv, args.store)

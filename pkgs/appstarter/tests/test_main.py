@@ -38,3 +38,24 @@ def test_the_environment_overrides_either_prefix(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("APPSTARTER_STORE", "/mnt/store")
     assert _parse("init").store == Path("/mnt/store")
     assert _parse("run", "nixkube").store == Path("/mnt/store")
+
+
+@pytest.mark.parametrize("mode", [["init"], ["run", "nixkube"]])
+def test_a_variable_this_appstarter_does_not_read_stops_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], mode: list[str]
+) -> None:
+    """nixidae/nixidae#2242: a module newer than its image sets what the image ignores."""
+    monkeypatch.setenv("APPSTARTER_FROM_THE_FUTURE", "1")
+    assert __main__.main(mode) == 2
+    assert "APPSTARTER_FROM_THE_FUTURE, which this appstarter does not read" in capsys.readouterr().err
+
+
+def test_the_variables_a_deployment_sets_are_known(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The control: what nixkube's module and image set passes, and `init` goes on to the next check."""
+    for name in ("APPSTARTER_ROLE", "APPSTARTER_SUBSTITUTERS", "APPSTARTER_FALLBACK_CACHE", "APPSTARTER_FALLBACK_NODE"):
+        monkeypatch.setenv(name, "x")
+    monkeypatch.delenv("APPSTARTER_WANTED", raising=False)
+    assert __main__.main(["init"]) == 2
+    assert "APPSTARTER_WANTED is unset" in capsys.readouterr().err

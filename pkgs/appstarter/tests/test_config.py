@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -80,3 +82,21 @@ def test_unreadable_state_is_none_rather_than_an_error(tmp_path: Path, content: 
 
 def test_missing_state_is_none(tmp_path: Path) -> None:
     assert config.State.read(tmp_path) is None
+
+
+def _named_in_source() -> set[str]:
+    """Every ``APPSTARTER_*`` string literal in appstarter's own source, f-string parts included."""
+    root = Path(config.__file__).parent
+    names: set[str] = set()
+    for path in root.glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                names.update(re.findall(r"APPSTARTER_[A-Z_]*[A-Z]", node.value))
+    return names
+
+
+def test_every_variable_the_source_names_is_known_and_back() -> None:
+    named = _named_in_source()
+    assert named, "found no appstarter source"
+    assert named - config.KNOWN == set()
+    assert config.KNOWN - named == set()

@@ -4,8 +4,10 @@
 import json
 import os
 import platform
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Final
 
 # Written by `init` into the store it filled, and read by `run` out of the
 # same store mounted at `/nix`. It is the only thing the two modes share:
@@ -24,6 +26,39 @@ RESULT_PATH = Path("nix/var/result")
 # so its GC would take the running version. A symlink in the gcroots
 # directory is a root by itself, and its target resolves on the host.
 ROOT_DIR = Path("nix/var/nix/gcroots/appstarter")
+
+PREFIX: Final = "APPSTARTER_"
+KNOWN: Final = frozenset(
+    {
+        "APPSTARTER_BUILD_TIMEOUT",
+        "APPSTARTER_FALLBACK",
+        "APPSTARTER_LOG_LEVEL",
+        "APPSTARTER_ROLE",
+        "APPSTARTER_STORE",
+        "APPSTARTER_SUBSTITUTERS",
+        "APPSTARTER_WANTED",
+        # `run` sets these for the program it starts.
+        "APPSTARTER_RUNNING_STORE_PATH",
+        "APPSTARTER_WANTED_STORE_PATH",
+    }
+)
+"""Every variable this appstarter reads or sets. ``tests/test_config.py`` holds it to the source."""
+FALLBACK_PREFIX: Final = "APPSTARTER_FALLBACK_"
+"""The image's fallback for one role: the role is the image's data, so any suffix is known."""
+
+
+def unknown(environ: Mapping[str, str]) -> list[str]:
+    """The ``APPSTARTER_*`` variables of *environ* this appstarter does not read.
+
+    The kubenix module and the image come from different builds. When the module sets a variable that
+    the image's appstarter predates, the setting does nothing, and sg1 then booted a bucket central from
+    its image with no word of why (nixidae/nixidae#2242).
+    """
+    return sorted(
+        name
+        for name in environ
+        if name.startswith(PREFIX) and name not in KNOWN and not name.startswith(FALLBACK_PREFIX)
+    )
 
 
 def nix_system() -> str:
