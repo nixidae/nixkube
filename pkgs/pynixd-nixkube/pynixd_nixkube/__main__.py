@@ -25,6 +25,7 @@ async def _main() -> None:
     local_store = LocalSocketStoreSpec(
         store_id=StoreId("local"),
         store_path=Path("/"),
+        managed=False,
         monitor=False,
     ).to_store(str(StoreId("local")))
 
