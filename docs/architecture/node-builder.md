@@ -121,7 +121,8 @@ same share. So the builder moves two more limits over all of its builds:
   another volume takes too long, their part becomes half. Too long is more than 2 ms, and
   more than that volume usually needs while builds do almost nothing. The builder
   learns that time, and forgets it after a minute. So a volume that is always slow does
-  not hold builds back. Builds keep 5 MB/s and 20 I/Os per second.
+  not hold builds back. A long wait while builds do almost nothing does not lower their
+  part. Builds keep 5 MB/s and 20 I/Os per second.
   The kernel counts a large file as one write, and it goes to the disk as a whole. So a few
   I/Os of your pods still wait, for as long as the disk needs for such a write.
 
