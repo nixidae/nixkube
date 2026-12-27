@@ -77,9 +77,8 @@ let
         gc_target_usage = 0.7;
         pressure = {
           memory_floor_mb = own.memoryFloor;
-          shared_cgroup = "/run/nixkube/kubepods";
-          # nixkube's NRI plugin mounts it, on a kernel that has the file.
-          reclaim_file = "/run/nixkube/kubepods/memory.reclaim";
+          # nixkube's NRI plugin mounts its files.
+          others_cgroup = "/run/nixkube/kubepods";
           swap_hold = {
             swappiness = "/run/nixkube/node/swappiness";
             lru_gen = "/run/nixkube/node/lru_gen";

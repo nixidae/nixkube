@@ -20,11 +20,11 @@ DELEGATE_ANNOTATION: Final = "nixkube.nixidae.org/delegate-cgroup"
 
 CGROUP: Final = "/sys/fs/cgroup"
 ALL_PODS: Final = "/run/nixkube/kubepods"
-"""Where the container finds the memory of all pods of its node: pynixd's ``pressure.shared_cgroup``."""
+"""Where the container finds the memory of all pods of its node: pynixd's ``pressure.others_cgroup``."""
 MEMORY_FILES: Final = ("memory.max", "memory.current", "memory.stat")
 RECLAIM: Final = f"{CGROUP}/memory.reclaim"
 PODS_RECLAIM: Final = f"{ALL_PODS}/memory.reclaim"
-"""Where the container asks the kernel to free memory of all pods: pynixd's ``pressure.reclaim_file``. Whoever writes it can
+"""Where the container asks the kernel to free memory of all pods. Whoever writes it can
 take page cache from every pod, and swap them out. The builds in the container do not see it.
 
 Not the node's own file: the kubelet can protect the memory of all pods together, and the kernel then takes from the node's

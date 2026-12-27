@@ -31,7 +31,7 @@ in
         stores.local.pressure = {
           yield_cpu = false;
           yield_disk_ms = null;
-          reclaim_file = null;
+          others_cgroup = null;
           swap_hold = null;
         };
       }
