@@ -936,13 +936,6 @@ in
           "nix.conf" = readConfigurationFile packageRef.enabled cfg.pynixd.builder.nixConfig.nixConf;
         };
       };
-      # Read by no pod of this revision. A pod of an older revision mounts it, and the StatefulSet makes such a pod
-      # again when one goes during the rollout to this revision: without the ConfigMap it never starts, and the rollout
-      # stops there. It goes with nixidae/nixidae#2222.
-      ConfigMap.pynixd-config = {
-        metadata.labels = pynixdLabels;
-        data."config.json" = builtins.toJSON cfg.pynixd.controller.settings;
-      };
       ConfigMap.builder-config = {
         metadata.labels = builderLabels;
         data = {
