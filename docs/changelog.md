@@ -23,6 +23,9 @@ What changes for a person who runs nixkube.
   also give way on the disk, and cannot fill the node's disk.
   The builder's container has only the Linux capabilities that it needs, and what it saves about the
   node cannot fill the node's memory.
+- **Node builders can build into the store of a NixOS host**, with `nixkube.nodeBuilders.hostStore.enable`. A node then
+  holds each path once, and builds can use KVM. The builder is privileged for that, so read
+  [what the host then trusts](architecture/trust.md#a-node-builder-on-the-hosts-store) first. It is off by default.
 - The old name nix-csi is gone from what you write:
   - **CSI driver:** write `driver: nixkube` for `nix.csi.store`, and replace each
     pod that uses the old name **before you update**. The kubelet cannot unmount a

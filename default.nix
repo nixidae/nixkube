@@ -734,6 +734,80 @@ let
         nativeBuildInputs = [ pkgs.pynixd-nixkube.venv ];
       } "python3 ${./nix/check_builder_settings.py} $configPath > $out";
 
+    /*
+      A node builder on the host's store is privileged. So it has one path of the host, no process of it, and nothing that
+      deletes from that store. nixidae/nixidae#2310.
+    */
+    nodeBuildersOnHostShape =
+      let
+        instance =
+          nixkube:
+          (kubenixInstance {
+            module.nixkube = lib.recursiveUpdate {
+              hostStore.enable = true;
+              buildPods = {
+                enable = true;
+                builds = true;
+              };
+              nodeBuilders = {
+                enable = true;
+                hostStore.enable = true;
+              };
+            } nixkube;
+          }).config;
+        resources = nixkube: (instance nixkube).kubernetes.resources.nixkube.DaemonSet;
+        on = resources { };
+        builder = on.nixkube-node-builder.spec.template.spec;
+        main = lib.head builder.containers;
+        config = templateSettings on.nixkube-node-builder;
+        hostPaths = map (v: v.hostPath.path) (lib.filter (v: v ? hostPath) builder.volumes);
+        mountOf =
+          path: lib.findFirst (m: m.mountPath == path) (throw "no mount at ${path}") main.volumeMounts;
+        withVolume = resources { nodeBuilders.volume.size = "20Gi"; };
+        withVolumePod = withVolume.nixkube-node-builder.spec.template.spec;
+        refused =
+          nixkube: text:
+          lib.any (a: !a.assertion && lib.hasInfix text a.message) (instance nixkube).assertions;
+      in
+      assert main.securityContext == { privileged = true; };
+      assert
+        !(builder.hostPID or false) && !(builder.hostNetwork or false) && !(builder.hostIPC or false);
+      assert hostPaths == [ "/nix" ];
+      # A mount that a build makes must not reach the host.
+      assert !((mountOf "/nix") ? mountPropagation) && !((mountOf "/nix") ? subPath);
+      # What it runs is on the volume that nixkube roots, and nothing of it is written below the host's /nix.
+      assert lib.head main.command == "/nixkube/var/result/bin/tini" && (mountOf "/nixkube").readOnly;
+      assert lib.all (m: m.mountPath == "/nix" || !lib.hasPrefix "/nix/" m.mountPath) main.volumeMounts;
+      assert config.stores.local.nix_config.build_dir == (mountOf "/build").mountPath + "/nix";
+      assert builder.nodeSelector == { "nixkube/host" = "nixos"; };
+      assert on.nixkube-node-builder-room.spec.template.spec.nodeSelector == builder.nodeSelector;
+      assert config.stores.local.pressure.yield_disk_ms == null;
+      assert (templateSettings withVolume.nixkube-node-builder).stores.local.pressure.yield_disk_ms == 2;
+      assert
+        (lib.findFirst (v: v.name == "build") { } withVolumePod.volumes)
+        .ephemeral.volumeClaimTemplate.spec.resources.requests.storage == "20Gi"
+        && !(withVolumePod ? initContainers);
+      assert refused {
+        hostStore.enable = false;
+      } "nodeBuilders.hostStore.enable needs nixkube.hostStore.enable";
+      assert refused {
+        pynixd.controller.settings.stores.local = {
+          type = "local-socket";
+          enforce_sandbox = false;
+        };
+      } "refuses enforce_sandbox = false";
+      assert refused {
+        nodeBuilders.settings.stores.local.enforce_sandbox = false;
+      } "refuses enforce_sandbox = false";
+      assert refused {
+        buildPods.podSettings.stores.local.enforce_sandbox = false;
+      } "refuses enforce_sandbox = false";
+      pkgs.runCommand "node-builders-on-host-shape" {
+        config = builtins.unsafeDiscardStringContext (builtins.toJSON config);
+        passAsFile = [ "config" ];
+        nativeBuildInputs = [ pkgs.pynixd-nixkube.venv ];
+      } "python3 ${./nix/check_builder_settings.py} $configPath > $out";
+
     pynixdTakesEverySetting = import ./nix/settings-check-tests.nix {
       inherit lib pkgs kubenixInstance;
     };
@@ -2157,6 +2231,33 @@ let
           ];
         };
 
+        # Node builders on the store of their host, privileged. `cp` has KVM and `worker` has none. The host needs
+        # nested virtualization, so by hand only. nixidae/nixidae#2310.
+        #
+        #     NIXKUBE_UML_PHASES=cluster,deploy,hostbuilders \
+        #       nix run --file . internal.umlMatrix.qemu-containerd-hostbuilders.driver -- --out ./o
+        qemu-containerd-hostbuilders = pkgs.callPackage ./nix/uml {
+          inherit sources umlImages;
+          manifest = kubenixInstance {
+            module.imports = [
+              ./kubenix/ci
+              ./nix/uml/manifest.nix
+              ./nix/uml/host-builders.nix
+            ];
+          };
+          matrixCell = {
+            backend = "qemu";
+            cri = "containerd";
+            kata = false;
+            nested = true;
+          };
+          attrPath = [
+            "internal"
+            "umlMatrix"
+            "qemu-containerd-hostbuilders"
+          ];
+        };
+
         # What the builds of a node builder leave to a pod and to a service of the node, with the store on a volume of
         # its own. nixidae/nixidae#2208.
         #
@@ -2523,6 +2624,7 @@ let
         podConfigRefusesSecrets
         buildPodsToggle
         nodeBuildersShape
+        nodeBuildersOnHostShape
         onlyTheNodeNamesAStore
         sharedNixConfigReachesEveryPod
         nodeBuilderSettingsMerge

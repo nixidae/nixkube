@@ -36,7 +36,8 @@ Build pods stay on. A build that does not fit on a node's builder goes to one.
 | `nixkube-node-builder` | -1 | It registers at pynixd's central and builds. |
 | `nixkube-node-builder-room` | -3 | It does nothing. Its memory request is what the builds on this node hold. |
 
-The builder has no privilege and no volume from the host. nixkube's NRI plugin gives
+The builder has no privilege and no volume from the host, unless it builds
+[into the store of the host](#the-store-of-the-host). nixkube's NRI plugin gives
 it [its own cgroup to write](annotations.md), so it can limit its builds, and four files of the node that keep
 your programs out of swap.
 
@@ -124,6 +125,36 @@ nixkube.nodeBuilders.volume = {
   room for one volume the new pod waits for ever.
 - The volume starts as a copy of what the builder runs, so a new pod needs some seconds more.
 
+## The store of the host
+
+On a node that shares the store of its NixOS host, a builder with a store of its own copies most of what the host
+already has. Let it build into the host's store:
+
+```nix
+nixkube = {
+  hostStore.enable = true;
+  nodeBuilders.hostStore.enable = true;
+};
+```
+
+- **A node holds each path once.** What the host has is there for a build, and the output of a build is there for the
+  host and for the pods of the node.
+- **The builder is privileged.** The sandbox is the only wall around a build, as on a machine with a Nix daemon. A build
+  that escapes is root on the node, and on a control-plane node it reaches the whole cluster.
+  [What nixkube trusts](architecture/trust.md#a-node-builder-on-the-hosts-store) says whom the host then trusts.
+- **It runs only on nodes whose host runs NixOS**, which have the label `nixkube/host=nixos`. The other nodes get no node
+  builder. When you have such nodes, set `nixkube.buildPods.lastResort = false`.
+- **Builds can use KVM.** On a node whose `/dev/kvm` works, the builder offers `kvm`, and only a build that requires it
+  gets the device. So a cluster can run NixOS VM tests. Turn it off with `nixkube.nodeBuilders.hostStore.kvm = false`.
+- **A build can ask for `uid-range`**, and is then root over 65536 user ids of its own. If the host's nix.conf sets
+  `start-id` or `id-count`, set the same values in `nixkube.pynixd.builder.nixConfig.settings`. With other values, the host
+  and the builder can give two builds the same ids.
+- **The builder never collects garbage.** The host does, or the node pod with `nixkube.hostStore.gc.enable`. Paths that a
+  build uses stay. A node with less than `nixkube.nodeBuilders.hostStore.minFree` MiB free gets no new build.
+- **Build directories are apart from the store**, on the node's disk by default. With `nixkube.nodeBuilders.volume`,
+  they get a volume of their own, and builds give way there when other volumes on the same disk wait. What a build
+  writes to its outputs goes to the host's store, with no limit on its speed.
+
 ## How far builds give way
 
 A build always costs the node a little: a busy processor or disk answers later. The defaults
@@ -156,7 +187,7 @@ nixkube.nodeBuilders.settings.developer.trace = [ "yielding" ];
 
 ## Limits
 
-- The inputs of a build come from central to the pod's own store. The first build on a
+- Without [the host's store](#the-store-of-the-host), the inputs of a build come from central to the pod's own store. The first build on a
   node waits for them, and later builds find them there. A new pod starts with
   none of them.
 - Without [a volume of its own](#a-volume-for-the-store), the store is on the node's disk, in a CSI volume, and

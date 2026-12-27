@@ -272,7 +272,11 @@ let
     ++ lib.optional kata "kata";
 
   cpFor =
-    { cri, kata }:
+    {
+      cri,
+      kata,
+      nested ? kata,
+    }:
     { config, ... }:
     {
       imports = [ cpNode ];
@@ -283,7 +287,7 @@ let
           inherit cri kata;
         };
       };
-      vivarium.nestedVirtualization = kata;
+      vivarium.nestedVirtualization = nested;
     };
 
   # "kubelet restarts,runtime" to `-k "kubelet-restarts or runtime"`,
@@ -325,7 +329,9 @@ vivarium.mkTest (
     backend = if matrixCell != null then matrixCell.backend else config.resolved.backend.value;
     cri = if matrixCell != null then matrixCell.cri else config.resolved.cri.value;
     kata = if matrixCell != null then matrixCell.kata else config.resolved.kata.value == "1";
+    nested = matrixCell.nested or kata;
     hostStore = manifest.config.nixkube.hostStore.enable;
+    hostBuilders = manifest.config.nixkube.nodeBuilders.hostStore.enable;
     nodeBuilders = manifest.config.nixkube.nodeBuilders.enable;
     builderVolumes = lib.optional (
       manifest.config.nixkube.nodeBuilders.volume.size or null != null
@@ -525,7 +531,14 @@ vivarium.mkTest (
           after = [ "workloads" ];
         };
       }
-      // lib.optionalAttrs nodeBuilders {
+      // lib.optionalAttrs hostBuilders {
+        # Node builders that write the node's own store. nixidae/nixidae#2310.
+        hostbuilders = {
+          script = ./phases/hostbuilders.py;
+          after = [ "deploy" ];
+        };
+      }
+      // lib.optionalAttrs (nodeBuilders && !hostBuilders) {
         # The builder that stays on each node. nixidae/nixidae#1544.
         nodebuilders = {
           script = ./phases/nodebuilders.py;
@@ -547,7 +560,7 @@ vivarium.mkTest (
 
     nodes.cp = {
       imports = [
-        (cpFor { inherit cri kata; })
+        (cpFor { inherit cri kata nested; })
       ]
       ++ builderVolumes
       ++ lib.optional (!erofs) {

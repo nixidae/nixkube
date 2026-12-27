@@ -16,6 +16,9 @@
 
   The container has no privilege. nixkube's NRI plugin gives it its own cgroup writable, and it builds under the
   seccomp profile of the build pods.
+
+  With `hostStore.enable` it is privileged, and builds into the store of a NixOS host (nixidae/nixidae#2310). The only path
+  of the host that it mounts is `/nix`. The CSI volume then holds what the pod runs, at `env`.
 */
 {
   config,
@@ -49,9 +52,61 @@ let
     };
   };
   key = "/etc/ssh-key/id_ed25519";
+  onHost = own.hostStore.enable;
+  # Not at `/nix`, which is the host's. `var/result` there names a path of the host's store.
+  env = "/nixkube";
+  buildVolume = "/build";
+  configDir = "/etc/builder-config";
 
-  settings = lib.recursiveUpdate cfg.pynixd.builder.settings (
-    lib.recursiveUpdate {
+  nixSettings = cfg.pynixd.builder.nixConfig.settings;
+  storeSettings =
+    if onHost then
+      {
+        # The host's store has a collector: the host's own, or the node pod's (`nixkube.hostStore.gc.enable`).
+        gc_enabled = false;
+        stores.local = {
+          # The pod sees /nix alone, and most roots of the host point to its /run and its home directories.
+          gc_elsewhere = true;
+          # A build must not see the processes of the container, which holds the cluster's key.
+          require_own_proc = true;
+          # The node pod's pynixd links what is in the store.
+          deferred_optimise = false;
+          nix_config = {
+            build_dir = "${buildVolume}/nix";
+            sandbox = "true";
+            auto_optimise_store = true;
+            # Placement reads it. It starts no collection, with `gc_elsewhere`.
+            min_free = own.hostStore.minFree * 1024 * 1024;
+            # A build gets 65536 ids of its own. The locks are in the host's /nix/var/nix, so its Nix takes others.
+            auto_allocate_uids = true;
+            experimental_features = lib.unique (
+              nixSettings.experimental-features or [ ]
+              ++ [
+                "auto-allocate-uids"
+                "cgroups"
+              ]
+            );
+            # pynixd proves `kvm` and `uid-range` with a build, and offers what it proved.
+            system_features = lib.unique (
+              nixSettings.system-features or [ ] ++ [ "uid-range" ] ++ lib.optional own.hostStore.kvm "kvm"
+            );
+          };
+        };
+      }
+    else
+      {
+        # The pod stays for days, and without these its store only grows. Below what makes the kubelet act on the same
+        # disk: it removes images at 85 % and evicts pods at 90 %, and does not count this volume as the builder's.
+        gc_high_watermark = 0.8;
+        stores.local = {
+          # An age turns the rule on. Under the target nothing goes: the next build may need it.
+          gc_allow_execute = true;
+          gc_max_age = 24 * 3600;
+          gc_target_usage = 0.7;
+        };
+      };
+  settings = lib.foldl' lib.recursiveUpdate cfg.pynixd.builder.settings [
+    {
       reverse_initiator = {
         enabled = true;
         acceptor_host = "pynixd";
@@ -63,18 +118,10 @@ let
         server_host_key_paths = [ key ];
         controller_keys = [ "${key}.pub" ];
       };
-      # The pod stays for days, and without these its store only grows. Below what makes the kubelet act on the same
-      # disk: it removes images at 85 % and evicts pods at 90 %, and does not count this volume as the builder's.
-      gc_high_watermark = 0.8;
       stores.local = {
         type = "local-socket";
         monitor = true;
-        # pynixd takes the two below only for a store that it serves itself, as it does here.
         managed = true;
-        # An age turns the rule on. Under the target nothing goes: the next build may need it.
-        gc_allow_execute = true;
-        gc_max_age = 24 * 3600;
-        gc_target_usage = 0.7;
         pressure = {
           memory_floor_mb = own.memoryFloor;
           # nixkube's NRI plugin mounts its files.
@@ -85,7 +132,8 @@ let
             saved = "/run/nixkube/node/swap-saved";
           };
           yield_cpu = true;
-          # On a file system that others use, the limit makes them wait longer.
+          # On a file system that others use, the limit makes them wait longer. The volume holds the store, or with
+          # `hostStore` the build directories, and the limit is there.
           yield_disk_ms = if own.volume.size == null then null else 2;
           pod_request = {
             selector = "app.kubernetes.io/component=node-builder-room";
@@ -94,14 +142,20 @@ let
           };
         };
       };
-    } own.settings
-  );
+    }
+    storeSettings
+    own.settings
+  ];
 
   template = config.kubernetes.resources.${cfg.namespace}.PodTemplate.nixkube-builder.template;
-  spec = removeAttrs template.spec [
-    "affinity"
-    "restartPolicy"
-  ];
+  spec =
+    removeAttrs template.spec [
+      "affinity"
+      "restartPolicy"
+    ]
+    # In place of `nixkube/userns`: a privileged container needs no user namespace. `nixkube-host-check` in the node pod
+    # sets this label.
+    // lib.optionalAttrs onHost { nodeSelector."nixkube/host" = "nixos"; };
   # The rendered template holds plain lists, so a named list over one would replace it.
   overName = name: change: map (entry: if entry.name == name then change entry else entry);
   field = name: fieldPath: {
@@ -109,24 +163,88 @@ let
     valueFrom.fieldRef = { inherit fieldPath; };
   };
   store = lib.findFirst (volume: volume.name == "nix-store") (throw "no nix-store") spec.volumes;
+  claim.ephemeral.volumeClaimTemplate = {
+    metadata.labels = labels;
+    spec = {
+      accessModes = [ "ReadWriteOnce" ];
+      resources.requests.storage = own.volume.size;
+    }
+    # Not a null: see `volumeClaimTemplates` in ./pynixd.nix.
+    // lib.optionalAttrs (own.volume.storageClassName != null) {
+      inherit (own.volume) storageClassName;
+    };
+  };
   # The CSI volume brings what the builder runs. The store starts as a copy of it.
   ownVolume =
     volumes:
+    overName "nix-store" (_: { name = "nix-store"; } // claim) volumes
+    ++ [ (store // { name = "nix-seed"; }) ];
+  hostVolumes =
+    volumes:
     overName "nix-store" (_: {
       name = "nix-store";
-      ephemeral.volumeClaimTemplate = {
-        metadata.labels = labels;
-        spec = {
-          accessModes = [ "ReadWriteOnce" ];
-          resources.requests.storage = own.volume.size;
-        }
-        # Not a null: see `volumeClaimTemplates` in ./pynixd.nix.
-        // lib.optionalAttrs (own.volume.storageClassName != null) {
-          inherit (own.volume) storageClassName;
-        };
+      hostPath = {
+        path = "/nix";
+        type = "Directory";
       };
     }) volumes
-    ++ [ (store // { name = "nix-seed"; }) ];
+    ++ [
+      (lib.recursiveUpdate store {
+        name = "nix-env";
+        csi.readOnly = true;
+      })
+      ({ name = "build"; } // (if own.volume.size == null then { emptyDir = { }; } else claim))
+    ];
+  # Its securityContext takes the place of the template's: an unprivileged container's profile and capabilities.
+  privileged =
+    entry:
+    entry
+    // {
+      command = map (lib.replaceStrings [ "/nix/var/result/" ] [ "${env}/var/result/" ]) entry.command;
+      securityContext.privileged = true;
+      env =
+        overName "HOME"
+          (_: {
+            name = "HOME";
+            # The template's is below /nix, where the node pod has it too.
+            value = "/root";
+          })
+          (
+            overName "PYNIXD_CONFIG" (_: {
+              name = "PYNIXD_CONFIG";
+              value = "${configDir}/config.json";
+            }) entry.env
+          )
+        ++ [
+          {
+            name = "HOST_STORE";
+            value = "true";
+          }
+          {
+            name = "PATH";
+            value = "${env}/var/result/bin";
+          }
+        ];
+      volumeMounts =
+        overName "builder-config" (mount: mount // { mountPath = configDir; }) (
+          overName "nix-store" (_: {
+            name = "nix-store";
+            mountPath = "/nix";
+          }) entry.volumeMounts
+        )
+        ++ [
+          {
+            name = "nix-env";
+            mountPath = env;
+            subPath = "nix";
+            readOnly = true;
+          }
+          {
+            name = "build";
+            mountPath = buildVolume;
+          }
+        ];
+    };
   builder = lib.findFirst (entry: entry.name == container) (throw "no ${container}") spec.containers;
   fillStore = {
     name = "fill-store";
@@ -190,6 +308,37 @@ in
         waits. An update of the DaemonSet has `drainSeconds`.
       '';
     };
+    hostStore = {
+      enable = lib.mkEnableOption null // {
+        description = ''
+          Build into the store of the host, so a node holds each path once: what the host has is there for a build, and
+          the output of a build is there for the host. Needs `nixkube.hostStore.enable`. The builder then runs only on nodes
+          whose host runs NixOS. nixidae/nixidae#2310.
+
+          The builder is privileged, and the sandbox is the only wall around a build, as on a machine with a Nix daemon.
+          A build that escapes is root on the node, and on a control-plane node it reaches the whole cluster.
+          pynixd refuses each build that would run outside the sandbox.
+
+          The host trusts what central sends and what a build makes, with no signature. It so trusts whoever may
+          administer central.
+        '';
+      };
+      kvm = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Offer the system feature `kvm` on each node whose `/dev/kvm` works. Only a build that requires it gets the device.
+        '';
+      };
+      minFree = lib.mkOption {
+        type = lib.types.ints.unsigned;
+        default = 8192;
+        description = ''
+          MiB that stay free on the host's file system: a node with less gets no new build. Keep it above the free space at
+          which the kubelet evicts pods, 10 % of the disk by default, and below that at which the host's store is collected.
+        '';
+      };
+    };
     volume = {
       size = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
@@ -201,6 +350,8 @@ in
           With it, a build that writes too much finds its own volume full, and not the node's disk. Builds also give way
           when other volumes on the same disk wait. A node needs room for two: an update starts the new pod beside the
           old one. The store of a new pod holds what the builder runs, and no input of a build.
+
+          With `hostStore.enable`, the volume holds the build directories and not the store. `null`: an `emptyDir`.
         '';
         example = "60Gi";
       };
@@ -227,6 +378,20 @@ in
         {
           assertion = cfg.pynixd.enable && cfg.buildPods.enable && cfg.buildPods.builds;
           message = "nixkube.nodeBuilders needs nixkube.pynixd.enable and nixkube.buildPods.builds: the builders register at the build pods' acceptor, and a build that does not fit a node's builder goes to a pod.";
+        }
+        {
+          assertion = !onHost || cfg.hostStore.enable;
+          message = "nixkube.nodeBuilders.hostStore.enable needs nixkube.hostStore.enable: the CSI volume with the builder's program must name paths of the host's store.";
+        }
+        {
+          assertion =
+            !onHost
+            || lib.all (local: local.enforce_sandbox or true) [
+              settings.stores.local
+              (cfg.pynixd.controller.settings.stores.local or { })
+              (cfg.buildPods.podSettings.stores.local or { })
+            ];
+          message = "nixkube.nodeBuilders.hostStore.enable refuses enforce_sandbox = false, for these builders, for central and for the build pods: a build outside the sandbox is root on the node, or gives the host's store a path with no signature.";
         }
       ];
     nixkube.pynixd.controller.settings = {
@@ -366,7 +531,10 @@ in
                 inherit (cfg.node) tolerations;
                 terminationGracePeriodSeconds = own.drainSeconds;
                 containers = overName container (
-                  own':
+                  template':
+                  let
+                    own' = if onHost then privileged template' else template';
+                  in
                   lib.recursiveUpdate own' {
                     env = own'.env ++ [
                       (field "KUBE_POD_NAME" "metadata.name")
@@ -376,10 +544,15 @@ in
                   }
                 ) spec.containers;
                 volumes = overName "builder-config" (volume: { inherit (volume) name; } // podConfig.volume) (
-                  if own.volume.size == null then spec.volumes else ownVolume spec.volumes
+                  if onHost then
+                    hostVolumes spec.volumes
+                  else if own.volume.size == null then
+                    spec.volumes
+                  else
+                    ownVolume spec.volumes
                 );
               }
-              // lib.optionalAttrs (own.volume.size != null) {
+              // lib.optionalAttrs (own.volume.size != null && !onHost) {
                 initContainers = [ fillStore ];
               };
           };

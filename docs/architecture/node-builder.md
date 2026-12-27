@@ -111,7 +111,8 @@ also gives the container four files of the node to write, which keep other progr
 swap. It does so only in nixkube's own namespace, for the container that an
 [annotation](../annotations.md) names.
 
-The container has seven Linux capabilities, which is less than a container runtime gives by
+On [the host's store](../node-builders.md#the-store-of-the-host) the container is privileged. Else it has seven
+Linux capabilities, which is less than a container runtime gives by
 default. They let pynixd give files to a build user, delete what that user made, and set up the
 user namespace of a build. The file with your node's own values holds at most 64 KiB.
 

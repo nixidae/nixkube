@@ -44,7 +44,8 @@ These are the limits of that:
   time on a node. It limits turns, and not the processor or the memory of each.
 - The contents of a store are no secret: a pod can ask for each path whose name it
   knows, and pynixd serves its store to the cluster. Do not put a secret in a store path.
-- A build on a [node builder](node-builder.md) sees the processes of that pod in `/proc`.
+- A build on a [node builder](node-builder.md) sees the processes of that pod in `/proc`. On the host's store it sees
+  only its own.
 - The protection of the node's files is the sandbox. In each pod where pynixd builds, no
   client can turn it off, not even an administrator's: pynixd's setting `enforce_sandbox`
   is on. A manifest that sets `sandbox = false` or `relaxed` for such a pod does not build.
@@ -68,6 +69,22 @@ Whoever controls the node pod controls the node. With the keys, they also reach
 pynixd, but only as an untrusted client, until you set `nixkube.pynixd.trustClusterKey`.
 
 The first init container of pynixd's own pod is privileged too, to fill its store.
+
+## A node builder on the host's store
+
+With `nixkube.nodeBuilders.hostStore.enable`, [the node builder](../node-builders.md#the-store-of-the-host) is privileged
+and writes the store of the node's host. Two things change:
+
+- **The sandbox is the only wall around a build.** A build that escapes from it is root on the node. On a control-plane
+  node, that is the whole cluster. The container mounts only `/nix` of the host, but that is no wall: a privileged
+  container can reach the rest.
+- **The host accepts paths with no signature.** What pynixd's central sends to the builder, and what a build there makes, is
+  valid in the host's store. So the host trusts central, everybody with a key of `nixkube.pynixd.adminKeys`, and **each
+  machine on which central builds**: build pods, cloud builders, and other builders that you configure. A client with a key of
+  `nixkube.pynixd.authorizedKeys` still cannot add an unsigned path.
+
+pynixd refuses each build there that would run outside the sandbox, or that would see the processes of the container. The
+manifest does not build when you set `enforce_sandbox = false` for these builders, for central or for the build pods.
 
 ## The rights in Kubernetes
 

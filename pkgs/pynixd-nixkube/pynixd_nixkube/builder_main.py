@@ -19,6 +19,9 @@ log = structlog.get_logger(__name__)
 
 POD_ENV: Final = "KUBE_POD_NAME"
 """The builder DaemonSet sets it (`kubenix/node-builders.nix`)."""
+HOST_STORE_ENV: Final = "HOST_STORE"
+"""``true``: `/nix` is the host's. The CSI volume with this pod's program keeps it from the host's collector."""
+BUILD_VOLUME: Final = Path("/build")
 
 
 def root_own_closure(nix: Path) -> None:
@@ -34,8 +37,17 @@ def root_own_closure(nix: Path) -> None:
     root.symlink_to(own)
 
 
+def close_to_others(volume: Path) -> None:
+    """Take the write permission of others from *volume*: Kubernetes makes an `emptyDir` with mode 0777, and pynixd
+    refuses a build directory below one that a build user may write."""
+    volume.chmod(0o755)
+
+
 async def _main() -> None:
-    await anyio.to_thread.run_sync(root_own_closure, Path("/nix"))
+    if os.environ.get(HOST_STORE_ENV) == "true":
+        await anyio.to_thread.run_sync(close_to_others, BUILD_VOLUME)
+    else:
+        await anyio.to_thread.run_sync(root_own_closure, Path("/nix"))
     settings = PynixdSettings()
     if (pod := os.environ.get(POD_ENV)) and settings.reverse_initiator.store_id is None:
         # The pod's name, not the node's: two pods of the DaemonSet serve one node while the older one leaves.
