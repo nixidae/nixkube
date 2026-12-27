@@ -19,6 +19,7 @@ from src.nri.annotations import (
     parse_pod_exclude,
     parse_store_mounts,
     pod_store_result,
+    resolves_in_container,
 )
 from src.store import RESULT_ANNOTATION
 
@@ -268,6 +269,19 @@ class TestStoreMountConfinement:
         annotations = {"nixkube/pod": "/opt/hello=/nix/var/result/bin/hello"}
         result = parse_store_mounts(annotations, "myapp", "x86_64-linux")
         assert result == {Path("/opt/hello"): Path("/nix/var/result/bin/hello")}
+
+    def test_the_containers_own_store_is_allowed(self) -> None:
+        """Only the mount worker resolves it, inside the container: on the node it is the node's store."""
+        annotations = {"nixkube/myapp-mount": "/srv/store=/nix/store"}
+        result = parse_store_mounts(annotations, "myapp", "x86_64-linux")
+        assert result == {Path("/srv/store"): Path("/nix/store")}
+        assert resolves_in_container(Path("/nix/store"))
+        assert not resolves_in_container(Path(f"{H}app-1.0"))
+
+    @pytest.mark.parametrize("source", ["/nix", "/nix/var", "/nix/store/.links", "/nix/store/x", "/nix/var/nix/db"])
+    def test_the_rest_of_nix_is_refused(self, source: str) -> None:
+        with pytest.raises(StoreMountRefused):
+            parse_store_mounts({"nixkube/pod": f"/mnt={source}"}, "myapp", "x86_64-linux")
 
     def test_a_store_lookalike_prefix_is_refused(self) -> None:
         """A path that only starts with /nix/store but is not a store path is refused."""

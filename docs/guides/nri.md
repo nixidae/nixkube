@@ -32,6 +32,10 @@ With `PATH=SOURCE` as the value, nixkube also mounts the source at that path of
 the container, read-only. The source is a store path, a file or directory in one, or
 a path under `/nix/var/result`. With any other source, the container does not start.
 
+The source can also be `/nix/store`. That is the store of the container itself: it
+has the store paths of the container, and no other path of the node. Use it for a
+program that serves its own store at another path, such as virtiofsd for a VM.
+
 This pod gets certificates that way, and it works on two architectures:
 
 ```{literalinclude} nri-systems.nix

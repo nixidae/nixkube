@@ -16,7 +16,7 @@ is a suffix, so `nixkube/app-sidecar` also applies to the container `app`
 | Annotation | Value, and what it does |
 | --- | --- |
 | `nixkube/TARGET` | Store paths. NRI mounts them at `/nix`. |
-| `nixkube/TARGET` | `PATH=SOURCE`. NRI also mounts `SOURCE` read-only at `PATH`. `SOURCE` is a store path, a file or directory in one, or a path under `/nix/var/result`. `PATH` is absolute. Neither can have `..` in it. |
+| `nixkube/TARGET` | `PATH=SOURCE`. NRI also mounts `SOURCE` read-only at `PATH`. `SOURCE` is a store path, a file or directory in one, a path under `/nix/var/result`, or `/nix/store`: the store of the container itself. `PATH` is absolute. Neither can have `..` in it. |
 | `nixkube/TARGET-rw` | `"true"`. The container can write to `/nix`. |
 | `nixkube/TARGET-exclude` | `"true"`. NRI does nothing to the container. With `pod`, a CSI volume has only its own package. |
 | `nixkube.nixidae.org/result` | JSON: `{container: {system: store path}}`. NRI links the path for the node's system at `/nix/var/result`. |

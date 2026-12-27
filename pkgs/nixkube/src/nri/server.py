@@ -72,7 +72,7 @@ from ..supervision import detach
 from ..volume import prepare_volume
 from . import workers
 from .annotations import (
-    RESULT_LINK,
+    NIX_STORE,
     ResultRefused,
     StoreMountRefused,
     container_result,
@@ -82,6 +82,7 @@ from .annotations import (
     parse_nix_rw,
     parse_store_mounts,
     pod_store_result,
+    resolves_in_container,
 )
 from .builds import BuildRegistry
 from .bundle import (
@@ -148,9 +149,6 @@ from .vm import (
 from .zmq import ZeroMQServer
 
 NixKubeBundle = new_class(KIND, version=VERSION, namespaced=True, plural=PLURAL)
-
-# A store-mount source must stay here after it resolves on the node (nixidae/security#31).
-NIX_STORE = Path("/nix/store")
 
 # How a container gets its /nix. `docs/architecture/nri-container.md` tells it without the code.
 #
@@ -948,9 +946,7 @@ class NriPlugin(NriPluginBase):
 
         mounts = []
         for container_path, store_path in (store_mounts or {}).items():
-            # The container's own result, which the mount worker resolves once its /nix is attached: here it would
-            # resolve against the node's.
-            if store_path.is_relative_to(RESULT_LINK):
+            if resolves_in_container(store_path):
                 mounts.append((store_path, container_path))
                 continue
             found = await anyio.Path(store_path).resolve()

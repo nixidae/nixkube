@@ -166,6 +166,7 @@ in
                 };
               };
               "nixkube/result" = "/opt/hello=/nix/var/result/bin/hello";
+              "nixkube/result-store" = "/opt/store=/nix/store";
             };
             spec = {
               restartPolicy = "Never";
@@ -177,7 +178,10 @@ in
                   command = [
                     "/nix/var/result/bin/sh"
                     "-c"
-                    "/nix/var/result/bin/readlink /nix/var/result; /nix/var/result/bin/hello && /opt/hello"
+                    "/nix/var/result/bin/readlink /nix/var/result; /nix/var/result/bin/hello && /opt/hello
+                    cd /nix/store && /nix/var/result/bin/ls | /nix/var/result/bin/sed 's/^/own /'
+                    cd /opt/store && /nix/var/result/bin/ls | /nix/var/result/bin/sed 's/^/served /'
+                    /opt/store/*-hello-*/bin/hello"
                   ];
                 }
               ];

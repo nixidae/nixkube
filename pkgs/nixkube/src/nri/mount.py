@@ -112,6 +112,7 @@ from ..constants import (
     MNT_DETACH,
     MS_BIND,
     MS_RDONLY,
+    MS_REC,
     MS_REMOUNT,
 )
 from ..csi.composefs import BASEDIR, compose
@@ -566,8 +567,11 @@ def _mount_worker(
         # Read-only: the source is a store path, on a read-only filesystem, so a
         # legitimate mount loses nothing; the source is held to the store
         # (nixidae/security#31).
-        for src, dst in store_mounts:
-            src = src.resolve()
+        #
+        # A farm's /nix/store holds one mount for each path, so its bind and the
+        # read-only flag are recursive: a plain bind shows empty directories.
+        for named, dst in store_mounts:
+            src = named.resolve()
             if src.is_dir():
                 dst.mkdir(parents=True, exist_ok=True)
             else:
@@ -577,7 +581,7 @@ def _mount_worker(
                 os.fsencode(src),
                 os.fsencode(dst),
                 None,
-                MS_BIND,
+                MS_BIND | MS_REC if farm_paths else MS_BIND,
                 None,
             )
             if ret != 0:
@@ -586,13 +590,18 @@ def _mount_worker(
                     errno,
                     f"mount(bind {src!r} → {dst!r}): {os.strerror(errno)}",
                 )
-            # A bind clone is read-write by default; flip it. MS_REMOUNT changes
-            # the top mount, which is all a single store path or file is.
-            ret = libc.mount(None, os.fsencode(dst), None, MS_BIND | MS_REMOUNT | MS_RDONLY, None)
-            if ret != 0:
-                errno = ctypes.get_errno()
+            # A bind clone is read-write by default; flip it.
+            try:
+                if farm_paths:
+                    set_readonly(dst, recursive=True)
+                else:
+                    ret = libc.mount(None, os.fsencode(dst), None, MS_BIND | MS_REMOUNT | MS_RDONLY, None)
+                    if ret != 0:
+                        errno = ctypes.get_errno()
+                        raise OSError(errno, f"remount store mount {dst!r} read-only: {os.strerror(errno)}")
+            except OSError:
                 libc.umount2(os.fsencode(dst), MNT_DETACH)
-                raise OSError(errno, f"remount store mount {dst!r} read-only: {os.strerror(errno)}")
+                raise
 
         result_queue.put(None)
     except Exception as e:  # noqa: BLE001 -- forwarded to the parent process through the queue, traceback attached

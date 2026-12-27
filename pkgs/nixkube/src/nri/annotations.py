@@ -16,7 +16,7 @@ from ..store import RESULT_ANNOTATION, STORE_PATH_RE, extract_store_paths
 Annotations = Mapping[str, str]
 
 RESULT_LINK: Final = Path("/nix/var/result")
-_RESULT_LINK: Final = PurePosixPath(RESULT_LINK)
+NIX_STORE: Final = Path("/nix/store")
 
 
 class ResultRefused(ValueError):
@@ -117,11 +117,18 @@ class StoreMountRefused(ValueError):
     """A store-mount annotation names a source the node will not bind, or a destination it will not write."""
 
 
+def resolves_in_container(source: Path) -> bool:
+    """Whether only the mount worker may resolve *source*, once the container's `/nix` is attached. On the node,
+    the same name is the node's own store or result."""
+    return source == NIX_STORE or source.is_relative_to(RESULT_LINK)
+
+
 def _checked_mount(container_path: str, source: str) -> tuple[Path, Path]:
     """One store mount, held to what the node may bind into a container.
 
-    The source must be a store path (with an optional subpath) or a path under
-    `/nix/var/result`, which the mount worker resolves inside the container. Any
+    The source must be a store path (with an optional subpath), a path under
+    `/nix/var/result`, or exactly `/nix/store`. The mount worker resolves the last
+    two inside the container, so `/nix/store` is the container's closure. Any
     other source, a `..` in the source, a relative destination or a `..` in the
     destination is refused. See nixidae/security#31.
 
@@ -133,13 +140,14 @@ def _checked_mount(container_path: str, source: str) -> tuple[Path, Path]:
     candidate = PurePosixPath(source)
     if ".." in candidate.parts:
         raise StoreMountRefused(f"store mount source {source!r} must not contain '..'")
-    if candidate == _RESULT_LINK or _RESULT_LINK in candidate.parents:
+    if resolves_in_container(Path(candidate)):
         return Path(container_path), Path(source)
     match = STORE_PATH_RE.match(source)
     if match is not None and (match.end() == len(source) or source[match.end()] == "/"):
         return Path(container_path), Path(source)
     raise StoreMountRefused(
-        f"store mount source {source!r} is neither a store path nor under {RESULT_LINK}; the node will not bind it"
+        f"store mount source {source!r} is not a store path, {NIX_STORE} or under {RESULT_LINK};"
+        " the node will not bind it"
     )
 
 
@@ -149,7 +157,8 @@ def _parse_store_mounts_for_name(pod_annotations: Annotations, target_name: str,
 
     Annotations format: nixkube/{target-name}(-{index})?: /path/in/container=/source
     - index: optional, allows multiple mounts per target (ignored by parser)
-    - source: a store path, or a path under `/nix/var/result`; `_checked_mount` refuses anything else.
+    - source: a store path, `/nix/store`, or a path under `/nix/var/result`; `_checked_mount` refuses
+      anything else.
 
     For wildcard (target_name="pod"):
       nixkube/pod-1: /etc/ssl/certs=/nix/store/...-cacert-1.0/etc/ssl/certs

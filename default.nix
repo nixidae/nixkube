@@ -1975,6 +1975,10 @@ let
         # path, outputs on the pod's disk. nixidae/nixidae#1560.
         csi-farm-disk = fromNixosTest (import ./tests/nixos/csi-farm-disk.nix { inherit pkgs lib; });
 
+        # A container's own /nix/store at a second path, through NRI's mount
+        # worker: `PATH=/nix/store`.
+        nri-store-mount = fromNixosTest (import ./tests/nixos/nri-store-mount.nix { inherit pkgs lib; });
+
         # nixkube's own `build_farm`, as root against a real closure. Issue #65.
         farm-builder = fromNixosTest (import ./tests/nixos/farm-builder.nix { inherit pkgs lib; });
 

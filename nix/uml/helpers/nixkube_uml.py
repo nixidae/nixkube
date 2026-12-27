@@ -431,7 +431,8 @@ async def probe(  # noqa: PLR0913 -- each keyword is one way a scenario varies t
 async def check_result(api: kr8s.asyncio.Api, cp: Machine, settings: Settings) -> None:
     """A pod whose command names `/nix/var/result` and no store path: `nixkube.nixidae.org/result` (RFC-009 of
     solid-kubernetes). Only the plugin makes that link, so the command runs only if it did, with the node's own
-    system's entry: the other entry is a path no store holds. `/opt/hello` is a store mount read from the result."""
+    system's entry: the other entry is a path no store holds. `/opt/hello` is a store mount read from the result,
+    and `/opt/store` one of the container's own `/nix/store`: its closure, and nothing else of the node."""
     job = await created_job(api, settings["probeResult"])
 
     async def done() -> tuple[bool, str]:
@@ -444,8 +445,14 @@ async def check_result(api: kr8s.asyncio.Api, cp: Machine, settings: Settings) -
 
     await until("the result probe", done, READY_TIMEOUT, cp)
     said = await job_logs(api, job.name, "result")
-    if said.count("Hello, world!") != 2:
-        raise MachineError(f"[cp] the result probe ran, and not both hellos:\n{said}")
+    if said.count("Hello, world!") != 3:
+        raise MachineError(f"[cp] the result probe ran, and not all three hellos:\n{said}")
+    own, served = (
+        {line.removeprefix(f"{word} ") for line in said.splitlines() if line.startswith(f"{word} ")}
+        for word in ("own", "served")
+    )
+    if not own or served != own or settings["nix"].removeprefix("/nix/store/") in served:
+        raise MachineError(f"[cp] /opt/store is not the container's own closure:\n{said}")
     await delete(job, cp)
     print(f"[nixkube] a pod ran from /nix/var/result: {said.splitlines()[0]}", flush=True)
 

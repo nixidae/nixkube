@@ -89,8 +89,8 @@ What changes for a person who runs nixkube.
   SEV-SNP or TDX. Before, such a pod failed. `nixkube.nri.excludeRuntimeHandlers`
   has the names of the runtimes.
 - An annotation `PATH=SOURCE` takes only a source in the store or under
-  `/nix/var/result`, and mounts it read-only. With another source, the container
-  does not start.
+  `/nix/var/result`, or `/nix/store` itself, which is the store of the container. It
+  mounts the source read-only. With another source, the container does not start.
 - **Label the keys of a cluster that exists before you update it, once:**
 
   ```console
