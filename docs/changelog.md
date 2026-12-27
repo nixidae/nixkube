@@ -124,11 +124,13 @@ What changes for a person who runs nixkube.
 - **nixkube needs Kubernetes 1.33.** On 1.30 to 1.32, set `nixkube.node.criSocket`
   before you update. Without it, the node pods restart again and again, and no pod
   gets a store. nixkube does not work on a version before 1.30.
-- pynixd refuses a setting inside `stores` that it does not know, and its pod then does
+- pynixd refuses a setting that it does not know, and its pod then does
   not start. Look for misspelt names in `nixkube.pynixd.settings`,
   `nixkube.pynixd.controller.settings`, `nixkube.pynixd.builder.settings`, `nixkube.nodeBuilders.settings`,
   `nixkube.node.pynixd.settings` and `nixkube.buildPods.podSettings` before you update.
-  `allow_unknown_store_settings = true` beside `stores` skips them with a warning.
+  `allow_unknown_settings = true` on the first level skips them with a warning.
+  If you pin pynixd by itself, update nixkube first or together with it: an older nixkube
+  writes `builder-max` and other settings of its own into the file of pynixd.
 - The controllers of `NixOSRollout` and `NixKubeBundle` write JSON, as the node pods do, and
   take their levels from [`nixkube.loggingConfig`](logging.md).
 - `nixkube.nixConfig.extraOptions` reaches each `nix.conf`. Before, it had no effect: look at

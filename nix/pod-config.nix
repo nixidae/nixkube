@@ -3,7 +3,7 @@
 /**
   pynixd's `config.json` as part of the pod template, so that each revision of a workload reads its own.
 
-  A ConfigMap with a fixed name gives a pod of the old revision the new file, and pynixd refuses a store setting it
+  A ConfigMap with a fixed name gives a pod of the old revision the new file, and pynixd refuses a setting it
   does not know: an old pod restarted during a rollout then never starts again, and the StatefulSet stops there
   (nixidae/nixidae#2215). The template carries the file as an annotation, and a `downwardAPI` volume mounts it.
 
@@ -20,14 +20,29 @@ let
     conninfo:
     builtins.match "(.*[[:space:]])?password[[:space:]]*=.*" conninfo != null
     || builtins.match "postgres(ql)?://[^/@]*:[^/@]*@.*" conninfo != null;
+  # Options of `nixkube.pynixd.settings` that nixkube's builder manager reads, from its environment.
+  managerSettings = [
+    "builder-backoff-cap"
+    "builder-max"
+    "builder-max-age"
+    "builder-min"
+    "builder-startup-timeout"
+    "idle-timeout"
+  ];
+  json = settings: builtins.toJSON (removeAttrs settings managerSettings);
 in
 {
   inherit annotation;
 
   /**
+    The text of `config.json` for *settings*: without the ones that are nixkube's own, which pynixd refuses.
+  */
+  inherit json;
+
+  /**
     The pod-template annotations that carry *settings*.
   */
-  annotations = settings: { ${annotation} = builtins.toJSON settings; };
+  annotations = settings: { ${annotation} = json settings; };
 
   /**
     The source of a volume that holds the template's settings as `config.json`, read-only. The caller names it.

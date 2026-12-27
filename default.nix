@@ -733,7 +733,7 @@ let
       } "python3 ${./nix/check_builder_settings.py} $configPath > $out";
 
     /*
-      pynixd takes the settings of every pod this module renders. It refuses a store setting that it does not know,
+      pynixd takes the settings of every pod this module renders. It refuses a setting that it does not know,
       and the pod then restarts for ever (nixidae/security#79).
     */
     pynixdTakesEverySetting =
@@ -741,6 +741,8 @@ let
         instances = {
           builders.module.nixkube = {
             pynixd.enable = true;
+            # nixkube's own, and shared with the builders: no pod's pynixd may see it.
+            pynixd.settings.builder-max = 1;
             nodeBuilders.enable = true;
             buildPods.builds = true;
           };

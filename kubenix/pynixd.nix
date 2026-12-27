@@ -939,7 +939,7 @@ in
       ConfigMap.builder-config = {
         metadata.labels = builderLabels;
         data = {
-          "config.json" = builtins.toJSON cfg.pynixd.builder.settings;
+          "config.json" = podConfig.json cfg.pynixd.builder.settings;
         };
       };
 
