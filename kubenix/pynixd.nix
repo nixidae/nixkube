@@ -430,6 +430,12 @@ in
         # value here keeps the behaviour and drops the phantom field. A string
         # inside config.json is not an EnvVar and survives.
         ssh_host = "";
+        # What the pod's entry point serves (`central_store.py`), said here too: `pynixd check-settings`
+        # refuses a local store with no `managed`, and it does not know the pod.
+        stores.local = {
+          type = "local-socket";
+          managed = true;
+        };
         # The same value for the HTTP server, and stated rather than left to
         # the image's default: the probes are `httpGet` on this port, and an
         # IPv4-only bind fails every one of them on a single-stack IPv6
@@ -483,6 +489,11 @@ in
         # the probes, and a builder carries the same ones.
         ssh_host = "";
         http_host = "";
+        # As on the controller above.
+        stores.local = {
+          type = "local-socket";
+          managed = true;
+        };
         # The controller dials a builder with the cluster key, and the builder
         # trusts it: an untrusted sender's input-addressed `BuildDerivation`
         # is refused (`daemon.cc:634`), so delegation needs it. The secret

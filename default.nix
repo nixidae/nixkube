@@ -447,6 +447,11 @@ let
         builderPod = resources: resources.nixkube.PodTemplate.nixkube-builder.template.spec;
         builderOf = resources: containerNamed "pynixd" (builderPod resources).containers;
         builderWith = enable: (instance (builds enable)).nixkube.pynixd.builder;
+        # No Nix daemon, and nothing of the local store that the toggle changes.
+        noDaemon = {
+          type = "local-socket";
+          managed = true;
+        };
       in
       assert !(off.none ? PriorityClass);
       assert priority.value == -2;
@@ -455,12 +460,12 @@ let
       assert priority.value < nested.value && nested.value < 0;
       assert nested.preemptionPolicy == "PreemptLowerPriority";
       # With the build pods' seccomp profile, a builder sandboxes; it runs no Nix daemon.
-      assert !((builderWith true).settings.stores or { }) ? local;
+      assert (builderWith true).settings.stores.local == noDaemon;
       assert (builderWith true).nixConfig.settings.build-users-group == "nixbld";
       assert
         (builderOf on).securityContext.seccompProfile.localhostProfile == "nixkube/pynixd-builder.json";
       assert (builderPod on).nodeSelector."nixkube/userns" == "true";
-      assert !((builderWith false).settings.stores or { } ? local);
+      assert (builderWith false).settings.stores.local == noDaemon;
       assert (nodeEnv off).BUILD_PODS_ENABLED == "false";
       assert (nodeEnv on).BUILD_PODS_ENABLED == "true";
       # One store and one template per system, and none while off or with builds off.
