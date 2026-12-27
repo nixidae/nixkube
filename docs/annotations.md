@@ -29,7 +29,8 @@ is a suffix, so `nixkube/app-sidecar` also applies to the container `app`
 
 `nixkube/discard: "true"` is for the configuration, not the cluster. A render then
 does not build the paths that the object names, as long as
-`nixkube.discardStringContext` is on.
+`nixkube.discardStringContext` is on. It still builds the check of the settings
+(`nixkube.checkPynixdSettings`), which needs pynixd for the machine that renders.
 
 `nixkube.nixidae.org/delegate-cgroup` names one container of a pod in nixkube's
 own namespace. That container can make cgroups below its own, with no privilege. It

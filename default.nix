@@ -732,85 +732,9 @@ let
         nativeBuildInputs = [ pkgs.pynixd-nixkube.venv ];
       } "python3 ${./nix/check_builder_settings.py} $configPath > $out";
 
-    /*
-      pynixd takes the settings of every pod this module renders. It refuses a setting that it does not know,
-      and the pod then restarts for ever (nixidae/security#79).
-    */
-    pynixdTakesEverySetting =
-      let
-        instances = {
-          builders.module.nixkube = {
-            pynixd.enable = true;
-            # nixkube's own, and shared with the builders: no pod's pynixd may see it.
-            pynixd.settings.builder-max = 1;
-            nodeBuilders.enable = true;
-            buildPods.builds = true;
-          };
-          pair.module = {
-            imports = [ ./docs/guides/high-availability.nix ];
-            nixkube.buildPods.builds = true;
-          };
-          host.module.nixkube = {
-            hostStore.enable = true;
-            hostStore.gc.enable = true;
-            node.storeServer = "pynixd-daemonless";
-          };
-        };
-        # What the downward API gives a pod, which central's settings need beside the file.
-        pod = {
-          pod_name = "pynixd-0";
-          pod_uid = "00000000-0000-0000-0000-000000000000";
-          pod_ip = "10.0.0.1";
-          pod_namespace = "nixkube";
-        };
-        ofInstance =
-          name: instance:
-          let
-            inherit ((kubenixInstance instance).config) nixkube kubernetes;
-            rendered =
-              lib.concatMapAttrs (
-                map: object:
-                lib.concatMapAttrs (file: text: {
-                  "${name}-${map}-${file}" = builtins.fromJSON (builtins.unsafeDiscardStringContext text);
-                }) (lib.filterAttrs (file: _: isSettings map file) object.data or { })
-              ) kubernetes.resources.nixkube.ConfigMap
-              //
-                lib.mapAttrs' (workload: object: lib.nameValuePair "${name}-${workload}" (templateSettings object))
-                  (
-                    lib.filterAttrs (
-                      _: object: (object.spec.template.metadata.annotations or { }) ? ${podConfig.annotation}
-                    ) (kubernetes.resources.nixkube.StatefulSet // kubernetes.resources.nixkube.DaemonSet)
-                  );
-            isSettings =
-              map: file: lib.hasPrefix "pynixd" file || (file == "config.json" && map == "builder-config");
-            # Each build pod names a file of its own.
-            podFiles = lib.concatMap (
-              template:
-              map (env: env.value) (
-                lib.filter (env: env.name == "PYNIXD_CONFIG") (
-                  lib.concatMap (container: container.env or [ ]) template.pod.spec.containers
-                )
-              )
-            ) (lib.attrValues (nixkube.pynixd.controller.settings.provisioning.kubernetes.templates or { }));
-          in
-          {
-            files = lib.mapAttrsToList (
-              file: settings: pkgs.writeText file (builtins.toJSON (settings // pod))
-            ) rendered;
-            inherit podFiles;
-          };
-        found = lib.mapAttrs ofInstance instances;
-        files = lib.concatMap (one: one.files) (lib.attrValues found);
-        podFiles = lib.unique (lib.concatMap (one: one.podFiles) (lib.attrValues found));
-      in
-      assert found.builders.files != [ ] && found.pair.files != [ ] && found.host.files != [ ];
-      assert podFiles != [ ];
-      pkgs.runCommand "pynixd-takes-every-setting" { } ''
-        for file in ${toString (files ++ podFiles)}; do
-          echo "$file"
-          ${lib.getExe pkgs.pynixd-cli} check-settings "$file" >> $out
-        done
-      '';
+    pynixdTakesEverySetting = import ./nix/settings-check-tests.nix {
+      inherit lib pkgs kubenixInstance;
+    };
 
     pynixdBindsEveryInterface =
       let

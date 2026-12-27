@@ -6,6 +6,11 @@ What changes for a person who runs nixkube.
 
 - **NixOSRollout** writes a node's new system to the disk before the node's profile and boot entry name it,
   and again after the activation. When the first write fails, the switch stops and the node does not change.
+- The build of your manifest asks pynixd whether it takes the settings that each pod gets, and fails when
+  it does not. The error names the workload, the setting and the nixkube option. Before, the pod restarted for ever.
+  The check runs pynixd on the machine that builds the manifest: turn it off with
+  `nixkube.checkPynixdSettings = false`. A command that builds nothing does not check, such as
+  `ekn kubeapply --no-cache-push`.
 - **Node builders** (`nixkube.nodeBuilders`) leave more to your pods. Their builds get only the
   processor time that the node leaves idle, and they make room in memory before other programs are swapped out. While builds run, the builder holds
   the node's `vm.swappiness` at 1 and the multi-generational LRU off. Give the store

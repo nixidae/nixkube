@@ -4,6 +4,7 @@
   config,
   curPkgs,
   lib,
+  nixkubeLib,
   # The caller's `_module.args.sources`; ./default.nix falls back to this
   # repository's own lock (#79).
   sources,
@@ -758,6 +759,25 @@ in
         nixidae/nixidae#366.
       '';
     };
+    checkPynixdSettings = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Ask pynixd, when you build the manifest, whether it takes the settings that each pod gets.
+        pynixd refuses a setting that it does not know, and the pod then does not start. With this
+        option, the build of the manifest fails first, and names the workload and the setting.
+
+        The check runs pynixd on the machine that builds the manifest, for `nixkube.hostSystem`. The
+        text of the manifest is the same with and without it. A command that evaluates the manifest
+        and builds nothing does not check, such as `ekn kubeapply --no-cache-push`.
+      '';
+    };
+    settingsChecksOf = lib.mkOption {
+      type = lib.types.raw;
+      internal = true;
+      readOnly = true;
+      description = "The checks of `checkPynixdSettings` for one rendered object, as a list of derivations.";
+    };
     dinix = lib.mkOption {
       type = lib.types.path;
       internal = true;
@@ -802,20 +822,30 @@ in
             )
           ];
         };
+      csiPkgs = lib.pipe cfg.systems [
+        (lib.filterAttrs (_: enabled: enabled))
+        (lib.mapAttrs (system: _: mkPkgs system))
+      ];
+      settingsCheck = import ../nix/settings-check.nix {
+        inherit lib;
+        inherit (nixkubeLib) podConfig;
+        inherit (cfg) namespace;
+        pkgs = curPkgs;
+        controllerSettings = if cfg.pynixd.enable then cfg.pynixd.controller.settings else null;
+      };
     in
     lib.mkIf cfg.enable {
       # Provide helpers to all modules via _module.args
       _module.args = {
-        csiPkgs = lib.pipe cfg.systems [
-          (lib.filterAttrs (_: enabled: enabled))
-          (lib.mapAttrs (system: _: mkPkgs system))
-        ];
-        curPkgs = mkPkgs cfg.hostSystem;
+        inherit csiPkgs;
+        curPkgs = csiPkgs.${cfg.hostSystem} or (mkPkgs cfg.hostSystem);
         subPath = spath: lib.removePrefix "/" (toString spath);
       };
 
       # Set default loggers
       nixkube.loggingConfig.loggers = lib.mapAttrsRecursive (_: v: lib.mkDefault v) defaultLoggers;
+
+      nixkube.settingsChecksOf = settingsCheck.checksOf;
 
       # Set internal label options using the derived values
       nixkube.matchLabels = {
@@ -827,22 +857,26 @@ in
         "app.kubernetes.io/version" = cfg.version;
       };
 
-      kubernetes.transformers = lib.optional cfg.discardStringContext (
-        resource:
-        let
-          mapRecursive =
-            f: value:
-            if builtins.isAttrs value then
-              builtins.mapAttrs (n: v: mapRecursive f v) value
-            else if builtins.isList value then
-              map (mapRecursive f) value
-            else
-              f value;
-        in
-        if resource.metadata.annotations."nixkube/discard" or null == "true" then
-          mapRecursive (x: if lib.isString x then builtins.unsafeDiscardStringContext x else x) resource
-        else
-          resource
-      );
+      kubernetes.transformers = lib.mkMerge [
+        (lib.optional cfg.discardStringContext (
+          resource:
+          let
+            mapRecursive =
+              f: value:
+              if builtins.isAttrs value then
+                builtins.mapAttrs (n: v: mapRecursive f v) value
+              else if builtins.isList value then
+                map (mapRecursive f) value
+              else
+                f value;
+          in
+          if resource.metadata.annotations."nixkube/discard" or null == "true" then
+            mapRecursive (x: if lib.isString x then builtins.unsafeDiscardStringContext x else x) resource
+          else
+            resource
+        ))
+        # Last: the discard takes away the context that this one adds, and another transformer can change settings.
+        (lib.mkAfter (lib.optional cfg.checkPynixdSettings settingsCheck.attach))
+      ];
     };
 }

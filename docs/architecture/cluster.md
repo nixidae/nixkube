@@ -6,6 +6,14 @@ old one. Between the two, store paths travel to the node, builds find a machine,
 and the garbage collectors free the disks.
 [How nixkube works](index.md) explains the words and has the map.
 
+## Before the cluster
+
+The settings of each pynixd are in the manifest. pynixd refuses a setting that it does not
+know, and a pod with such a setting never starts. So the build of the manifest runs
+`pynixd check-settings` on the settings of each pod: the cluster's pynixd, its builders, the
+build pods and the store server of a node. When pynixd refuses one, the build fails, and
+nothing reaches the cluster. `nixkube.checkPynixdSettings = false` turns this off.
+
 ## A node gets its first store
 
 nixkube's own programs are store paths too. A new node has no store, so something
