@@ -125,6 +125,7 @@ from ..mountattr import (
     user_namespace_of,
 )
 from . import rootinit, workers
+from .annotations import NIX_STORE
 from .farm import build_farm, detach_namespace
 
 logger = structlog.get_logger("nixkube.nri.mount")
@@ -572,6 +573,10 @@ def _mount_worker(
         # read-only flag are recursive: a plain bind shows empty directories.
         for named, dst in store_mounts:
             src = named.resolve()
+            if not src.is_relative_to(NIX_STORE):
+                raise ValueError(
+                    f"store mount source {str(named)!r} resolves to {str(src)!r} in the container, outside {NIX_STORE}"
+                )
             if src.is_dir():
                 dst.mkdir(parents=True, exist_ok=True)
             else:

@@ -7,6 +7,7 @@
 #   - the second path holds the closure's files, and no other path of the node
 #   - it refuses writes, also where the container can write to its /nix
 #   - a mount that is at the path already does not stop it: a pod's volume
+#   - a link that leaves the store is refused as a source
 #
 # With each tree the worker attaches: files on disk, and a bind farm, which
 # holds one mount for each store path. nix/uml/probe.nix asks a real cluster.
@@ -18,6 +19,7 @@
 let
   closure = pkgs.hello;
   outside = pkgs.writeText "on-the-node-only" "the node's";
+  leaves = pkgs.runCommand "leaves-the-store" { } "mkdir $out && ln -s /etc $out/etc";
   venv = pkgs.pythonSet.mkVirtualEnv "nri-store-mount-env" { nixkube = [ ]; };
 
   # One process for each container: the worker keeps the namespace it enters.
@@ -54,6 +56,7 @@ in
     virtualisation.additionalPaths = [
       closure
       outside
+      leaves
     ];
   };
 
@@ -93,5 +96,12 @@ in
         writable = machine.execute(f"touch {root}/nix/store/WRITTEN")[0] == 0
         assert writable == (presentation == "farm-rw"), f"{presentation}: /nix/store writable: {writable}"
         print(f"[{presentation}] the second path holds the closure's {len(served)} paths, read-only")
+
+    pid, base, root = container("leaves", ["${leaves}"])
+    machine.succeed(f"ln -s ${leaves} {base}/nix/var/result")
+    status, said = machine.execute(f"{run} {pid} {base} files /nix/var/result/etc 2>&1")
+    assert status != 0, "the worker bound a path outside the store"
+    assert "outside /nix/store" in said, said
+    print(f"[leaves] refused: {said.strip().splitlines()[-1]}")
   '';
 }
