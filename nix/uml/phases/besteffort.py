@@ -242,12 +242,10 @@ async def _limits(node: _Node, seconds: float) -> AsyncIterator[str]:
             await anyio.sleep(0.5)
 
 
-async def _syncs(node: _Node, name: str) -> float:
-    """The median time of an `fsync` of the service, in ms, over what it did in *name*."""
-    said = (
-        await node.cp.succeed(f"sort -n /run/{name} | awk '{{ v[NR] = $1 }} END {{ print v[int((NR + 1) / 2)] }}'")
-    ).stdout
-    return int(said) / 1e6
+async def _syncs(node: _Node, name: str) -> tuple[float, float]:
+    """The time of an `fsync` of the service, in ms, over what it did in *name*: the median, and what nine of ten took."""
+    times = sorted(int(line) for line in (await node.cp.files.read_text(f"/run/{name}")).splitlines())
+    return times[len(times) // 2] / 1e6, times[len(times) * 9 // 10] / 1e6
 
 
 def _service(name: str) -> str:
@@ -260,7 +258,7 @@ async def _check_disk(node: _Node) -> None:
     await node.cp.succeed(_service("quiet"))
     await anyio.sleep(5)
     await node.cp.units.stop(UNIT, wait=120)
-    quiet = await _syncs(node, "quiet")
+    quiet, quiet_long = await _syncs(node, "quiet")
     # It ends by itself: a client whose `exec` is cancelled goes on in its container, and so does its build.
     writes = (
         "end=$(($(date +%s) + 75)); while [ $(date +%s) -lt $end ]; do"
@@ -281,17 +279,19 @@ async def _check_disk(node: _Node) -> None:
         await anyio.sleep(2)
         beside = [limit async for limit in _limits(node, 10)]
         await node.cp.units.stop(UNIT, wait=120)
-    slow = await _syncs(node, "beside")
+    slow, _ = await _syncs(node, "beside")
     held = [int(limit) >> 20 for limit in beside if limit != "max"]
     print(
         f"[nixkube] a build that writes had {alone.count('max')} of {len(alone)} looks without a limit when alone, and"
         f" {beside.count('max')} of {len(beside)} beside a service that syncs; then {min(held, default=0)} to"
-        f" {max(held, default=0)} MiB/s. The service's sync took {quiet:.1f} ms alone and {slow:.1f} ms beside it"
+        f" {max(held, default=0)} MiB/s. The service's sync took {quiet:.1f} ms alone, nine of"
+        f" ten {quiet_long:.1f} ms at most, and {slow:.1f} ms beside it"
     )
     if alone.count("max") < len(alone) * 0.8:
         raise MachineError(f"[cp] a build alone on the disk is held back: {alone}")
-    # On a fast disk the service may have nothing to wait for.
-    if len(held) < len(beside) * 0.8 and slow > 2:
+    # On a fast disk the service may have nothing to wait for. On the disk of a busy host its syncs vary by themselves, and
+    # pynixd holds builds only for a wait that is longer than the usual ones.
+    if len(held) < len(beside) * 0.8 and slow > max(2, quiet_long):
         raise MachineError(f"[cp] a build is not held back beside a service that syncs in {slow:.1f} ms: {beside}")
 
 
@@ -344,7 +344,7 @@ async def test(vms: Machines) -> None:
         raise MachineError(f"[cp] the first build failed:\n{said}")
     await node.find_builds()
     log = await pod_logs(builder, "pynixd")
-    if "memory_floor_may_swap" in log or "_yield_off" in log or "swap_hold_off" in log:
+    if any(off in log for off in ("memory_floor_may_swap", "memory_floor_keeps_cache", "_yield_off", "swap_hold_off")):
         raise MachineError(f"[cp] the builder cannot move a limit:\n{log[-4000:]}")
     failed = []
     for check in (_check_cpu, _check_memory, _check_disk, _check_full, _check_killed):
