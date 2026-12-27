@@ -669,6 +669,8 @@ let
       assert lib.all (c: !(c.securityContext.privileged or false)) (
         containers builder ++ containers room
       );
+      # A capability that it does not name is one that it does not have.
+      assert (lib.head builder.containers).securityContext.capabilities.drop == [ "ALL" ];
       assert !(lib.any (v: v ? hostPath) (builder.volumes ++ room.volumes));
       assert !(builder.hostPID or false) && !(builder.hostNetwork or false);
       # An ordinary pod (0) preempts the room first, then a build pod, then the builder with all of its builds.

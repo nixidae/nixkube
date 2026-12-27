@@ -5,14 +5,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import anyio
 import pytest
 
 from src.nri.cgroup import (
     ALL_PODS,
     CGROUP,
     DELEGATE_ANNOTATION,
+    MEMORY_FILES,
     PODS_RECLAIM,
     RECLAIM,
+    SAVED_AT,
+    SWAP_HOLD,
     SWAP_SAVED,
     all_pods,
     delegates,
@@ -63,26 +67,59 @@ def test_the_container_reads_the_limit_of_all_pods() -> None:
     assert "rw" in added[PODS_RECLAIM].options
 
 
+@pytest.fixture
+def mounts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Each tmpfs that it mounts, with the options. The guest test mounts it for real."""
+    made: list[tuple[str, str]] = []
+    at = tmp_path / "swap-hold"
+    monkeypatch.setattr("src.nri.cgroup.SAVED_AT", str(at))
+    monkeypatch.setattr("src.nri.cgroup.SWAP_SAVED", str(at / "saved"))
+    monkeypatch.setattr("src.nri.cgroup.SWAP_HOLD", SWAP_HOLD | {"/run/nixkube/node/swap-saved": str(at / "saved")})
+    monkeypatch.setattr("src.nri.cgroup.is_mount", lambda path: str(path) in [one for one, _ in made])
+    monkeypatch.setattr("src.nri.cgroup.mount_tmpfs", lambda path, options, _flags: made.append((str(path), options)))
+    return made
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("anyio_backend", ["asyncio"])
-async def test_each_file_that_it_mounts_is_there(tmp_path: Path) -> None:
+async def test_each_file_that_it_mounts_is_there(tmp_path: Path, mounts: list[tuple[str, str]]) -> None:
     """A mount of nothing fails the container."""
-    (tmp_path / "run").mkdir()
-    files = await node_files(tmp_path, "/system.slice")
-    assert SWAP_SAVED.startswith("/run/"), "a reboot must take it away"
-    assert SWAP_SAVED in files.values()
-    assert (tmp_path / SWAP_SAVED.lstrip("/")).exists()
-    assert all(Path(source).exists() for source in files.values() if source != SWAP_SAVED)
+    files = await node_files("/system.slice")
+    assert str(tmp_path / "swap-hold/saved") in files.values()
+    assert all(Path(source).exists() for source in files.values())
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("anyio_backend", ["asyncio"])
-async def test_the_container_frees_memory_of_pods_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_two_builders_share_one_file_with_a_limit(tmp_path: Path, mounts: list[tuple[str, str]]) -> None:
+    """They lock it, so a second mount over the first would part them. nixidae/security#87."""
+    async with anyio.create_task_group() as starting:
+        starting.start_soon(node_files, "/system.slice")
+        starting.start_soon(node_files, "/system.slice")
+    ((at, options),) = mounts
+    assert at == str(tmp_path / "swap-hold")
+    assert "size=64k" in options.split(",")
+
+
+def test_no_file_of_the_node_is_below_sys() -> None:
+    """A build with many ids and the network sees the container's ``/sys`` with its submounts. nixidae/security#87."""
+    parent = "/kubepods.slice/kubepods-pod1.slice"
+    writable = {**SWAP_HOLD, PODS_RECLAIM: f"{CGROUP}/kubepods.slice/memory.reclaim"}
+    added = [mount for mount in delegation_mounts(parent, writable=writable) if mount.type == "bind"]
+    assert len(added) == len(writable) + len(MEMORY_FILES)
+    assert not [mount.destination for mount in added if mount.destination.startswith("/sys")]
+    assert SWAP_SAVED.startswith(f"{SAVED_AT}/")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+async def test_the_container_frees_memory_of_pods_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mounts: list[tuple[str, str]]
+) -> None:
     """From the node's own file the kernel takes page cache of its services (nixidae/nixidae#2276)."""
-    (tmp_path / "run").mkdir()
     (tmp_path / "memory.reclaim").touch()
     monkeypatch.setattr("src.nri.cgroup.RECLAIM", str(tmp_path / "memory.reclaim"))
-    files = await node_files(tmp_path, "/kubepods.slice/kubepods-pod1.slice")
+    files = await node_files("/kubepods.slice/kubepods-pod1.slice")
     assert files[PODS_RECLAIM] == f"{CGROUP}/kubepods.slice/memory.reclaim"
     assert RECLAIM not in files.values()
-    assert PODS_RECLAIM not in await node_files(tmp_path, "/system.slice")
+    assert PODS_RECLAIM not in await node_files("/system.slice")

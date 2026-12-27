@@ -2,6 +2,8 @@
 
 - its container has no privilege, and still bounds its builds: `memory.max` of their cgroup keeps the floor free, of the
   node's memory and of what the kubelet gives all pods, which is less
+- it has only the capabilities that it names, and leaves nothing of a build that fails with a directory it may not write
+- the file with the node's own settings, filled by it, takes nothing from the node, and the next builder starts with it
 - central's build starts there, and no build pod runs
 - a build reads neither the cluster's key nor the pod's API token, by their names or through a process of the pod
 - the placeholder pod asks the scheduler for what the builds hold, and gives it back
@@ -20,6 +22,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import signal
 import time
 from functools import partial
 from typing import TYPE_CHECKING, Final
@@ -66,6 +69,19 @@ PRY: Final = (
 )
 """The sandbox shares the pod's process namespace and its ``/proc`` (pynixd's ``site.pid_namespace``), so it tries each
 process too."""
+CAPABILITIES: Final = {
+    "CHOWN": 0,
+    "DAC_OVERRIDE": 1,
+    "FOWNER": 3,
+    "SETGID": 6,
+    "SETUID": 7,
+    "NET_BIND_SERVICE": 10,
+    "SETFCAP": 31,
+}
+"""Their bits, from ``linux/capability.h``."""
+SAVED: Final = "/run/nixkube/node/swap-saved"
+SAVED_BYTES: Final = 64 * 1024
+FILL_MIB: Final = 8
 REPLACE_SECONDS: Final = 40
 """How long the build runs whose builder is replaced under it."""
 BUILDS: Final = "nixkube.nixidae.org/builds"
@@ -182,7 +198,7 @@ async def _pods_limit_mib(cp: Machine) -> int:
 async def _check_bounds(api: kr8s.asyncio.Api, cp: Machine) -> None:
     pod = await _on_cp(api, COMPONENT)
     context = raw(pod)["spec"]["containers"][0].get("securityContext", {})
-    if context.get("privileged") or context.get("capabilities"):
+    if context.get("privileged") or context.get("capabilities", {}).get("drop") != ["ALL"]:
         raise MachineError(f"[cp] the node builder asks for a privilege: {context}")
     # systemd writes a pod's uid with underscores.
     uid = str(raw(pod)["metadata"]["uid"]).replace("-", "_")
@@ -201,6 +217,60 @@ async def _check_bounds(api: kr8s.asyncio.Api, cp: Machine) -> None:
     # Two samples of a node that is not still.
     if int(limit) >> 20 > most - (current - cache) - FLOOR_MIB + SLACK_MIB:
         raise MachineError("[cp] the builds may pass the limit that the kubelet sets for all pods")
+
+
+async def _in(pod: Pod, script: str) -> str:
+    done = await pod.exec(["/bin/sh", "-c", script], container="pynixd", check=False)
+    said = done.stdout.decode() + done.stderr.decode()
+    if done.returncode:
+        raise MachineError(f"[cp] {script!r} failed in {pod.name}:\n{said}")
+    return said
+
+
+async def _check_capabilities(api: kr8s.asyncio.Api, settings: Settings, central: Pod) -> None:
+    """The builder cleans up what a build user made, with the capabilities that its manifest names."""
+    pod = await _on_cp(api, COMPONENT)
+    named = raw(pod)["spec"]["containers"][0]["securityContext"]["capabilities"]["add"]
+    status = await _in(pod, "cat /proc/1/status")
+    held = int(re.findall(r"^CapBnd:\s*(\w+)", status, re.MULTILINE)[0], 16)
+    if held != sum(1 << CAPABILITIES[name] for name in named):
+        raise MachineError(f"[cp] the builder holds the capabilities {held:#x}, and names {named}")
+    # In the build's directory and in its output, both of which pynixd takes away.
+    leave = "for d in $out left; do mkdir -p $d/in; echo x > $d/in/file; chmod 000 $d/in; chmod 500 $d; done; exit 1"
+    code, said, _ = await _build(central, _expression(settings, "leaves", leave))
+    if code == 0 or "exit code 1" not in said:
+        raise MachineError(f"[cp] the build that fails with a closed directory did not fail by itself:\n{said}")
+    listed = await _in(pod, "ls -d /nix/var/nix/builds/* /nix/store/*-leaves-* 2> /dev/null; true")
+    # A failed build keeps the lock file of its output, as Nix's does: only a build that registers one deletes it.
+    left = [path for path in listed.split() if not path.endswith((".drv", ".lock"))]
+    print(f"[nixkube] the node builder holds {held:#x}; a build that failed with closed directories left {left}")
+    if left:
+        raise MachineError(f"[cp] the builder could not take away what a failed build left:\n{left}")
+
+
+async def _check_saved_file(api: kr8s.asyncio.Api, cp: Machine, settings: Settings, central: Pod) -> None:
+    """Fill the file as a builder that is not itself any more could, and end that builder."""
+    pod = await _on_cp(api, COMPONENT)
+    fill = f"head -c {FILL_MIB}m /dev/zero > {SAVED}; wc -c < {SAVED}"
+    done = await pod.exec(["/bin/sh", "-c", fill], container="pynixd", check=False)
+    written = int(done.stdout.decode().split()[-1])
+    if written > SAVED_BYTES:
+        raise MachineError(f"[cp] the builder wrote {written} bytes to memory of the node through {SAVED}")
+    before = (await _restarts(api))[pod.name][0]
+    # The container's first process: its end is the container's.
+    pid = min(process["pid"] for process in await cp.proc.find() if "pynixd-nixkube-builder" in process["cmdline"])
+    await cp.proc.signal(pid, signal.SIGKILL)
+
+    async def again() -> tuple[bool, str]:
+        return (await _restarts(api))[pod.name][0] > before, "its container did not restart"
+
+    await until("the builder's container restarts", again, 60, cp)
+    await wait_rolled_out(await DaemonSet.get(NAME, namespace=NAMESPACE, api=api), cp)
+    code, said, _ = await _build(central, _expression(settings, "refilled", "echo > $out"))
+    log = await pod_logs(pod, "pynixd")
+    print(f"[nixkube] the builder wrote {written} bytes to its file; the next one took a build: exit {code}")
+    if code or "swap_hold_saved_unreadable" not in log:
+        raise MachineError(f"[cp] the next builder did not start with a damaged file:\n{said}\n{log[-3000:]}")
 
 
 async def _check_starts_here(api: kr8s.asyncio.Api, settings: Settings, central: Pod) -> None:
@@ -487,11 +557,13 @@ async def test(vms: Machines) -> None:
         worker.cordon(),
         _reserve(cp, central),
         _check_bounds(api, cp),
+        _check_capabilities(api, settings, central),
         _check_starts_here(api, settings, central),
         _check_sees_no_secret(api, settings, central),
         _check_request_follows(api, cp, settings, central),
         _check_eater(api, cp, settings, central),
         _check_collects(api, cp, settings, central),
+        _check_saved_file(api, cp, settings, central),
         _check_replaced(api, cp, settings, central),
         worker.uncordon(),
         _check_cordoned(api, vms, settings, central),

@@ -332,7 +332,7 @@ class NriPlugin(NriPluginBase):
             mounts = []
             if delegated:
                 parent = req.pod.linux.cgroup_parent
-                mounts = delegation_mounts(parent, writable=await node_files(HOST_ROOT, parent))
+                mounts = delegation_mounts(parent, writable=await node_files(parent))
             resp = nri_pb2.CreateContainerResponse(adjust=nri_pb2.ContainerAdjustment(mounts=mounts))
             await stream.send_message(resp)
             return

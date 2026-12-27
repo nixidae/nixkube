@@ -37,7 +37,7 @@ own namespace. That container can make cgroups below its own, with no privilege.
 also reads the memory limit and use of all pods of its node, in `/run/nixkube/kubepods`, and can
 write `memory.reclaim` there, which frees memory of the pods.
 It can write files of the whole node, in `/run/nixkube/node`: `vm.swappiness`, the switch of the
-multi-generational LRU, and one that keeps the node's own values.
+multi-generational LRU, and one of at most 64 KiB that keeps the node's own values.
 The pod mounts a `/nix` of its own. [The builder on every node](node-builders.md)
 uses it.
 

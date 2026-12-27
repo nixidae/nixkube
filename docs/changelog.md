@@ -21,6 +21,8 @@ What changes for a person who runs nixkube.
   the node's `vm.swappiness` at 1 and the multi-generational LRU off. Give the store
   [a volume of its own](node-builders.md#a-volume-for-the-store) with `nixkube.nodeBuilders.volume`, and builds
   also give way on the disk, and cannot fill the node's disk.
+  The builder's container has only the Linux capabilities that it needs, and what it saves about the
+  node cannot fill the node's memory.
 - The old name nix-csi is gone from what you write:
   - **CSI driver:** write `driver: nixkube` for `nix.csi.store`, and replace each
     pod that uses the old name **before you update**. The kubelet cannot unmount a

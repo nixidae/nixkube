@@ -292,6 +292,9 @@ CRI_SOCKET = os.environ.get("CRI_SOCKET", "")
 
 # mount(2) flags (from sys/mount.h)
 MS_RDONLY = 1
+MS_NOSUID = 2
+MS_NODEV = 4
+MS_NOEXEC = 8
 MS_REMOUNT = 32
 MS_BIND = 4096
 MS_REC = 16384

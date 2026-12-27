@@ -15,6 +15,10 @@ import anyio
 
 from nri import nri_pb2
 
+from ..constants import MS_NODEV, MS_NOEXEC, MS_NOSUID
+from ..mount_threads import in_mount_thread
+from ..volume import is_mount, mount_tmpfs
+
 DELEGATE_ANNOTATION: Final = "nixkube.nixidae.org/delegate-cgroup"
 """The name of the pod's container that gets it. Read in nixkube's own namespace alone."""
 
@@ -29,8 +33,12 @@ take page cache from every pod, and swap them out. The builds in the container d
 
 Not the node's own file: the kubelet can protect the memory of all pods together, and the kernel then takes from the node's
 services alone (nixidae/nixidae#2276)."""
-SWAP_SAVED: Final = "/run/nixkube-swap-hold"
-"""A file of the node with what the settings were before a builder moved them. It goes with a reboot, as they do."""
+SAVED_AT: Final = "/var/lib/kubelet/plugins/nixkube-swap-hold"
+"""A tmpfs for :data:`SWAP_SAVED` alone, so a builder that fills the file takes nothing from the node. It goes with a
+reboot, as the settings do. Below the kubelet's directory, where a mount of this pod reaches the node."""
+SAVED_OPTIONS: Final = "size=64k,nr_inodes=8,mode=0700"
+SWAP_SAVED: Final = f"{SAVED_AT}/saved"
+"""What the settings were before a builder moved them. Each builder of the node locks this one inode."""
 SWAP_HOLD: Final = {
     "/run/nixkube/node/swappiness": "/proc/sys/vm/swappiness",
     "/run/nixkube/node/lru_gen": "/sys/kernel/mm/lru_gen/enabled",
@@ -38,6 +46,8 @@ SWAP_HOLD: Final = {
 }
 """Where the container writes the node's own settings: pynixd's ``pressure.swap_hold``. The builder's next pod finds the
 saved ones there too."""
+
+_saved_lock = anyio.Lock()
 
 
 def delegates(annotations: Mapping[str, str], container: str, *, namespace: str, own_namespace: str) -> bool:
@@ -57,13 +67,23 @@ def all_pods(cgroup_parent: str) -> str | None:
     return None
 
 
-async def node_files(host_root: Path, cgroup_parent: str) -> dict[str, str]:
-    """The files of the node that the container writes, by where it finds them. *host_root* is the node's ``/``, and
-    *cgroup_parent* the cgroup of the container's pod.
+def _mount_saved() -> None:
+    """Mount :data:`SAVED_AT`, unless an earlier node pod did. Two at once make one mount: the caller holds a lock."""
+    at = Path(SAVED_AT)
+    at.mkdir(mode=0o700, exist_ok=True)
+    if not is_mount(at):
+        mount_tmpfs(at, SAVED_OPTIONS, MS_NOSUID | MS_NODEV | MS_NOEXEC)
+
+
+async def node_files(cgroup_parent: str) -> dict[str, str]:
+    """The files of the node that the container writes, by where it finds them. *cgroup_parent* is the cgroup of the
+    container's pod.
 
     Without those that this kernel lacks (``memory.reclaim`` came with Linux 5.19): a mount of nothing fails the container.
     """
-    await anyio.Path(host_root / SWAP_SAVED.lstrip("/")).touch()
+    async with _saved_lock:
+        await in_mount_thread(_mount_saved)
+        await anyio.Path(SWAP_SAVED).touch(mode=0o600)
     files = {to: at for to, at in SWAP_HOLD.items() if at == SWAP_SAVED or await anyio.Path(at).exists()}
     pods = all_pods(cgroup_parent)
     if pods is not None and await anyio.Path(RECLAIM).exists():

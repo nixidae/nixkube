@@ -1071,6 +1071,20 @@ in
                     type = "Localhost";
                     localhostProfile = cfg.buildPods.seccompProfile;
                   };
+                  # Less than a runtime gives by default. The files of a build belong to its build user, and pynixd maps
+                  # ids into the build's user namespace, uid 0 among them for a `uid-range` build (SETFCAP).
+                  capabilities = {
+                    drop = [ "ALL" ];
+                    add = [
+                      "CHOWN"
+                      "DAC_OVERRIDE"
+                      "FOWNER"
+                      "NET_BIND_SERVICE"
+                      "SETFCAP"
+                      "SETGID"
+                      "SETUID"
+                    ];
+                  };
                 };
                 volumeMounts = lib.mkNamedList {
                   nix-config.mountPath = "/etc/nix";

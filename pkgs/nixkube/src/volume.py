@@ -379,6 +379,12 @@ def own_store(volume_root: Path, uid: int, gid: int) -> None:
     own_store_disk(volume_root / FARM_DISK, uid, gid)
 
 
+def mount_tmpfs(at: Path, options: str, flags: int = 0) -> None:
+    if _libc.mount(b"tmpfs", os.fsencode(at), b"tmpfs", flags, options.encode()) != 0:
+        err = ctypes.get_errno()
+        raise MountError(f"Failed to mount a tmpfs at {at}: {os.strerror(err)} (errno {err})", logs="")
+
+
 def mount_farm(volume_root: Path, store_paths: list[Path], *, writable: bool = False) -> int:
     """The CSI farm: one read-only bind of each path (`build_farm`) in a store of its own.
 
@@ -391,10 +397,7 @@ def mount_farm(volume_root: Path, store_paths: list[Path], *, writable: bool = F
     if writable and not is_mount(volume_root / FARM_DISK):
         raise MountError(f"a writable farm needs the store disk at {volume_root / FARM_DISK}", logs="")
     if not writable and not is_mount(store_dir):
-        ret = _libc.mount(b"tmpfs", os.fsencode(store_dir), b"tmpfs", 0, b"mode=0755")
-        if ret != 0:
-            err = ctypes.get_errno()
-            raise MountError(f"Failed to mount the farm's tmpfs: {os.strerror(err)} (errno {err})", logs="")
+        mount_tmpfs(store_dir, "mode=0755")
     try:
         bound = build_farm(store_dir, store_paths)
         if not writable:
