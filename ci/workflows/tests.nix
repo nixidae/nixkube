@@ -91,7 +91,7 @@ let
 in
 # `${{ github.workflow }}` in the concurrency group below is this name, as
 # nixidae renders it.
-ghalib.evalWorkflow {
+{
   name = "tests";
   on = {
     pull_request = null;
