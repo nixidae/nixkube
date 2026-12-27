@@ -35,7 +35,9 @@ Other sources:
 
 1. The controller builds the system of every selected node. When one build
    fails, no node changes.
-2. It switches at most `maxUnavailable` nodes at a time.
+2. It switches at most `maxUnavailable` nodes at a time. The node writes the
+   new system to its disk before it points the boot entry at it, so a crash
+   cannot leave a boot entry for a system with files missing.
 3. It waits until the node reports to the cluster and is `Ready`. When that
    takes longer than `confirmTimeout`, the node goes back to its old system,
    and the rollout stops. The node stays cordoned until a later switch works.

@@ -4,6 +4,8 @@ What changes for a person who runs nixkube.
 
 ## Not released
 
+- **NixOSRollout** writes a node's new system to the disk before the node's profile and boot entry name it,
+  and again after the activation. When the first write fails, the switch stops and the node does not change.
 - **Node builders** (`nixkube.nodeBuilders`) leave more to your pods. Their builds get only the
   processor time that the node leaves idle, and they make room in memory before other programs are swapped out. While builds run, the builder holds
   the node's `vm.swappiness` at 1 and the multi-generational LRU off. Give the store

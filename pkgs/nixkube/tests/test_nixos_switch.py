@@ -3,19 +3,24 @@
 import json
 import subprocess
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from src.nixos_switch import (
     HOST_STORE,
+    PROFILE,
+    REVERT_UNIT,
     SwitchError,
+    boot,
     boot_parts_changed,
     copy_argv,
     enter_host,
     fetch,
     journal_lines,
     store_path,
+    switch,
 )
 
 
@@ -136,3 +141,69 @@ def test_entering_the_host_refuses_a_second_thread() -> None:
     finally:
         stop.set()
         thread.join()
+
+
+OLD, NEW = "/nix/store/old-system", "/nix/store/new-system"
+SYNC = "sync --file-system / /nix/store /nix/var/nix"
+SET_PROFILE = f"nix-env --profile {PROFILE} --set {NEW}"
+
+
+class _Host:
+    """A host on `OLD`: each command it runs, in order. *fails* names one that does not work."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, fails: str = "", switch_exits: int = 0) -> None:
+        self.ran: list[str] = []
+        self.fails, self.switch_exits = fails, switch_exits
+        monkeypatch.setattr("src.nixos_switch.os.readlink", lambda _path: OLD)
+        monkeypatch.setattr("src.nixos_switch.run", self.run)
+        monkeypatch.setattr("src.nixos_switch.realise", lambda path, _root: self.ran.append(f"realise {path}"))
+        monkeypatch.setattr("src.nixos_switch.unit_active", lambda _unit: False)
+        monkeypatch.setattr("src.nixos_switch.boot_parts_changed", lambda _booted, _target: [])
+        monkeypatch.setattr("src.nixos_switch.follow", self.follow)
+
+    def run(self, *argv: str) -> None:
+        self.ran.append(" ".join(argv))
+        if self.fails and self.ran[-1].startswith(self.fails):
+            raise subprocess.CalledProcessError(1, argv)
+
+    def follow(self, _unit: str, argv: list[str]) -> int:
+        self.ran.append(" ".join(argv[-2:]))
+        return self.switch_exits
+
+    def at(self, start: str) -> int:
+        return next(i for i, command in enumerate(self.ran) if command.startswith(start))
+
+
+def test_a_switch_syncs_before_the_profile_and_after_the_activation(monkeypatch: pytest.MonkeyPatch) -> None:
+    host = _Host(monkeypatch)
+    assert switch(NEW, "10min") == 0
+    assert host.ran[1] == SYNC, "the profile can name a system that a crash loses"
+    assert host.at("realise") < host.at("sync") < host.at("systemd-run") < host.at(SET_PROFILE)
+    assert host.ran[-2:] == [f"{NEW}/bin/switch-to-configuration switch", SYNC]
+
+
+def test_a_boot_syncs_before_the_profile_and_before_the_reboot(monkeypatch: pytest.MonkeyPatch) -> None:
+    host = _Host(monkeypatch)
+    assert boot(NEW) == 0
+    assert host.ran[:-1] == [
+        f"realise {NEW}",
+        SYNC,
+        SET_PROFILE,
+        f"{NEW}/bin/switch-to-configuration boot",
+        SYNC,
+    ]
+    assert host.ran[-1].endswith("systemctl reboot")
+
+
+@pytest.mark.parametrize("act", [lambda: switch(NEW, "10min"), lambda: boot(NEW)], ids=["switch", "boot"])
+def test_a_failed_sync_changes_nothing_on_the_host(monkeypatch: pytest.MonkeyPatch, act: Callable[[], int]) -> None:
+    host = _Host(monkeypatch, fails="sync")
+    with pytest.raises(subprocess.CalledProcessError):
+        act()
+    assert host.ran == [f"realise {NEW}", SYNC]
+
+
+def test_a_failed_switch_reverts_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    host = _Host(monkeypatch, switch_exits=1)
+    assert switch(NEW, "10min") == 1
+    assert host.ran[-2:] == [f"systemctl start {REVERT_UNIT}.service", f"systemctl stop {REVERT_UNIT}.timer"]

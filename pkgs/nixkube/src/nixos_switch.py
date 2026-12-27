@@ -60,6 +60,8 @@ POD_ENV: Final = Path("/nix/var/result")
 NAMESPACES: Final = ("cgroup", "ipc", "uts", "net", "pid", "mnt")
 BOOT_PARTS: Final = ("kernel", "initrd", "kernel-modules")
 STORE_RETRY_SECONDS: Final = 5.0
+# Not every mounted file system: a dead network mount would hang the switch.
+SYNCED: Final = ("/", "/nix/store", "/nix/var/nix")
 
 
 class SwitchError(Exception):
@@ -199,6 +201,16 @@ def realise(path: str, root: str) -> None:
     subprocess.run(["nix-store", "--realise", path, "--add-root", root], check=True, stdout=subprocess.DEVNULL)
 
 
+def sync() -> None:
+    """Write the host's store, its database and / to the disk.
+
+    Before the profile moves: switch-to-configuration syncs the store only after it installed the bootloader, and
+    a crash between the two leaves a boot entry for a system with files missing. After the activation: for what
+    that wrote.
+    """
+    run("sync", "--file-system", *SYNCED)
+
+
 def follow(unit: str, argv: list[str]) -> int:
     """Run `argv`, which starts `unit`, and print the unit's journal until it ends.
 
@@ -264,6 +276,7 @@ def switch(toplevel: str, revert_delay: str) -> int:
     if parts := boot_parts_changed(Path(os.readlink("/run/booted-system")), Path(toplevel)):
         print(f"{', '.join(parts)} differ from the booted system's: a reboot is needed", flush=True)
         return REBOOT_NEEDED
+    sync()
     # Armed before the profile moves, so a failure after this point always has
     # a way back. A switch that fails starts it at once; one the controller
     # cannot confirm is reverted by the controller, or by the timer when no
@@ -304,6 +317,7 @@ def switch(toplevel: str, revert_delay: str) -> int:
         run("systemctl", "start", f"{REVERT_UNIT}.service")
         run("systemctl", "stop", f"{REVERT_UNIT}.timer")
         return 1
+    sync()
     return 0
 
 
@@ -313,8 +327,10 @@ def boot(toplevel: str) -> int:
         print(f"already booted {toplevel}", flush=True)
         return 0
     realise(toplevel, TARGET_ROOT)
+    sync()
     run("nix-env", "--profile", PROFILE, "--set", toplevel)
     run(f"{toplevel}/bin/switch-to-configuration", "boot")
+    sync()
     # Later, so this Job completes first; the controller then waits for a new
     # boot ID.
     run(
