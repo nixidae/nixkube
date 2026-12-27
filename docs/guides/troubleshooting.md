@@ -53,6 +53,7 @@ The container started without the path in its command.
 | Message | What to do |
 | --- | --- |
 | `store mount source '...' is not a store path, /nix/store or under /nix/var/result` | In `PATH=SOURCE`, name a store path, `/nix/store`, or a path under `/nix/var/result`. For a file of the node, use a volume of Kubernetes. |
+| `store mount source '...' resolves to '...'`, then `outside /nix/store` | The source is a link, or is behind a link, that leads out of the store. Name a source that is in the store itself. |
 | `access to URI '...' is forbidden in restricted mode`, `access to absolute path '...' is forbidden in restricted mode` | A `nixExpr` or an input of a `flakeRef` uses something that it cannot. See [What an expression can use](csi.md#what-an-expression-can-use) and [What a flake can use](csi.md#what-a-flake-can-use). |
 | `flake reference '...' is refused` | Name a flake on GitHub, GitLab or SourceHut, or a name of the registry. See [What a flake can use](csi.md#what-a-flake-can-use). |
 | `store mount destination '...' must be an absolute path` | Begin `PATH` with `/`, and leave `..` out. |
