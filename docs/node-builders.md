@@ -148,6 +148,12 @@ nixkube.nodeBuilders.settings.stores.local.pressure = {
 Keep the memory floor there too. Without it, a build that takes all memory can take the kubelet
 with it.
 
+To see why builds are slow on a node, have the builder log each limit that it lowers, and which volume waited:
+
+```nix
+nixkube.nodeBuilders.settings.developer.trace = [ "yielding" ];
+```
+
 ## Limits
 
 - The inputs of a build come from central to the pod's own store. The first build on a
