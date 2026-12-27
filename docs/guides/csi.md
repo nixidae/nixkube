@@ -9,8 +9,8 @@ it at `/nix`:
 
 - **`subPath = "nix"`** is necessary. The volume has the store in its `nix`
   directory. nixkube writes the event `NixMissingSubPath` on a pod without it.
-- **`readOnly = true`** mounts the store read-only. Without it, the container
-  can write to `/nix`, and the changes go away with the pod.
+- **`readOnly = true`** mounts the store read-only. The default is `false`: the
+  container can write to `/nix`, and the changes go away with the pod.
 - The volume also has each store path that the pod object names, such as in
   the command, the environment or an annotation. A volume with no attributes
   is enough for such a pod.

@@ -535,7 +535,8 @@ in
       total = lib.mkOption {
         description = ''
           How many `flakeRef` and `nixExpr` builds a node runs at the same
-          time. Each is a Nix evaluator in the node pod.
+          time. Each is a Nix evaluator in the node pod. The next build waits
+          for a turn, and fails when it has none after one minute.
         '';
         type = lib.types.ints.positive;
         default = 8;
@@ -686,7 +687,8 @@ in
         is unrelated to `systems` -- that names what the *nodes* run.
 
         It falls back to the one enabled system when `systems` names exactly
-        one, and otherwise has no answer to infer. `builtins.currentSystem`
+        one. With two it has no answer to infer, and the evaluation stops with
+        "2 architectures are enabled" until you set it. `builtins.currentSystem`
         is not that answer: it is absent under `--pure-eval`, so a module
         that reads it fails every pure consumer on "attribute
         'currentSystem' missing" before they reach anything of their own.
@@ -708,6 +710,7 @@ in
 
             It is not a node architecture -- `nixkube.systems` stays as it is.
           '';
+      defaultText = lib.literalExpression "the one enabled system of nixkube.systems";
       example = "x86_64-linux";
     };
 
