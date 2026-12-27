@@ -1191,19 +1191,19 @@ BUSY_MOUNT = 100
 
 async def check_busy_node(api: kr8s.asyncio.Api, cp: Machine, system: str) -> None:
     """A volume that needs a build mounts while other programs of the node keep every CPU busy."""
-    cpus = int((await cp.succeed("nproc")).stdout)
+    cpus = await cp.proc.cpus()
     # A new path, so no image of it is in the store.
     path = await garbage(cp, "busy-node")
     units = [f"busy-node-{n}" for n in range(2 * cpus)]
     pod = None
     try:
         for unit in units:
-            await cp.succeed(f"systemd-run --unit={unit} --collect /bin/sh -c 'while :; do :; done'")
+            await cp.units.run(unit, ["/bin/sh", "-c", "while :; do :; done"])
 
         # The kernel's 10 s average. pynixd reads the load over a few seconds, so it has seen it by then.
         async def busy() -> tuple[bool, str]:
-            some = (await cp.files.read_text("/proc/pressure/cpu")).splitlines()[0]
-            return float(some.split("avg10=")[1].split()[0]) >= 50, some
+            some = (await cp.proc.pressure("cpu"))["some"]
+            return some["avg10"] >= 50, str(some)
 
         await until("the node's CPUs to be busy", busy, 60, cp)
         started = time.monotonic()
@@ -1227,7 +1227,8 @@ async def check_busy_node(api: kr8s.asyncio.Api, cp: Machine, system: str) -> No
             f" {time.monotonic() - started:.1f} s; CPU pressure {still}"
         )
     finally:
-        await cp.succeed(f"systemctl stop {' '.join(units)}")
+        for unit in units:
+            await cp.units.stop(unit, wait=30)
         if pod is not None:
             await delete(pod, cp)
 
