@@ -6,10 +6,11 @@ pynixd manages both the central pod's store and a builder's, and runs no
 Nix daemon for either (nixidae/nixidae#1855).
 """
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from pynixd.config import PynixdSettings
+from pynixd.config import LocalSocketStoreSpec, PynixdSettings
 
 from pynixd_nixkube.central_store import BUILD_DIR, CENTRAL_STORE, builder_local_spec, central_local_spec
 
@@ -41,6 +42,15 @@ def test_a_key_the_settings_name_wins() -> None:
 def test_a_local_store_of_another_type_is_refused() -> None:
     with pytest.raises(ValueError, match="local-socket"):
         central_local_spec(_settings({"type": "http-binary-cache", "url": "https://cache.example"}))
+
+
+@pytest.mark.parametrize("spec", [central_local_spec, builder_local_spec])
+def test_a_pod_builds_only_in_the_sandbox_unless_the_settings_say_otherwise(
+    spec: Callable[[PynixdSettings], LocalSocketStoreSpec],
+) -> None:
+    assert spec(_settings(None)).enforce_sandbox
+    assert spec(_settings({"type": "local-socket", "no_schedule": True})).enforce_sandbox
+    assert not spec(_settings({"type": "local-socket", "enforce_sandbox": False})).enforce_sandbox
 
 
 def test_a_builder_s_store_is_its_volume_with_no_daemon() -> None:

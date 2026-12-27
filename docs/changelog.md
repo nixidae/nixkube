@@ -6,6 +6,11 @@ What changes for a person who runs nixkube.
 
 - **NixOSRollout** writes a node's new system to the disk before the node's profile and boot entry name it,
   and again after the activation. When the first write fails, the switch stops and the node does not change.
+- pynixd's pods build only in Nix's sandbox. No client can turn it off, not even one with a key in
+  `nixkube.pynixd.adminKeys`: pynixd refuses a derivation with `__noChroot`, and ignores a client's
+  `sandbox`, `sandbox-paths` and `post-build-hook` for a build in a pod. It also refuses each machine that
+  such a client names in Nix's `builders` setting. If you set `sandbox = false` or
+  `relaxed` for a pod, the manifest does not build, and the error says how to allow it on purpose.
 - The build of your manifest asks pynixd whether it takes the settings that each pod gets, and fails when
   it does not. The error names the workload, the setting and the nixkube option. Before, the pod restarted for ever.
   The check runs pynixd on the machine that builds the manifest: turn it off with

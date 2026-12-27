@@ -16,11 +16,14 @@ def _laid_over(settings: PynixdSettings, base: dict[str, object]) -> LocalSocket
     """*base*, the pod's own store, with what `stores.local` in the settings says laid over it.
 
     Only the keys the settings name: a key left out keeps the pod's default.
+    `enforce_sandbox`: central is a trusted client of its builders, and an administrator one of central's. Neither
+    may build outside the sandbox in a pod (nixidae/nixidae#2314).
     """
     configured = settings.stores.get(str(LOCAL))
     if configured is not None and not isinstance(configured, LocalSocketStoreSpec):
         raise ValueError(f"stores.local is the pod's own store: type local-socket, not {configured.type}")
     given = configured.model_dump(exclude_unset=True, exclude={"settings"}) if configured is not None else {}
+    base = {"enforce_sandbox": True, **base}
     return LocalSocketStoreSpec.model_validate({**base, **given, "store_id": LOCAL, "type": "local-socket"})
 
 

@@ -519,8 +519,46 @@ in
     };
 
     assertions =
-      podConfig.assertions "nixkube.pynixd.controller.settings" cfg.pynixd.controller.settings
-        nsRes.StatefulSet.pynixd.spec.template.metadata.annotations
+      map
+        (
+          role:
+          let
+            sandbox = role.nixConfig.settings.sandbox or null;
+          in
+          {
+            assertion =
+              lib.elem sandbox [
+                null
+                true
+                "true"
+              ]
+              || !(role.settings.stores.local.enforce_sandbox or true);
+            message = "nixkube.${role.name}.nixConfig.settings.sandbox is ${builtins.toJSON sandbox}, and pynixd there builds only in the sandbox: it would not start. Remove the setting, or allow unsandboxed builds on purpose with nixkube.${role.name}.${role.option}.stores.local = { type = \"local-socket\"; enforce_sandbox = false; }.";
+          }
+        )
+        (
+          [
+            {
+              name = "pynixd.controller";
+              option = "settings";
+              inherit (cfg.pynixd.controller) nixConfig settings;
+            }
+            {
+              name = "pynixd.builder";
+              option = "settings";
+              inherit (cfg.pynixd.builder) nixConfig settings;
+            }
+          ]
+          ++ lib.optional (cfg.node.enable && cfg.node.storeServer == "pynixd-daemonless") {
+            name = "node";
+            option = "pynixd.settings";
+            inherit (cfg.node) nixConfig;
+            inherit (cfg.node.pynixd) settings;
+          }
+        )
+      ++
+        podConfig.assertions "nixkube.pynixd.controller.settings" cfg.pynixd.controller.settings
+          nsRes.StatefulSet.pynixd.spec.template.metadata.annotations
       ++ [
         {
           assertion =

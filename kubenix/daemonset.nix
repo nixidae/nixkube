@@ -680,6 +680,7 @@ in
         stores.local = {
           type = "local-socket";
           managed = true;
+          enforce_sandbox = lib.mkDefault true;
         };
       };
       kubernetes.resources.${cfg.namespace} = {

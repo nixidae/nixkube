@@ -979,6 +979,40 @@ let
       assert lines "builder" == [ "keep-outputs = true" ];
       pkgs.runCommand "shared-nix-config-reaches-every-pod" { } "echo ok > $out";
 
+    # A pod that builds takes no lower sandbox by accident (nixidae/nixidae#2314).
+    loweredSandboxRefused =
+      let
+        refused =
+          module:
+          map (a: a.message) (
+            lib.filter (a: !a.assertion && lib.hasInfix "builds only in the sandbox" a.message)
+              (kubenixInstance { inherit module; }).config.assertions
+          );
+        names = role: messages: lib.any (lib.hasPrefix "nixkube.${role}.nixConfig") messages;
+        shared = refused { nixkube.nixConfig.settings.sandbox = "relaxed"; };
+        node = refused {
+          nixkube.node = {
+            storeServer = "pynixd-daemonless";
+            nixConfig.settings.sandbox = false;
+          };
+        };
+        onPurpose = refused {
+          nixkube.pynixd.builder = {
+            nixConfig.settings.sandbox = false;
+            settings.stores.local = {
+              type = "local-socket";
+              enforce_sandbox = false;
+            };
+          };
+        };
+      in
+      assert refused { } == [ ];
+      assert refused { nixkube.nixConfig.settings.sandbox = true; } == [ ];
+      assert names "pynixd.controller" shared && names "pynixd.builder" shared;
+      assert names "node" node && lib.length node == 1;
+      assert onPurpose == [ ];
+      pkgs.runCommand "lowered-sandbox-refused" { } "echo ok > $out";
+
     # Two modules that each set one of the node builders' settings.
     nodeBuilderSettingsMerge =
       let
@@ -2490,6 +2524,7 @@ let
         onlyTheNodeNamesAStore
         sharedNixConfigReachesEveryPod
         nodeBuilderSettingsMerge
+        loweredSandboxRefused
         controllersReadTheLoggingConfig
         pynixdProbesSurviveAPush
         sourcesAreLocked

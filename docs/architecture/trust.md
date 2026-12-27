@@ -45,8 +45,11 @@ These are the limits of that:
 - The contents of a store are no secret: a pod can ask for each path whose name it
   knows, and pynixd serves its store to the cluster. Do not put a secret in a store path.
 - A build on a [node builder](node-builder.md) sees the processes of that pod in `/proc`.
-- The protection of the node's files is the sandbox. It ends when you set
-  `sandbox = false` in the Nix configuration of the nodes.
+- The protection of the node's files is the sandbox. In each pod where pynixd builds, no
+  client can turn it off, not even an administrator's: pynixd's setting `enforce_sandbox`
+  is on. A manifest that sets `sandbox = false` or `relaxed` for such a pod does not build.
+  With `nixkube.node.storeServer = "nix-daemon"`, Nix's daemon builds on the nodes, and
+  the protection ends when you set `sandbox = false` in their Nix configuration.
 
 ## What the node pod can do
 
