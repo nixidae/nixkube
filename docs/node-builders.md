@@ -174,6 +174,8 @@ your pods wait for. To give builds alone the lowest weight, make a place for the
   systemd.slices.builds.sliceConfig = {
     CPUWeight = "idle";
     IOWeight = 10;
+    MemoryMax = "50%"; # The most that all builds of the node hold together.
+    MemorySwapMax = 0;
   };
   systemd.services.nixkube-builds = {
     wantedBy = [ "multi-user.target" ];
@@ -181,10 +183,11 @@ your pods wait for. To give builds alone the lowest weight, make a place for the
     restartIfChanged = false; # A restart ends the builds.
     serviceConfig = {
       Slice = "builds.slice";
-      Delegate = "cpu io memory";
+      Delegate = "cpu io memory pids";
       DelegateSubgroup = "holder";
       ExecStart = "${lib.getExe' pkgs.coreutils "sleep"} infinity";
       OOMPolicy = "continue"; # One build without memory does not end the others.
+      Restart = "always";
       TasksMax = "infinity";
     };
   };
@@ -203,7 +206,9 @@ nixkube.nodeBuilders.hostStore.buildCgroup = "/sys/fs/cgroup/builds.slice/nixkub
   scheduler `bfq`. Do not go below 10: with `io.cost`, builds at weight 1 make the other programs wait longer.
 - **With `io.cost` on, set `yield_disk_ms = null`** ([below](#how-far-builds-give-way)). The weight does its work, and its
   limit can make a sync of another program wait for seconds, on other volumes of the same disk too.
-- The memory of the builds then does not count as the pod's. `nixkube.nodeBuilders.memoryFloor` holds them back as before.
+- **The memory of the builds then does not count as the pod's**, nor below the limit of all pods.
+  `nixkube.nodeBuilders.memoryFloor` holds them back as before, and they never get more than `MemoryMax`. Raise it for a
+  build that needs more than half of the node.
 
 ## How far builds give way
 

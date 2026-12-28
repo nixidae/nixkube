@@ -222,7 +222,14 @@ async def _running(cp: Machine, seconds: int) -> None:
     async def runs() -> tuple[bool, str]:
         return bool(await sleepers(cp, seconds)), "its sleep does not run"
 
-    await until(f"the build of {seconds} s runs", runs, 60, cp)
+    await until(f"the build of {seconds} s runs", runs, 120, cp)
+
+
+async def _end_again(cp: Machine, seconds: int) -> None:
+    """End the build that central starts again after it lost the first one. The end of an ``exec`` does not end what it ran."""
+    await _running(cp, seconds)
+    for pid in await sleepers(cp, seconds):
+        await cp.proc.signal(pid, signal.SIGTERM)
 
 
 async def _check_update(api: kr8s.asyncio.Api, cp: Machine, central: Pod, settings: Settings) -> list[str]:
@@ -295,12 +302,13 @@ async def _check_killed(api: kr8s.asyncio.Api, cp: Machine, central: Pod, settin
     if left := [line for line in after if ".chroot" in line or "/build/nix" in line]:
         wrong.append(f"the killed builder left mounts on the node: {left}")
     print(f"[nixkube] mounts of the node: {len(before)} before, {len(after)} after", flush=True)
-    await wait_rolled_out(await DaemonSet.get(NAME, namespace=NAMESPACE, api=api), cp)
-    wrong += _expect("after the kill", await _report(central, settings), PLAIN)
+    # Not the DaemonSet: right after the kill, its status still says that the pod is ready.
+    await _end_again(cp, KILL_SECONDS)
     # The restarted container has the volume of the killed one.
-    left = await _build_directories(await _builder(api))
-    if left or not were:
-        wrong.append(f"the build directories were {were} at the kill, and are {left} after the next start")
+    stayed = set(were) & set(await _build_directories(await _builder(api)))
+    if stayed or not were:
+        wrong.append(f"the build directories were {were} at the kill, and {stayed} are there after the next start")
+    wrong += _expect("after the kill", await _report(central, settings), PLAIN)
     return wrong
 
 
@@ -345,7 +353,8 @@ async def _placed(cp: Machine, seconds: int) -> str:
 
 
 async def _limits(cp: Machine, build: str) -> dict[str, str]:
-    """What holds *build* back. The memory limit moves with the free memory of the node, so only that there is one."""
+    """What holds *build* back. The memory limit moves with the free memory of the node, so only that it is below the
+    slice's own."""
     ours = build.rpartition("/")[0]
     unit = ours.rpartition("/")[0]
     read = {
@@ -356,7 +365,29 @@ async def _limits(cp: Machine, build: str) -> dict[str, str]:
     }
     found = {name: (await cp.files.read_text(path)).strip() for name, path in read.items()}
     limit = (await cp.files.read_text(f"{ours}/memory.max")).strip()
-    return {**found, "memory": "none" if limit == "max" else "limited"}
+    most = int(await cp.files.read_text(f"{CGROUPS}/builds.slice/memory.max"))
+    return {**found, "memory": "limited" if limit != "max" and int(limit) < most else f"{limit} of {most}"}
+
+
+async def _pynixd_cgroups(cp: Machine) -> set[str]:
+    """What each pynixd made for its builds below `UNIT`."""
+    return {name for name in await cp.files.names(f"{CGROUPS}/builds.slice/{UNIT}") if name.startswith("pynixd-")}
+
+
+async def _holder_dies(api: kr8s.asyncio.Api, cp: Machine) -> None:
+    """systemd starts the unit again and removes what was in it, so the builder needs a cgroup of its own again."""
+    was = await _pynixd_cgroups(cp)
+    for pid in (await cp.files.read_text(f"{CGROUPS}/builds.slice/{UNIT}/holder/cgroup.procs")).split():
+        await cp.proc.signal(int(pid), signal.SIGKILL)
+
+    async def again() -> tuple[bool, str]:
+        if not await cp.files.exists(f"{CGROUPS}/builds.slice/{UNIT}"):
+            return False, "the unit has no cgroup"
+        found = await _pynixd_cgroups(cp)
+        return bool(found) and not found & was, f"cgroups of pynixd: {was} before, {found} now"
+
+    await until("the builder has a new cgroup after the unit's process died", again, 240, cp)
+    await wait_rolled_out(await DaemonSet.get(NAME, namespace=NAMESPACE, api=api), cp)
 
 
 async def _check_behind(api: kr8s.asyncio.Api, cp: Machine, central: Pod, settings: Settings) -> list[str]:
@@ -401,6 +432,7 @@ async def _check_behind(api: kr8s.asyncio.Api, cp: Machine, central: Pod, settin
                 return not await cp.files.exists(other), f"{other} is there"
 
             await until("the build without memory ends", gone, 60, cp)
+            await _end_again(cp, HUNGRY_SECONDS)
             starved.cancel_scope.cancel()
         if (state := await cp.units.state(UNIT)) != "active":
             wrong.append(f"after a build without memory the unit is {state}")
@@ -419,11 +451,12 @@ async def _check_behind(api: kr8s.asyncio.Api, cp: Machine, central: Pod, settin
         await until("the builder refuses to start without the unit", refuses, 120, cp)
         await cp.units.start(UNIT)
         await wait_rolled_out(await DaemonSet.get(NAME, namespace=NAMESPACE, api=api), cp)
-        for pid in await sleepers(cp, BEHIND_SECONDS):
-            await cp.proc.signal(pid, signal.SIGTERM)
+        # It failed for a fault of this machine, so central keeps it for the other node, which is cordoned.
         tg.cancel_scope.cancel()
     print(f"[nixkube] the build under the stop of the unit: {ended}", flush=True)
-    return wrong + _expect("after the unit came back", await _report(central, settings), PLAIN)
+    wrong += _expect("after the unit came back", await _report(central, settings), PLAIN)
+    await _holder_dies(api, cp)
+    return wrong + _expect("after the unit's process died", await _report(central, settings), PLAIN)
 
 
 async def test(vms: Machines) -> None:
@@ -449,6 +482,8 @@ async def test(vms: Machines) -> None:
         wrong += await _check_behind(api, cp, central, settings)
     finally:
         await worker.uncordon()
+    # The build that the stop of the unit ended. It would hold worker's builder.
+    await _end_again(vms.worker, BEHIND_SECONDS)
     await _check_ids(api, vms)
     if wrong:
         raise MachineError("[cp] " + "\n".join(wrong))

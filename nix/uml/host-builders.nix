@@ -7,7 +7,9 @@
     node.storeServer = "pynixd-daemonless";
     nodeBuilders = {
       enable = true;
-      memoryFloor = 1024;
+      # The control plane's guest has about 1.9 GiB available. With less than 1 GiB of room, one build runs at a time,
+      # and the test needs two.
+      memoryFloor = 512;
       maxJobs = 4;
       hostStore = {
         enable = true;
