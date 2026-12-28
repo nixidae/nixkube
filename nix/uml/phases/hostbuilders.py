@@ -658,6 +658,19 @@ async def _swap_settings(cp: Machine) -> tuple[str, ...]:
     return tuple([(await cp.files.read_text(path)).strip() for path in SWAP_FILES])
 
 
+async def _own_swap_settings(cp: Machine) -> tuple[str, ...]:
+    """What the node has without a build. The builder proves its features with one as it starts, so the settings can be held
+    then. Two reads that agree, as one can fall into the kernel's change of lru_gen, bit by bit."""
+    found: list[tuple[str, ...]] = []
+
+    async def settled() -> tuple[bool, str]:
+        found.append(await _swap_settings(cp))
+        return len(found) > 1 and found[-1] == found[-2] != SWAP_HELD, f"they are {found[-1]}"
+
+    await until("the node has settings of its own", settled, SWAP_BACK_SECONDS, cp)
+    return found[-1]
+
+
 async def _check_swap_settings(
     api: kr8s.asyncio.Api, cp: Machine, central: Pod, settings: Settings, own: tuple[str, ...]
 ) -> list[str]:
@@ -771,10 +784,7 @@ async def test(vms: Machines) -> None:
     await wait_rolled_out(await DaemonSet.get(NAME, namespace=NAMESPACE, api=api), cp)
     central = await Pod.get("pynixd-0", namespace=NAMESPACE, api=api)
     await central.exec([*NIX, "nix-store", "--realise", settings["busybox"]], container="pynixd")
-    # Before the first build. After one, a read can fall into the kernel's change of lru_gen, bit by bit.
-    own = await _swap_settings(cp)
-    if own == SWAP_HELD:
-        raise AssertionError(f"no build ran yet, and the node has the settings for builds: {own}")
+    own = await _own_swap_settings(cp)
     builder = await _builder(api)
     await _registered(central, builder, cp)
     await _registered(central, await _builder(api, "worker"), cp)
