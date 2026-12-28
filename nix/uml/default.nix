@@ -563,6 +563,7 @@ vivarium.mkTest (
         (cpFor { inherit cri kata nested; })
       ]
       ++ builderVolumes
+      ++ lib.optional hostBuilders ./build-slice.nix
       ++ lib.optional (!erofs) {
         # What a kernel without EROFS answers: `mount -t erofs` finds no
         # filesystem, as on Talos and GKE's COS.
@@ -570,7 +571,7 @@ vivarium.mkTest (
       };
     };
     nodes.worker = {
-      imports = [ workerNode ] ++ builderVolumes;
+      imports = [ workerNode ] ++ builderVolumes ++ lib.optional hostBuilders ./build-slice.nix;
       # A node builder keeps 1 GiB free here, so 1280M leaves its builds nothing.
       vivarium.memory = lib.mkIf nodeBuilders (lib.mkForce "3072M");
       services.vivarium-k8s = { inherit cri; };

@@ -13,6 +13,8 @@
 - a build that fails with directories closed to it leaves nothing, in the build directories or in the host's store
 - a node whose host has another `start-id` gets no builder, until the values agree
 - a builder that is killed leaves no process and no mount of its build, and the next one builds
+- the builds run below a unit of the node, and keep their limits over a daemon-reload. One without memory ends alone. With
+  the unit stopped, they end and the builder does not start
 """
 
 from __future__ import annotations
@@ -44,6 +46,11 @@ UPDATE_SECONDS: Final = 601
 """The build whose builder is replaced waits so long, unless the test ends its `sleep`. A number of its own: a process
 tells its build by it."""
 KILL_SECONDS: Final = 307
+BEHIND_SECONDS: Final = 611
+HUNGRY_SECONDS: Final = 613
+CGROUPS: Final = "/sys/fs/cgroup"
+UNIT: Final = "nixkube-builds.service"
+"""`nix/uml/build-slice.nix`."""
 HIDDEN: Final = "/root/hidden-from-the-builder"
 """A root of the host outside its store, as `/run/current-system` and each `result` link are."""
 REPORT: Final = (
@@ -328,6 +335,97 @@ async def _check_ids(api: kr8s.asyncio.Api, vms: Machines) -> None:
     print("[nixkube] worker had no node builder while its host had another start-id", flush=True)
 
 
+async def _placed(cp: Machine, seconds: int) -> str:
+    """The cgroup of the build that sleeps *seconds*, below `UNIT`."""
+    pids = await sleepers(cp, seconds)
+    path = (await cp.files.read_text(f"/proc/{pids[0]}/cgroup")).strip().removeprefix("0::")
+    if not re.fullmatch(rf"/builds\.slice/{re.escape(UNIT)}/pynixd-[^/]+/build-[^/]+", path):
+        raise MachineError(f"[cp] the build runs in {path}, not below {UNIT}")
+    return f"{CGROUPS}{path}"
+
+
+async def _limits(cp: Machine, build: str) -> dict[str, str]:
+    """What holds *build* back. The memory limit moves with the free memory of the node, so only that there is one."""
+    ours = build.rpartition("/")[0]
+    unit = ours.rpartition("/")[0]
+    read = {
+        "cpu.idle": f"{CGROUPS}/builds.slice/cpu.idle",
+        "io.weight": f"{CGROUPS}/builds.slice/io.weight",
+        "unit": f"{unit}/cgroup.subtree_control",
+        "ours": f"{ours}/cgroup.subtree_control",
+    }
+    found = {name: (await cp.files.read_text(path)).strip() for name, path in read.items()}
+    limit = (await cp.files.read_text(f"{ours}/memory.max")).strip()
+    return {**found, "memory": "none" if limit == "max" else "limited"}
+
+
+async def _check_behind(api: kr8s.asyncio.Api, cp: Machine, central: Pod, settings: Settings) -> list[str]:
+    """The builds run below a unit of the node, and pynixd does not. nixidae/nixidae#2324."""
+    wrong: list[str] = []
+    ended: list[tuple[int, str]] = []
+
+    async def run() -> None:
+        ended.append(await _build(central, _expression(settings, f"sleep {BEHIND_SECONDS}; echo > $out")))
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(run)
+        await _running(cp, BEHIND_SECONDS)
+        build = await _placed(cp, BEHIND_SECONDS)
+        before = await _limits(cp, build)
+        wanted = {"cpu.idle": "1", "unit": "cpu io memory", "ours": "cpu io memory", "memory": "limited"}
+        wrong += _expect("a build below the unit", before, wanted)
+        pynixd = [p["pid"] for p in await cp.proc.find() if "pynixd-nixkube-builder" in p["cmdline"]]
+        where = {await cp.files.read_text(f"/proc/{pid}/cgroup") for pid in pynixd}
+        if not where or any("builds.slice" in path for path in where):
+            wrong.append(f"pynixd runs in {where}")
+
+        # What a switch to a system with another unit does. The kernel would take the limits with a controller.
+        await cp.files.write_text(f"/run/systemd/system/{UNIT}.d/test.conf", "[Service]\nCPUWeight=50\n")
+        await cp.units.daemon_reload()
+        after = await _limits(cp, build)
+        wrong += _expect("after a daemon-reload", after, before)
+        if await _placed(cp, BEHIND_SECONDS) != build:
+            wrong.append("a daemon-reload moved the build")
+
+        # One build without memory. The limit on it alone keeps the rest of the node out of it.
+        hungry = f"sleep {HUNGRY_SECONDS}; head -c 300000000 /dev/zero | tail -c 300000000 > /dev/null; echo > $out"
+        async with anyio.create_task_group() as starved:
+            starved.start_soon(_build, central, _expression(settings, hungry), ())
+            await _running(cp, HUNGRY_SECONDS)
+            other = await _placed(cp, HUNGRY_SECONDS)
+            await cp.files.write_kernel(f"{other}/memory.max", "20000000")
+            for pid in await sleepers(cp, HUNGRY_SECONDS):
+                await cp.proc.signal(pid, signal.SIGTERM)
+
+            async def gone() -> tuple[bool, str]:
+                return not await cp.files.exists(other), f"{other} is there"
+
+            await until("the build without memory ends", gone, 60, cp)
+            starved.cancel_scope.cancel()
+        if (state := await cp.units.state(UNIT)) != "active":
+            wrong.append(f"after a build without memory the unit is {state}")
+        if not await sleepers(cp, BEHIND_SECONDS):
+            wrong.append("a build without memory ended another one")
+
+        await cp.units.stop(UNIT)
+        if left := await sleepers(cp, BEHIND_SECONDS):
+            wrong.append(f"the unit stopped, and its build goes on: {left}")
+        builder = await _builder(api)
+
+        async def refuses() -> tuple[bool, str]:
+            done = await cp.execute(f"cat /var/log/containers/{builder.name}_*pynixd-*.log | tail -c 4000")
+            return "can read no cgroup" in done.stdout, done.stdout
+
+        await until("the builder refuses to start without the unit", refuses, 120, cp)
+        await cp.units.start(UNIT)
+        await wait_rolled_out(await DaemonSet.get(NAME, namespace=NAMESPACE, api=api), cp)
+        for pid in await sleepers(cp, BEHIND_SECONDS):
+            await cp.proc.signal(pid, signal.SIGTERM)
+        tg.cancel_scope.cancel()
+    print(f"[nixkube] the build under the stop of the unit: {ended}", flush=True)
+    return wrong + _expect("after the unit came back", await _report(central, settings), PLAIN)
+
+
 async def test(vms: Machines) -> None:
     cp, settings = vms.cp, vms.settings
     api = await cluster(vms)
@@ -348,6 +446,7 @@ async def test(vms: Machines) -> None:
         wrong += await _check_collects_nothing(cp, builder)
         wrong += await _check_update(api, cp, central, settings)
         wrong += await _check_killed(api, cp, central, settings)
+        wrong += await _check_behind(api, cp, central, settings)
     finally:
         await worker.uncordon()
     await _check_ids(api, vms)

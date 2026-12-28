@@ -823,6 +823,15 @@ let
       assert lib.all (v: v.emptyDir ? sizeLimit) (lib.filter (v: v ? emptyDir) builder.volumes);
       assert on.nixkube-node-builder-room.spec.template.spec.nodeSelector == builder.nodeSelector;
       assert config.stores.local.pressure.yield_disk_ms == null;
+      assert config.stores.local.pressure.builds_parent == null;
+      assert
+        let
+          own =
+            templateSettings
+              (resources { nodeBuilders.hostStore.buildCgroup = "/sys/fs/cgroup/a"; }).nixkube-node-builder;
+        in
+        own.stores.local.pressure.builds_parent == "/sys/fs/cgroup/a"
+        && own.stores.local.pressure.memory_floor_mb == 2048;
       assert (templateSettings withVolume.nixkube-node-builder).stores.local.pressure.yield_disk_ms == 2;
       assert
         (lib.findFirst (v: v.name == "build") { } withVolumePod.volumes)

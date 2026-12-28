@@ -13,6 +13,8 @@
         enable = true;
         # The guests' disks are small.
         minFree = 256;
+        # ./build-slice.nix
+        buildCgroup = "/sys/fs/cgroup/builds.slice/nixkube-builds.service";
       };
       settings.log_level = "INFO";
     };

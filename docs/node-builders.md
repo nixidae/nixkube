@@ -163,6 +163,46 @@ set up again.
   again. With `nixkube.nodeBuilders.volume`, they get a volume of their own, and builds give way there when other volumes on the same disk wait. What a build
   writes to its outputs goes to the host's store, with no limit on its speed.
 
+### Put builds behind everything else on the node
+
+The kernel gives a pod one weight for the processor and the disk, and the builder's pod also brings the store paths that
+your pods wait for. To give builds alone the lowest weight, make a place for them on each NixOS host:
+
+```nix
+{ pkgs, lib, ... }:
+{
+  systemd.slices.builds.sliceConfig = {
+    CPUWeight = "idle";
+    IOWeight = 10;
+  };
+  systemd.services.nixkube-builds = {
+    wantedBy = [ "multi-user.target" ];
+    before = [ "kubelet.service" ];
+    restartIfChanged = false; # A restart ends the builds.
+    serviceConfig = {
+      Slice = "builds.slice";
+      Delegate = "cpu io memory";
+      DelegateSubgroup = "holder";
+      ExecStart = "${lib.getExe' pkgs.coreutils "sleep"} infinity";
+      OOMPolicy = "continue"; # One build without memory does not end the others.
+      TasksMax = "infinity";
+    };
+  };
+}
+```
+
+Then name it:
+
+```nix
+nixkube.nodeBuilders.hostStore.buildCgroup = "/sys/fs/cgroup/builds.slice/nixkube-builds.service";
+```
+
+- **Do the hosts first.** On a node without the service the builder does not start, and its log says why.
+- **When you stop the service, its builds end.** The builder then starts again and again until the service is back.
+- **`IOWeight` works only when the kernel weighs the I/O of the disk**, with its `io.cost` controller or with the
+  scheduler `bfq`.
+- The memory of the builds then does not count as the pod's. `nixkube.nodeBuilders.memoryFloor` holds them back as before.
+
 ## How far builds give way
 
 A build always costs the node a little: a busy processor or disk answers later. The defaults

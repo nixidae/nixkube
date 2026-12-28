@@ -65,6 +65,7 @@ let
         # The host's store has a collector: the host's own, or the node pod's (`nixkube.hostStore.gc.enable`).
         gc_enabled = false;
         stores.local = {
+          pressure.builds_parent = own.hostStore.buildCgroup;
           # The pod sees /nix alone, and most roots of the host point to its /run and its home directories.
           gc_elsewhere = true;
           # A build must not see the processes of the container, which holds the cluster's key.
@@ -349,6 +350,20 @@ in
           How much the build directories may hold on the node's disk, without `nixkube.nodeBuilders.volume`. Over it the
           kubelet evicts the builder, and its builds start again.
         '';
+      };
+      buildCgroup = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = ''
+          A cgroup of the node below which the builds run. The kernel weighs a pod against other pods with one weight, and
+          pynixd in the pod brings the store paths that pods wait for, so the pod cannot have the lowest one. Below a cgroup
+          of their own with a low weight, builds alone come after everything else.
+
+          Name a systemd service of the node with `Delegate=`, `DelegateSubgroup=` and an idle process, in a slice with a low
+          `CPUWeight=` and `IOWeight=`. A node without it runs no builder: the pod does not start and says why. A stop
+          of the service ends the builds. `null`: the builds run in the pod. nixidae/nixidae#2324.
+        '';
+        example = "/sys/fs/cgroup/builds.slice/nixkube.service";
       };
       minFree = lib.mkOption {
         type = lib.types.ints.unsigned;
