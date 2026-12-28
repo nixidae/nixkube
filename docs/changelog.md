@@ -18,7 +18,8 @@ What changes for a person who runs nixkube.
   `ekn kubeapply --no-cache-push`.
 - **Node builders** (`nixkube.nodeBuilders`) leave more to your pods. Their builds get only the
   processor time that the node leaves idle, and they make room in memory before other programs are swapped out. While builds run, its pod holds
-  the node's `vm.swappiness` at 1 and the multi-generational LRU off. Give the store
+  the node's `vm.swappiness` at 1 and the multi-generational LRU off. The node gets its own values back after
+  the builds, also when the builder is killed. Give the store
   [a volume of its own](node-builders.md#a-volume-for-the-store) with `nixkube.nodeBuilders.volume`, and builds
   also give way on the disk, and cannot fill the node's disk.
   The builder's container has only the Linux capabilities that it needs, and what it saves about the
