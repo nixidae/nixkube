@@ -78,11 +78,12 @@ pynixd also writes two annotations on a node:
 | `nixkube.nixidae.org/builds` | On a cordoned node with a node builder: [how many builds still run there](node-builders.md#restart-or-remove-a-node). |
 | `nixkube/features` | The features that the test build found, with commas between them. |
 
-You can set one label on a Node:
+You can set these labels on a Node:
 
 | Label | Meaning |
 | --- | --- |
 | `nixkube.nixidae.org/reserved: "true"` | No build pod starts on the node, and its node builder gets only builds that [ask for this node](node-builders.md#try-a-new-node-first). |
+| `nixkube.nixidae.org/max-builds: "2"` | The node builder runs no more builds than this at once. [Fewer builds on one node](node-builders.md#fewer-builds-on-one-node). |
 
 ## Labels of the cluster's keys
 

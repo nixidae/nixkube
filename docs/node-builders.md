@@ -137,6 +137,22 @@ kubectl label node NODE nixkube.nixidae.org/reserved-
 - No [build pod](build-pods.md) starts on the node either.
 - The feature also works with no label: use it to build something on one certain node.
 
+## Fewer builds on one node
+
+`nixkube.nodeBuilders.maxJobs` is the same for every node. A label lowers it on one node:
+
+```sh
+kubectl label node NODE nixkube.nixidae.org/max-builds=2
+```
+
+- The label counts at once. Builds that run there go on, and no new one starts until the node is below the number.
+- It counts all builds of the node's builder, the small ones too. With 1, a long build holds up each other build that
+  waits for this node. Take 2 or more if the node can spare it.
+- It only lowers. A number above `maxJobs` changes nothing.
+- A value that is no whole number from 1 up counts as 1, and central logs `node_build_limit_invalid`.
+- [Build pods](build-pods.md) do not count, and they still start on the node. The label works only while
+  `nixkube.buildPods.enable` is on, because central then watches the nodes.
+
 ## A volume for the store
 
 By default the store is on the node's disk. Give it a volume of its own:

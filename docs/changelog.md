@@ -31,6 +31,8 @@ What changes for a person who runs nixkube.
 - **Try a new node before it gets ordinary builds.** A node with the label `nixkube.nixidae.org/reserved=true` gets
   no build pod, and in its node builder only the builds that
   [ask for that node](node-builders.md#try-a-new-node-first).
+- **Run fewer builds on one node.** The label `nixkube.nixidae.org/max-builds=2` on a node lowers
+  `nixkube.nodeBuilders.maxJobs` [for that node](node-builders.md#fewer-builds-on-one-node), at once and with no deploy.
 - The old name nix-csi is gone from what you write:
   - **CSI driver:** write `driver: nixkube` for `nix.csi.store`, and replace each
     pod that uses the old name **before you update**. The kubelet cannot unmount a

@@ -108,6 +108,8 @@ let
 
   # An operator sets it to "true" on a node: only builds that ask for the node run there.
   reservedLabel = "nixkube.nixidae.org/reserved";
+  # An operator sets it to a number on a node: its node builder runs no more builds than that at once.
+  maxBuildsLabel = "nixkube.nixidae.org/max-builds";
 
   # What every build pod's spec holds besides its containers. *userns*: the `nixkube/userns` label a node needs.
   podSpec = pkgs: userns: {
@@ -746,6 +748,7 @@ in
         provisioning.kubernetes = {
           inherit (cfg) namespace;
           reserved_label = reservedLabel;
+          max_builds_label = maxBuildsLabel;
           templates = lib.concatMapAttrs (
             system: pkgs:
             {

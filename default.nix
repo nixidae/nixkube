@@ -726,6 +726,7 @@ let
       assert
         central.provisioning.kubernetes.node_builds_annotation == "nixkube.nixidae.org/builds"
         && central.provisioning.kubernetes.reserved_label == "nixkube.nixidae.org/reserved"
+        && central.provisioning.kubernetes.max_builds_label == "nixkube.nixidae.org/max-builds"
         && !(settings false).provisioning.kubernetes ? node_builds_annotation;
       assert lib.any (
         rule: lib.elem "nodes" rule.resources && lib.elem "patch" rule.verbs
