@@ -14,7 +14,8 @@
 - a node whose host has another `start-id` gets no builder, until the values agree
 - a builder that is killed leaves no process and no mount of its build, and the next one builds
 - the builds run below a unit of the node, and keep their limits over a daemon-reload. One without memory ends alone. With
-  the unit stopped, they end and the builder does not start
+  the unit stopped, they end, their client hears of it, and the builder does not start
+- a build that each open builder failed for a full disk ends at once, with the builder's error, also beside a cordoned one
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import re
 import secrets
 import shlex
 import signal
+import time
 from typing import TYPE_CHECKING, Final
 
 import anyio
@@ -49,6 +51,7 @@ tells its build by it."""
 KILL_SECONDS: Final = 307
 BEHIND_SECONDS: Final = 611
 HUNGRY_SECONDS: Final = 613
+FAILS_SECONDS: Final = 90
 CGROUPS: Final = "/sys/fs/cgroup"
 UNIT: Final = "nixkube-builds.service"
 """`nix/uml/build-slice.nix`."""
@@ -233,6 +236,14 @@ async def _end_again(cp: Machine, seconds: int) -> None:
     await _running(cp, seconds)
     for pid in await sleepers(cp, seconds):
         await cp.proc.signal(pid, signal.SIGTERM)
+
+
+async def _clients_leave(cp: Machine, seconds: int) -> None:
+    """End each client in central that still waits for the build of *seconds*. Central then drops the build."""
+    clients = [p for p in await cp.proc.find() if "nix-build" in p["cmdline"] and f"sleep {seconds};" in p["cmdline"]]
+    print(f"[nixkube] clients that still wait for the build of {seconds} s: {len(clients)}", flush=True)
+    for client in clients:
+        await cp.proc.signal(client["pid"], signal.SIGTERM)
 
 
 async def _check_update(api: kr8s.asyncio.Api, cp: Machine, central: Pod, settings: Settings) -> list[str]:
@@ -490,12 +501,63 @@ async def _check_behind(api: kr8s.asyncio.Api, cp: Machine, central: Pod, settin
         await until("the builder refuses to start without the unit", refuses, 120, cp)
         await cp.units.start(UNIT)
         await wait_rolled_out(await DaemonSet.get(NAME, namespace=NAMESPACE, api=api), cp)
-        # It failed for a fault of this machine, so central keeps it for the other node, which is cordoned.
+
+        async def told() -> tuple[bool, str]:
+            return bool(ended), "its client waits"
+
+        # The builder says that the build was killed, or the cgroup goes first and the builder can start no other.
+        # Neither may leave the client waiting beside a cordoned node. nixidae/nixidae#2343.
+        await until("the client hears of the build under the stop of the unit", told, FAILS_SECONDS, cp)
+        for seconds in (BEHIND_SECONDS, HUNGRY_SECONDS):
+            await _clients_leave(cp, seconds)
         tg.cancel_scope.cancel()
     print(f"[nixkube] the build under the stop of the unit: {ended}", flush=True)
     wrong += _expect("after the unit came back", await _report(central, settings), PLAIN)
     await _holder_dies(api, cp)
     return wrong + _expect("after the unit's process died", await _report(central, settings), PLAIN)
+
+
+async def _builds(vm: Machine, pid: int) -> bool:
+    return " /build " in await vm.files.read_text(f"/proc/{pid}/mountinfo")
+
+
+async def _full_disk(vm: Machine, *, full: bool) -> None:
+    """Put a build directory of 4 MiB over that of the builder on *vm*, or take it away."""
+    # Not the container's first process: pynixd builds in a mount namespace of its own.
+    zygotes = [p["pid"] for p in await vm.proc.find() if "pynixd_store.builder.zygote" in p["cmdline"]]
+    pynixd, *_ = [pid for pid in zygotes if await _builds(vm, pid)]
+    # The container has the host's /nix, so a store path runs in its mount namespace.
+    tool = await vm.files.resolve(f"/run/current-system/sw/bin/{'mount' if full else 'umount'}")
+    arguments = "-t tmpfs -o size=4m,mode=755 tmpfs /build/nix" if full else "/build/nix"
+    await vm.succeed(f"nsenter -t {pynixd} -m {tool} {arguments}")
+
+
+async def _check_full_disks(vms: Machines, central: Pod, settings: Settings, worker: Node) -> list[str]:
+    """A build that each open builder failed for its full disk ends with their error. nixidae/nixidae#2343."""
+    wrong: list[str] = []
+    script = "head -c 20000000 /dev/zero > big && echo > $out"
+
+    async def fails(what: str) -> None:
+        begun = time.monotonic()
+        with anyio.move_on_after(FAILS_SECONDS):
+            code, said = await _build(central, _expression(settings, script))
+            print(f"[nixkube] {what}: the client heard of it after {time.monotonic() - begun:.0f} s", flush=True)
+            if code == 0 or "lack of free disk space" not in said:
+                wrong.append(f"{what}: the build ended with {code}: {said[-1000:]}")
+            return
+        wrong.append(f"{what}: the client still waits after {FAILS_SECONDS} s")
+
+    await _full_disk(vms.cp, full=True)
+    await worker.cordon()
+    try:
+        await fails("one builder with a full disk, the other cordoned")
+    finally:
+        await worker.uncordon()
+    await _full_disk(vms.worker, full=True)
+    await fails("two builders with full disks")
+    for vm in (vms.cp, vms.worker):
+        await _full_disk(vm, full=False)
+    return wrong
 
 
 async def test(vms: Machines) -> None:
@@ -522,8 +584,8 @@ async def test(vms: Machines) -> None:
         wrong += await _check_behind(api, cp, central, settings)
     finally:
         await worker.uncordon()
-    # The build that the stop of the unit ended. It would hold worker's builder.
-    await _end_again(vms.worker, BEHIND_SECONDS)
     await _check_ids(api, vms)
+    await _registered(central, await _builder(api, "worker"), cp)
+    wrong += await _check_full_disks(vms, central, settings, worker)
     if wrong:
         raise MachineError("[cp] " + "\n".join(wrong))
