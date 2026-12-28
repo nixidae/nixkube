@@ -137,6 +137,11 @@ nixkube = {
 };
 ```
 
+This is new, and not ready for every cluster yet. Two pynixd then use one store database, and an
+update of nixkube can change its tables. In which order the two take such an update is not settled
+([nixidae#2310](https://github.com/nixidae/nixidae/issues/2310)). Try it first on a cluster that you can
+set up again.
+
 - **A node holds each path once.** What the host has is there for a build, and the output of a build is there for the
   host and for the pods of the node.
 - **The builder is privileged.** The sandbox is the only wall around a build, as on a machine with a Nix daemon. A build

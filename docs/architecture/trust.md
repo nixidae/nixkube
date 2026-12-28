@@ -108,7 +108,8 @@ account of their own:
   [runner pod](../build-pods.md) can read pods and their logs in the namespace.
 - A node builder can list the pods of the namespace and change their size. Outside
   Kubernetes, it can [change how its node uses page cache and swap](node-builder.md#who-holds-the-memory-of-a-node).
-  Its container drops every Linux capability but seven.
+  Its container drops every Linux capability but seven, or is privileged
+  [on the host's store](#a-node-builder-on-the-hosts-store).
 
 Two controllers have accounts of their own. The one of `NixKubeBundle` reads pods and the
 objects that make pods, in all namespaces. The one of `NixOSRollout` cordons nodes and
