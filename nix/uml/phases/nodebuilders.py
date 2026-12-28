@@ -8,6 +8,9 @@
 - the file with the node's own settings, filled by that one, takes nothing from the node, and the next one starts with it
 - central's build starts there, and no build pod runs
 - a build reads neither the cluster's key nor the pod's API token, by their names or through a process of the pod
+- no setting of a client, not even an administrator's, takes a build out of the sandbox, and a derivation that asks for it is
+  refused
+- a build reads no cgroup path of the node, and leaves no process when its client stops it
 - the placeholder pod asks the scheduler for what the builds hold, and gives it back
 - a build that eats memory without end is ended alone: no pod is evicted or loses a container. Central tries it in a build
   pod, whose limit ends it too
@@ -37,7 +40,7 @@ from vivarium_k8s import until, wait_rolled_out
 from vivarium_runner import Machine, MachineError, Machines
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Mapping
 
     import kr8s.asyncio
 
@@ -88,6 +91,29 @@ NODE_FILES: Final = "/run/nixkube/node"
 SAVED: Final = f"{NODE_FILES}/swap-saved"
 SAVED_BYTES: Final = 64 * 1024
 FILL_MIB: Final = 8
+OF_THE_POD: Final = "/nix/var/nix"
+"""A directory of the builder's container that no sandbox has."""
+LOOK: Final = (
+    f"if [ -e {OF_THE_POD} ]; then echo saw the pod; else echo saw a sandbox; fi;"
+    " if [ -e /asked-for/passwd ]; then echo saw the path; else echo saw no path; fi; echo > $out"
+)
+SETTINGS: Final[Mapping[str, Mapping[str, str]]] = {
+    "no setting": {},
+    "sandbox false": {"sandbox": "false"},
+    "sandbox relaxed": {"sandbox": "relaxed"},
+    "sandbox-paths": {"sandbox-paths": "/asked-for=/etc"},
+    "extra-sandbox-paths": {"extra-sandbox-paths": "/asked-for=/etc"},
+    "sandbox false and a path": {"sandbox": "false", "extra-sandbox-paths": "/asked-for=/etc"},
+}
+REFUSED: Final[Mapping[str, tuple[Mapping[str, str], str]]] = {
+    "a derivation that wants no sandbox": ({"sandbox": "relaxed"}, "__noChroot = true;"),
+    "a store in central's pod as builder": ({"builders": "/tmp/asked-for - - 1 1", "max-jobs": "0"}, ""),
+    "a builder over SSH": ({"builders": "ssh-ng://root@127.0.0.1 - - 1 1", "max-jobs": "0"}, ""),
+}
+"""Client settings and an attribute of the derivation, for each build that nothing may run."""
+STOPPED_SECONDS: Final = 3607
+STOP_AFTER: Final = 15
+"""When the client of a build ends. Long enough for its build to start."""
 REPLACE_SECONDS: Final = 40
 """How long the build runs whose builder is replaced under it."""
 BUILDS: Final = "nixkube.nixidae.org/builds"
@@ -111,19 +137,27 @@ async def _on_cp(api: kr8s.asyncio.Api, component: str) -> Pod:
     raise MachineError(f"[cp] no {component} runs on cp")
 
 
-def _expression(settings: Settings, name: str, script: str) -> str:
+def _expression(settings: Settings, name: str, script: str, attributes: str = "") -> str:
     tools = f'"${{builtins.storePath "{settings["busybox"]}"}}/bin"'
     return (
         f'derivation {{ name = "{name}-{secrets.token_hex(3)}"; system = builtins.currentSystem;'
         f' builder = "${{builtins.storePath "{settings["busybox"]}"}}/bin/sh"; args = [ "-c" "{script}" ];'
-        f" PATH = {tools}; }}"
+        f" PATH = {tools}; {attributes} }}"
     )
 
 
 async def _build(central: Pod, expression: str) -> tuple[int, str, float]:
+    return await _build_as(central, expression, {})
+
+
+async def _build_as(central: Pod, expression: str, options: Mapping[str, str], *before: str) -> tuple[int, str, float]:
+    """A build whose client sends *options*, and runs under the command *before*."""
     began = time.monotonic()
+    words = [word for name, value in options.items() for word in ("--option", name, value)]
     done = await central.exec(
-        [*CENTRAL_NIX, "nix-build", "--no-out-link", "--expr", expression], container="pynixd", check=False
+        [*before, *CENTRAL_NIX, "nix-build", "--no-out-link", *words, "--expr", expression],
+        container="pynixd",
+        check=False,
     )
     return done.returncode, done.stdout.decode() + done.stderr.decode(), time.monotonic() - began
 
@@ -456,6 +490,60 @@ async def _check_sees_no_secret(api: kr8s.asyncio.Api, settings: Settings, centr
         raise MachineError(f"[cp] a build saw {saw}, which is not its sandbox's /etc/passwd alone:\n{said}")
 
 
+async def _check_stays_in_sandbox(api: kr8s.asyncio.Api, settings: Settings, central: Pod) -> None:
+    """A client on central's own socket, whose settings count as an administrator's. nixidae/security#100."""
+    # Fails if the container lacks it: a build that misses it would then say nothing.
+    await _in(await _on_cp(api, COMPONENT), f"test -e {OF_THE_POD}")
+    faults = []
+    for name, options in SETTINGS.items():
+        code, said, _ = await _build_as(central, _expression(settings, "looks", LOOK), options)
+        saw = set(re.findall(r"\bsaw (a sandbox|the pod|no path|the path)", said))
+        warned = "enforce_sandbox" in said
+        print(f"[nixkube] a build with {name}: exit {code}, saw {sorted(saw)}, its client warned: {warned}")
+        if code or saw != {"a sandbox", "no path"} or warned != bool(options):
+            faults.append(f"{name}:\n{said[-2500:]}")
+    for name, (options, attributes) in REFUSED.items():
+        code, said, seconds = await _build_as(central, _expression(settings, "refused", LOOK, attributes), options)
+        print(f"[nixkube] {name}: exit {code} after {seconds:.1f} s")
+        if code == 0 or re.search(r"\bsaw ", said) or "enforce_sandbox" not in said:
+            faults.append(f"{name}:\n{said[-2500:]}")
+    if faults:
+        raise MachineError("[cp] a client's build is not held to the sandbox:\n" + "\n\n".join(faults))
+
+
+async def _check_leaves_nothing(cp: Machine, settings: Settings, central: Pod) -> None:
+    code, said, _ = await _build(
+        central, _expression(settings, "cgroup", "echo cgroup=$(cat /proc/self/cgroup); echo > $out")
+    )
+    if code or not re.search(r"\bcgroup=0::/$", said, re.MULTILINE):
+        raise MachineError(f"[cp] a build does not read / as its cgroup:\n{said}")
+    script = f"sleep {STOPPED_SECONDS} & sleep {STOPPED_SECONDS}"
+    async with anyio.create_task_group() as building:
+        building.start_soon(
+            _build_as,
+            central,
+            _expression(settings, "stopped", script),
+            {},
+            "timeout",
+            "--signal=INT",
+            str(STOP_AFTER),
+        )
+
+        async def both() -> tuple[bool, str]:
+            pids = await sleepers(cp, STOPPED_SECONDS)
+            return len(pids) == 2, f"its processes: {pids}"
+
+        await until("the build that its client stops runs", both, STOP_AFTER, cp)
+    ended = time.monotonic()
+
+    async def none() -> tuple[bool, str]:
+        pids = await sleepers(cp, STOPPED_SECONDS)
+        return not pids, f"left: {pids}"
+
+    await until("the stopped build leaves no process", none, 30, cp)
+    print(f"[nixkube] a stopped build left no process {time.monotonic() - ended:.1f} s after its client ended")
+
+
 async def _nodes(api: kr8s.asyncio.Api) -> list[Node]:
     return [node async for node in api.get("nodes") if isinstance(node, Node)]
 
@@ -593,6 +681,8 @@ async def test(vms: Machines) -> None:
         _check_capabilities(api, settings, central),
         _check_node_memory(api),
         _check_starts_here(api, settings, central),
+        _check_stays_in_sandbox(api, settings, central),
+        _check_leaves_nothing(cp, settings, central),
         _check_sees_no_secret(api, settings, central),
         _check_request_follows(api, cp, settings, central),
         _check_eater(api, cp, settings, central),
