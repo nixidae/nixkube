@@ -101,7 +101,8 @@ kubectl wait node NODE --timeout=10m \
 
 A build that did not end in time starts again on another node. This counts as no failure.
 When every node is cordoned, builds wait, and their clients read why. So a cordon in a
-cluster with one node stops all builds.
+cluster with one node stops all builds. A build that failed on every other builder does
+not wait for the one on a cordoned node: the client gets the errors at once.
 
 ## A volume for the store
 
