@@ -18,6 +18,9 @@
 - the host's collector and the node pod's leave the input and the unfinished output of a build, take what is dead, and no
   build beside them loses a path
 - a build that each open builder failed for a full disk ends at once, with the builder's error, also beside a cordoned one
+- a reserved node gets only the builds that ask for it, and no other build waits for it
+- while a build runs the node swaps only as its last resort, and its own settings come back, also after pynixd, the container
+  that holds them or the whole pod is killed
 """
 
 from __future__ import annotations
@@ -55,6 +58,12 @@ KILL_SECONDS: Final = 307
 BEHIND_SECONDS: Final = 611
 HUNGRY_SECONDS: Final = 613
 COLLECT_SECONDS: Final = 617
+SWAP_SECONDS: Final = 619
+SWAP_FILES: Final = ("/proc/sys/vm/swappiness", "/sys/kernel/mm/lru_gen/enabled")
+SWAP_HELD: Final = ("1", "0x0000")
+SWAP_BACK_SECONDS: Final = 90
+"""More than the 30 s for which a hold goes on after the last build, and a pod's new start."""
+NODE_MEMORY: Final = "node-memory"
 BUILDS_BESIDE: Final = 12
 FAILS_SECONDS: Final = 90
 CGROUPS: Final = "/sys/fs/cgroup"
@@ -644,6 +653,78 @@ async def _check_reserved(api: kr8s.asyncio.Api, cp: Machine, central: Pod, sett
     return wrong
 
 
+async def _swap_settings(cp: Machine) -> tuple[str, ...]:
+    return tuple([(await cp.files.read_text(path)).strip() for path in SWAP_FILES])
+
+
+async def _check_swap_settings(
+    api: kr8s.asyncio.Api, cp: Machine, central: Pod, settings: Settings, own: tuple[str, ...]
+) -> list[str]:
+    """While a build runs, the node swaps only as its last resort. Its *own* values come back, whatever is killed."""
+    wrong: list[str] = []
+
+    async def are(what: str, wanted: tuple[str, ...]) -> None:
+        async def check() -> tuple[bool, str]:
+            now = await _swap_settings(cp)
+            return now == wanted, f"they are {now}"
+
+        begun = time.monotonic()
+        await until(f"{what}: {SWAP_FILES} are {wanted}", check, SWAP_BACK_SECONDS, cp)
+        print(f"[nixkube] {what}: {wanted} after {time.monotonic() - begun:.0f} s", flush=True)
+
+    await are("the builds before have ended", own)
+
+    async def nothing() -> None:
+        for pid in await sleepers(cp, SWAP_SECONDS):
+            await cp.proc.signal(pid, signal.SIGTERM)
+
+    async def restarts() -> int:
+        found = raw(await _builder(api))["status"]["initContainerStatuses"]
+        return next(int(one["restartCount"]) for one in found if one["name"] == NODE_MEMORY)
+
+    async def kill_pynixd() -> None:
+        for pid in [p["pid"] for p in await cp.proc.find() if "pynixd-nixkube-builder" in p["cmdline"]]:
+            await cp.proc.signal(pid, signal.SIGKILL)
+
+    async def signal_node_memory(number: signal.Signals) -> None:
+        (pid,) = [p["pid"] for p in await cp.proc.find() if "pynixd-nixkube-node-memory" in p["cmdline"]]
+        await cp.proc.signal(pid, number)
+
+    async def kill_node_memory() -> None:
+        await signal_node_memory(signal.SIGKILL)
+        await nothing()
+
+    async def delete_pod() -> None:
+        await (await _builder(api)).delete(grace_period=0, force=True)
+
+    async def kill_pod() -> None:
+        # A deleted pod gets a SIGTERM also with no grace, and then restores the settings itself.
+        await signal_node_memory(signal.SIGSTOP)
+        await delete_pod()
+
+    if count := await restarts():
+        wrong.append(f"{NODE_MEMORY} started again {count} times before anything killed it")
+    ends = {
+        "the build ends": nothing,
+        "pynixd is killed": kill_pynixd,
+        f"{NODE_MEMORY} is killed": kill_node_memory,
+        "the pod is deleted with no grace": delete_pod,
+        "the pod is killed, and the next one comes": kill_pod,
+    }
+    for what, end in ends.items():
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(_build, central, _expression(settings, f"sleep {SWAP_SECONDS}; echo > $out"), ())
+            await _running(cp, SWAP_SECONDS)
+            await are(f"a build runs, then {what}", SWAP_HELD)
+            await end()
+            await nothing()
+            tg.cancel_scope.cancel()
+        await _clients_leave(cp, SWAP_SECONDS)
+        await are(what, own)
+        await wait_rolled_out(await DaemonSet.get(NAME, namespace=NAMESPACE, api=api), cp)
+    return wrong
+
+
 async def _full_disk(vm: Machine, *, full: bool) -> None:
     """Put a build directory of 4 MiB over that of the builder on *vm*, or take it away."""
     # Not the container's first process: pynixd builds in a mount namespace of its own.
@@ -689,6 +770,10 @@ async def test(vms: Machines) -> None:
     await wait_rolled_out(await DaemonSet.get(NAME, namespace=NAMESPACE, api=api), cp)
     central = await Pod.get("pynixd-0", namespace=NAMESPACE, api=api)
     await central.exec([*NIX, "nix-store", "--realise", settings["busybox"]], container="pynixd")
+    # Before the first build. After one, a read can fall into the kernel's change of lru_gen, bit by bit.
+    own = await _swap_settings(cp)
+    if own == SWAP_HELD:
+        raise AssertionError(f"no build ran yet, and the node has the settings for builds: {own}")
     builder = await _builder(api)
     await _registered(central, builder, cp)
     await _registered(central, await _builder(api, "worker"), cp)
@@ -706,6 +791,7 @@ async def test(vms: Machines) -> None:
         await _check_schema(api, cp, central)
         wrong += await _check_behind(api, cp, central, settings)
         wrong += await _check_collections(api, cp, central, settings)
+        wrong += await _check_swap_settings(api, cp, central, settings, own)
     finally:
         await worker.uncordon()
     await _check_ids(api, vms)
