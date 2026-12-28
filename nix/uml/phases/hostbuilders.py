@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import shlex
 import signal
 from typing import TYPE_CHECKING, Final
 
@@ -51,6 +52,8 @@ HUNGRY_SECONDS: Final = 613
 CGROUPS: Final = "/sys/fs/cgroup"
 UNIT: Final = "nixkube-builds.service"
 """`nix/uml/build-slice.nix`."""
+SCHEMA: Final = "PynixdSchema"
+"""pynixd's table with the version of its tables."""
 HIDDEN: Final = "/root/hidden-from-the-builder"
 """A root of the host outside its store, as `/run/current-system` and each `result` link are."""
 REPORT: Final = (
@@ -312,6 +315,42 @@ async def _check_killed(api: kr8s.asyncio.Api, cp: Machine, central: Pod, settin
     return wrong
 
 
+async def _check_schema(api: kr8s.asyncio.Api, cp: Machine, central: Pod) -> None:
+    """A new builder leaves the step of an old database to the node pod, and is not ready until then."""
+    old = await _builder(api)
+    version = int(await _sql(cp, f"SELECT version FROM {SCHEMA}"))
+    await _sql(cp, f"UPDATE {SCHEMA} SET version = {version - 1}")
+    try:
+        await old.delete()
+
+        async def waits() -> tuple[bool, str]:
+            new = [pod for pod in await _builders(api, "cp") if pod.name != old.name]
+            states = raw(new[0])["status"].get("containerStatuses") if new else None
+            # Its startup probe asks `/healthz`, so the kubelet does not restart it while it waits.
+            if not states or not states[0].get("started"):
+                return False, f"the new builder has not started: {states}"
+            log = await pod_logs(new[0], "pynixd")
+            return "waiting_for_schema" in log and not states[0]["ready"], f"{states}\n{log[-2000:]}"
+
+        await until("the new builder waits for the schema and is not ready", waits, 120, cp)
+        if (found := int(await _sql(cp, f"SELECT version FROM {SCHEMA}"))) != version - 1:
+            raise MachineError(f"[cp] the builder made the schema step: version {found}")
+    finally:
+        await _sql(cp, f"UPDATE {SCHEMA} SET version = {version}")
+    new = await _builder(api)
+    await _registered(central, new, cp)
+    await wait_rolled_out(await DaemonSet.get(NAME, namespace=NAMESPACE, api=api), cp)
+    if restarts := raw(await _builder(api))["status"]["containerStatuses"][0]["restartCount"]:
+        raise MachineError(f"[cp] the builder that waited started {restarts + 1} times")
+    print(f"[nixkube] the builder waited for version {version} of the schema", flush=True)
+
+
+async def _sql(cp: Machine, statement: str) -> str:
+    """Run *statement* on the database of the host's store, beside every pynixd that has it open."""
+    done = await cp.succeed(f"sqlite3 -cmd '.timeout 20000' /nix/var/nix/db/db.sqlite {shlex.quote(statement)}")
+    return done.stdout.strip()
+
+
 async def _check_ids(api: kr8s.asyncio.Api, vms: Machines) -> None:
     """Give worker's host another `start-id`, restart its node pod, and put the host back."""
     cp, worker = vms.cp, vms.worker
@@ -479,6 +518,7 @@ async def test(vms: Machines) -> None:
         wrong += await _check_collects_nothing(cp, builder)
         wrong += await _check_update(api, cp, central, settings)
         wrong += await _check_killed(api, cp, central, settings)
+        await _check_schema(api, cp, central)
         wrong += await _check_behind(api, cp, central, settings)
     finally:
         await worker.uncordon()

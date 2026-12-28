@@ -137,10 +137,7 @@ nixkube = {
 };
 ```
 
-This is new, and not ready for every cluster yet. Two pynixd then use one store database, and an
-update of nixkube can change its tables. In which order the two take such an update is not settled
-([nixidae#2310](https://github.com/nixidae/nixidae/issues/2310)). Try it first on a cluster that you can
-set up again.
+This is new, so try it first on a cluster that you can set up again.
 
 - **A node holds each path once.** What the host has is there for a build, and the output of a build is there for the
   host and for the pods of the node.
@@ -156,6 +153,10 @@ set up again.
   `start-id`, set the same value in `nixkube.pynixd.builder.nixConfig.settings`. With another value, the host and the
   builder could give two builds the same ids, so that node gets no node builder. The log of the node pod's container
   `host-check` says why. The node pod looks when it starts: after a change on the host, restart it.
+- **An update can change the tables of the store's database** in a way that an older pynixd cannot use. The node
+  pod's pynixd makes such a change, never the builder. A new builder that comes first waits for it, is not ready,
+  and logs `waiting_for_schema`. The old builder takes the builds until then. nixkube writes the settings of its own
+  version, so a pynixd that you replace with an older one can refuse them and not start.
 - **The builder never collects garbage.** The host does, or the node pod with `nixkube.hostStore.gc.enable`. Paths that a
   build uses stay. A node with less than `nixkube.nodeBuilders.hostStore.minFree` MiB free gets no new build.
 - **Build directories are apart from the store**, on the node's disk by default, where they hold at most

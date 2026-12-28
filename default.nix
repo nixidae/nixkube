@@ -805,6 +805,20 @@ let
       assert lib.head main.command == "/nixkube/var/result/bin/tini" && (mountOf "/nixkube").readOnly;
       assert lib.all (m: m.mountPath == "/nix" || !lib.hasPrefix "/nix/" m.mountPath) main.volumeMounts;
       assert config.stores.local.nix_config.build_dir == (mountOf "/build").mountPath + "/nix";
+      # The node pod's pynixd, where there is one, raises the database's version. The builder waits for that unready.
+      assert lib.all
+        (
+          server:
+          (templateSettings (resources { node.storeServer = server; }).nixkube-node-builder)
+          .stores.local.migrate == (server == "nix-daemon")
+        )
+        [
+          "nix-daemon"
+          "pynixd-daemonless"
+        ];
+      assert main.readinessProbe.httpGet.path == "/readyz";
+      assert
+        main.livenessProbe.httpGet.path == "/healthz" && main.startupProbe.httpGet.path == "/healthz";
       assert
         builder.nodeSelector == {
           "nixkube/host" = "nixos";

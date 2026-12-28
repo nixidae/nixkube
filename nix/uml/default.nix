@@ -563,7 +563,11 @@ vivarium.mkTest (
         (cpFor { inherit cri kata nested; })
       ]
       ++ builderVolumes
-      ++ lib.optional hostBuilders ./build-slice.nix
+      ++ lib.optionals hostBuilders [
+        ./build-slice.nix
+        # phases/hostbuilders.py makes the store's database look older.
+        { environment.systemPackages = [ pkgs.sqlite ]; }
+      ]
       ++ lib.optional (!erofs) {
         # What a kernel without EROFS answers: `mount -t erofs` finds no
         # filesystem, as on Talos and GKE's COS.

@@ -68,6 +68,10 @@ let
           pressure.builds_parent = own.hostStore.buildCgroup;
           # The pod sees /nix alone, and most roots of the host point to its /run and its home directories.
           gc_elsewhere = true;
+          # The node pod's pynixd raises the version of the database. An update restarts that pod too, and its older
+          # pynixd does not start on a newer version: the node would then mount nothing. With nix-daemon there, no
+          # other pynixd is on the store.
+          migrate = cfg.node.storeServer == "nix-daemon";
           # A build must not see the processes of the container, which holds the cluster's key.
           require_own_proc = true;
           # The node pod's pynixd links what is in the store.
@@ -214,6 +218,9 @@ let
     // {
       command = map (lib.replaceStrings [ "/nix/var/result/" ] [ "${env}/var/result/" ]) entry.command;
       securityContext.privileged = true;
+      # A builder that waits for the node pod's schema step answers `/healthz`. Ready by that, it would take the place
+      # of the old builder, which works.
+      readinessProbe = lib.recursiveUpdate entry.readinessProbe { httpGet.path = "/readyz"; };
       env =
         overName "HOME"
           (_: {
