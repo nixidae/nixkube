@@ -4,6 +4,8 @@
 # PersistentVolumes), and one for other work on the same disk. An update of the DaemonSet needs two.
 { pkgs, ... }:
 {
+  # phases/besteffort.py measures the `fsync` of other work on that disk.
+  vivarium.diskFlush = true;
   vivarium.disks = [
     {
       name = "shared";
