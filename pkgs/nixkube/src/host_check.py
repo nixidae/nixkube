@@ -14,6 +14,13 @@ label. This sets one: `nixkube/host=nixos` on a node whose host has
 - `--mode host`, the DaemonSet that mounts the host's /nix: on a host that
   is not NixOS, remove the label and wait, the same way round.
 
+With `--builder-start-id`, `--mode host` also sets `nixkube/host-builder=true`,
+which a node builder on the host's store needs. The host's Nix and the builder
+lock the same slots of user ids, and count each slot's ids from their own
+`start-id`. With two values, two builds can get the same ids, so the node gets
+no such builder; nor when the host's value cannot be read. A different
+`id-count` changes only how many slots a side uses. nixidae/nixidae#2341.
+
 Otherwise it exits 0 and the pod starts. The wait ends at SIGTERM with 0,
 because the pod is being deleted, not failing.
 
@@ -35,8 +42,11 @@ import anyio
 import anyio.to_thread
 import kr8s.asyncio
 
+from .host_nix_conf import HostConfigError, start_id
+
 HOST_LABEL: Final = "nixkube/host"
 NIXOS: Final = "nixos"
+BUILDER_LABEL: Final = "nixkube/host-builder"
 
 
 class Mode(StrEnum):
@@ -58,10 +68,37 @@ def label_change(mode: Mode, nixos: bool) -> dict[str, str | None] | None:
     return None
 
 
-async def check(mode: Mode, host_root: Path, node_name: str) -> int:
+def builder_refusal(host_root: Path, builder_start_id: int) -> str | None:
+    """Why a node builder may not build into this host's store, or None."""
+    try:
+        host = start_id(host_root)
+    except HostConfigError as error:
+        return f"the start-id of the host's Nix is not known: {error}"
+    if host != builder_start_id:
+        return (
+            f"the host's Nix has start-id {host} and the node builder {builder_start_id};"
+            " set the host's value in nixkube.pynixd.builder.nixConfig.settings"
+        )
+    return None
+
+
+async def label_builder(host_root: Path, builder_start_id: int, node_name: str) -> None:
+    refusal = await anyio.to_thread.run_sync(builder_refusal, host_root, builder_start_id)
+    node = await kr8s.asyncio.objects.Node.get(node_name)
+    if refusal is None:
+        await node.label({BUILDER_LABEL: "true"})
+        return
+    if BUILDER_LABEL in node.labels:
+        await node.label(f"{BUILDER_LABEL}-")
+    print(f"nixkube-host-check: no node builder on {node_name}: {refusal}", flush=True)
+
+
+async def check(mode: Mode, host_root: Path, node_name: str, builder_start_id: int | None = None) -> int:
     nixos = await anyio.to_thread.run_sync(is_nixos, host_root)
     change = label_change(mode, nixos)
     if change is None:
+        if mode is Mode.HOST and builder_start_id is not None:
+            await label_builder(host_root, builder_start_id, node_name)
         print(
             f"nixkube-host-check: {node_name} belongs to the {mode} DaemonSet",
             flush=True,
@@ -93,12 +130,17 @@ def main(argv: list[str] | None = None) -> int:
         default=Path(os.environ.get("HOST_ROOT", "/host")),
         help="where the host's / is mounted",
     )
+    parser.add_argument(
+        "--builder-start-id",
+        type=int,
+        help="the start-id of the node builder that builds into the host's store",
+    )
     args = parser.parse_args(argv)
     node_name = os.environ.get("KUBE_NODE_NAME")
     if not node_name:
         print("nixkube-host-check: KUBE_NODE_NAME is unset", file=sys.stderr)
         return 2
-    return anyio.run(check, args.mode, args.host_root, node_name)
+    return anyio.run(check, args.mode, args.host_root, node_name, args.builder_start_id)
 
 
 if __name__ == "__main__":

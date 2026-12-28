@@ -61,6 +61,7 @@ nixkube sets these labels.
 | Label | Meaning |
 | --- | --- |
 | `nixkube/host` | `nixos` on a NixOS node that shares its own store with nixkube. |
+| `nixkube/host-builder` | `true` when the host's Nix and the node builder have the same `start-id`, so that no two builds get the same user ids. |
 | `nixkube/userns` | `true` when a build pod can make Nix's sandbox. The annotation `nixkube/userns-error` has the reason when it cannot. |
 | `nixkube/nri-store` | `true` when NRI on the node serves `store-volume`. |
 | `nixkube/build-runner` | `true` on each node where nixkube's NRI plugin runs. |
