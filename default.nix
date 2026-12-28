@@ -820,6 +820,7 @@ let
         } == "2000000";
       assert startIdOf { nodeBuilders.enable = false; } == null;
       assert startIdOf { nodeBuilders.hostStore.enable = false; } == null;
+      assert lib.all (v: v.emptyDir ? sizeLimit) (lib.filter (v: v ? emptyDir) builder.volumes);
       assert on.nixkube-node-builder-room.spec.template.spec.nodeSelector == builder.nodeSelector;
       assert config.stores.local.pressure.yield_disk_ms == null;
       assert (templateSettings withVolume.nixkube-node-builder).stores.local.pressure.yield_disk_ms == 2;

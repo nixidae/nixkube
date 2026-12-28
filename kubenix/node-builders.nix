@@ -199,7 +199,12 @@ let
         name = "nix-env";
         csi.readOnly = true;
       })
-      ({ name = "build"; } // (if own.volume.size == null then { emptyDir = { }; } else claim))
+      (
+        {
+          name = "build";
+        }
+        // (if own.volume.size == null then { emptyDir.sizeLimit = own.hostStore.buildSize; } else claim)
+      )
     ];
   # Its securityContext takes the place of the template's: an unprivileged container's profile and capabilities.
   privileged =
@@ -323,7 +328,8 @@ in
 
           The builder is privileged, and the sandbox is the only wall around a build, as on a machine with a Nix daemon.
           A build that escapes is root on the node, and on a control-plane node it reaches the whole cluster.
-          pynixd refuses each build that would run outside the sandbox.
+          pynixd refuses each build that would run outside the sandbox. A privileged container has no seccomp profile of
+          the runtime; the sandbox puts Nix's own filter on each build.
 
           The host trusts what central sends and what a build makes, with no signature. It so trusts whoever may
           administer central.
@@ -334,6 +340,14 @@ in
         default = true;
         description = ''
           Offer the system feature `kvm` on each node whose `/dev/kvm` works. Only a build that requires it gets the device.
+        '';
+      };
+      buildSize = lib.mkOption {
+        type = lib.types.str;
+        default = "60Gi";
+        description = ''
+          How much the build directories may hold on the node's disk, without `nixkube.nodeBuilders.volume`. Over it the
+          kubelet evicts the builder, and its builds start again.
         '';
       };
       minFree = lib.mkOption {

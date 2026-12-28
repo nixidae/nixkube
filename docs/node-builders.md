@@ -158,8 +158,9 @@ set up again.
   `host-check` says why. The node pod looks when it starts: after a change on the host, restart it.
 - **The builder never collects garbage.** The host does, or the node pod with `nixkube.hostStore.gc.enable`. Paths that a
   build uses stay. A node with less than `nixkube.nodeBuilders.hostStore.minFree` MiB free gets no new build.
-- **Build directories are apart from the store**, on the node's disk by default. With `nixkube.nodeBuilders.volume`,
-  they get a volume of their own, and builds give way there when other volumes on the same disk wait. What a build
+- **Build directories are apart from the store**, on the node's disk by default, where they hold at most
+  `nixkube.nodeBuilders.hostStore.buildSize`, 60 GiB. Over that the kubelet evicts the builder, and its builds start
+  again. With `nixkube.nodeBuilders.volume`, they get a volume of their own, and builds give way there when other volumes on the same disk wait. What a build
   writes to its outputs goes to the host's store, with no limit on its speed.
 
 ## How far builds give way

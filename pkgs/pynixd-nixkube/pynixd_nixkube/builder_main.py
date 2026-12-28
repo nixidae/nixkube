@@ -11,6 +11,7 @@ from pynixd import startup
 from pynixd.config import PynixdSettings
 from pynixd.instance import Server
 from pynixd.serving import serving
+from pynixd_store.add import delete_path
 
 from .central_store import LOCAL, builder_local_spec
 from .setup import configure_logging, install_nss
@@ -22,6 +23,8 @@ POD_ENV: Final = "KUBE_POD_NAME"
 HOST_STORE_ENV: Final = "HOST_STORE"
 """``true``: `/nix` is the host's. The CSI volume with this pod's program keeps it from the host's collector."""
 BUILD_VOLUME: Final = Path("/build")
+BUILD_DIR: Final = "nix"
+"""`build-dir` on the volume (`kubenix/node-builders.nix`)."""
 
 
 def root_own_closure(nix: Path) -> None:
@@ -43,9 +46,19 @@ def close_to_others(volume: Path) -> None:
     volume.chmod(0o755)
 
 
+def remove_left_builds(volume: Path) -> None:
+    """Delete what a killed container of this pod left in its build directory.
+
+    The volume is this pod's alone, an ``emptyDir`` or an ephemeral claim, so no build of another builder is there.
+    A volume that two pods share breaks this: an update runs both at once.
+    """
+    delete_path(volume / BUILD_DIR)
+
+
 async def _main() -> None:
     if os.environ.get(HOST_STORE_ENV) == "true":
         await anyio.to_thread.run_sync(close_to_others, BUILD_VOLUME)
+        await anyio.to_thread.run_sync(remove_left_builds, BUILD_VOLUME)
     else:
         await anyio.to_thread.run_sync(root_own_closure, Path("/nix"))
     settings = PynixdSettings()

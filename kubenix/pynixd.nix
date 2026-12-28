@@ -410,6 +410,8 @@ in
         # KubeJobNotCompleted fires, so a build that is running at 6 hours
         # has 6 more to finish.
         builder-max-age = 21600;
+        # The builders are pods: nobody reads their disk, and a kept directory stays until the pod goes.
+        ranking.keep_failed_on_builders = false;
         # Listen on every interface, and carried in config.json rather than in
         # an env var.
         #

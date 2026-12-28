@@ -172,6 +172,10 @@ async def _check_sandbox(server: Pod, settings: Settings) -> list[str]:
     return wrong
 
 
+async def _build_directories(builder: Pod) -> list[str]:
+    return (await builder.exec(["ls", "-A", "/build/nix"], container="pynixd")).stdout.decode().split()
+
+
 async def _check_leaves_nothing(cp: Machine, builder: Pod, central: Pod, settings: Settings) -> list[str]:
     leave = "for d in $out left; do mkdir -p $d/in; echo x > $d/in/file; chmod 000 $d/in; chmod 500 $d; done; exit 1"
     code, said = await _build(central, _expression(settings, leave))
@@ -181,7 +185,7 @@ async def _check_leaves_nothing(cp: Machine, builder: Pod, central: Pod, setting
     listed = (await cp.succeed(f"ls -d /nix/store/*-{name[1]}* 2> /dev/null; true")).stdout.split()
     # A failed build keeps the lock file of its output, as Nix's does.
     left = [path for path in listed if not path.endswith((".drv", ".lock"))]
-    left += (await builder.exec(["ls", "-A", "/build/nix"], container="pynixd")).stdout.decode().split()
+    left += await _build_directories(builder)
     return [f"a failed build left {left}"] if left else []
 
 
@@ -268,6 +272,7 @@ async def _check_killed(api: kr8s.asyncio.Api, cp: Machine, central: Pod, settin
     async with anyio.create_task_group() as tg:
         tg.start_soon(_build, central, _expression(settings, f"sleep {KILL_SECONDS}; echo > $out"), ())
         await _running(cp, KILL_SECONDS)
+        were = await _build_directories(await _builder(api))
         # The container's first process: its end is the container's.
         ours = [p["pid"] for p in await cp.proc.find() if "pynixd-nixkube-builder" in p["cmdline"]]
         await cp.proc.signal(min(ours), signal.SIGKILL)
@@ -285,6 +290,10 @@ async def _check_killed(api: kr8s.asyncio.Api, cp: Machine, central: Pod, settin
     print(f"[nixkube] mounts of the node: {len(before)} before, {len(after)} after", flush=True)
     await wait_rolled_out(await DaemonSet.get(NAME, namespace=NAMESPACE, api=api), cp)
     wrong += _expect("after the kill", await _report(central, settings), PLAIN)
+    # The restarted container has the volume of the killed one.
+    left = await _build_directories(await _builder(api))
+    if left or not were:
+        wrong.append(f"the build directories were {were} at the kill, and are {left} after the next start")
     return wrong
 
 
