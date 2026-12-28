@@ -287,7 +287,8 @@ nixkube.nodeBuilders.settings.developer.trace = [ "yielding" ];
   is 70 % full. These are `gc_high_watermark` and `stores.local.gc_target_usage` in `nixkube.nodeBuilders.settings`.
   pynixd gives a node no new build with less than
   `ranking.min_free_bytes` free, 2 GiB by default, in `nixkube.pynixd.controller.settings`. That value is for each
-  store, also pynixd's own. To keep more free on the nodes alone, set `min-free`, in bytes, in
+  store, also pynixd's own, and for [the volume of the build directories](#a-volume-for-the-store). Keep it well
+  below the size of that volume. To keep more free in the stores of the nodes alone, set `min-free`, in bytes, in
   `nixkube.pynixd.builder.nixConfig.settings`: pynixd adds it for the builders. Keep it above the free space at which
   the kubelet evicts pods, 10 % of the disk by default, or 15 % where the images are on the same disk.
 - `nixkube.nodeBuilders.maxJobs` is the most builds on one node, 16 by default. pynixd
