@@ -14,6 +14,8 @@ import annotationlib
 from sphinx.ext import napoleon
 from sphinx.ext.autodoc._dynamic import _loader
 
+from nixidae_names import IndexedPythonDomain
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -161,6 +163,7 @@ def _link_sources_to_index(app: Sphinx) -> list[object]:
 
 def setup(app: Sphinx) -> dict[str, object]:  # The metadata Sphinx reads: bools and strings.
     _patch_type_aliases()
+    app.add_domain(IndexedPythonDomain, override=True)
     # A site with no API pages, such as dinix's, may not load autodoc itself.
     app.setup_extension("sphinx.ext.autodoc")
     app.connect("config-inited", _configure)
