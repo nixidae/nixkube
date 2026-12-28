@@ -200,7 +200,9 @@ nixkube.nodeBuilders.hostStore.buildCgroup = "/sys/fs/cgroup/builds.slice/nixkub
 - **Do the hosts first.** On a node without the service the builder does not start, and its log says why.
 - **When you stop the service, its builds end.** The builder then starts again and again until the service is back.
 - **`IOWeight` works only when the kernel weighs the I/O of the disk**, with its `io.cost` controller or with the
-  scheduler `bfq`.
+  scheduler `bfq`. Do not go below 10: with `io.cost`, builds at weight 1 make the other programs wait longer.
+- **With `io.cost` on, set `yield_disk_ms = null`** ([below](#how-far-builds-give-way)). The weight does its work, and its
+  limit can make a sync of another program wait for seconds, on other volumes of the same disk too.
 - The memory of the builds then does not count as the pod's. `nixkube.nodeBuilders.memoryFloor` holds them back as before.
 
 ## How far builds give way
