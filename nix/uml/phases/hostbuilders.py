@@ -21,6 +21,7 @@
 - a reserved node gets only the builds that ask for it, and no other build waits for it
 - while a build runs the node swaps only as its last resort, and its own settings come back, also after pynixd, the container
   that holds them or the whole pod is killed
+- a restart of central ends the build that runs, which leaves nothing on the node, and the same builders register again
 """
 
 from __future__ import annotations
@@ -59,6 +60,9 @@ BEHIND_SECONDS: Final = 611
 HUNGRY_SECONDS: Final = 613
 COLLECT_SECONDS: Final = 617
 SWAP_SECONDS: Final = 619
+RESTART_SECONDS: Final = 631
+LOST_SECONDS: Final = 90
+"""More than the 60 s of unanswered keepalives after which a builder gives up a central that said nothing."""
 SWAP_FILES: Final = ("/proc/sys/vm/swappiness", "/sys/kernel/mm/lru_gen/enabled")
 SWAP_HELD: Final = ("1", "0x0000")
 SWAP_BACK_SECONDS: Final = 90
@@ -739,6 +743,51 @@ async def _check_swap_settings(
     return wrong
 
 
+async def _check_central_restart(api: kr8s.asyncio.Api, cp: Machine, central: Pod, settings: Settings) -> list[str]:
+    """Delete central's pod while a node builder builds for it. The build is lost, and the builder is not."""
+    wrong: list[str] = []
+    here = 'requiredSystemFeatures = [ "node-cp" ];'
+    builder, uid = await _builder(api), raw(central)["metadata"]["uid"]
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(_build, central, _expression(settings, f"sleep {RESTART_SECONDS}; echo > $out", here), ())
+        await _running(cp, RESTART_SECONDS)
+        was = await _build_directories(builder)
+        # Its client runs in the pod that goes, so nothing reads the end of the `exec`.
+        tg.cancel_scope.cancel()
+    if not await sleepers(cp, RESTART_SECONDS):
+        wrong.append("the build ended before central went, so this says nothing of the restart")
+    begun = time.monotonic()
+    await central.delete()
+
+    async def ended() -> tuple[bool, str]:
+        left = await sleepers(cp, RESTART_SECONDS)
+        return not left, f"processes of the lost build: {left}"
+
+    await until("the build ends without central", ended, LOST_SECONDS, cp)
+    print(f"[nixkube] the build ended {time.monotonic() - begun:.0f} s after central's pod was deleted", flush=True)
+
+    async def back() -> tuple[bool, str]:
+        found = [pod async for pod in api.get("pods", "pynixd-0", namespace=NAMESPACE)]
+        pods = [pod for pod in found if isinstance(pod, Pod)]
+        fresh = [pod for pod in pods if raw(pod)["metadata"]["uid"] != uid]
+        return bool(fresh) and await fresh[0].ready(), f"central's pods: {[raw(p)['status'] for p in pods]}"
+
+    await until("central is back", back, 300, cp)
+    print(f"[nixkube] central was back after {time.monotonic() - begun:.0f} s", flush=True)
+    central = await Pod.get("pynixd-0", namespace=NAMESPACE, api=api)
+    await _registered(central, builder, cp)
+    print(f"[nixkube] the builder was back after {time.monotonic() - begun:.0f} s", flush=True)
+    if (now := (await _builder(api)).name) != builder.name:
+        wrong.append(f"the restart of central replaced the builder {builder.name} with {now}")
+    await central.exec([*NIX, "nix-store", "--realise", settings["busybox"]], container="pynixd")
+    wrong += _expect("after the restart of central", await _report(central, settings, ["node-cp"]), PLAIN)
+    stayed = set(was) & set(await _build_directories(builder))
+    if stayed or not was:
+        wrong.append(f"the build directories were {was} before the restart of central, and {stayed} are there after it")
+    return wrong
+
+
 async def _full_disk(vm: Machine, *, full: bool) -> None:
     """Put a build directory of 4 MiB over that of the builder on *vm*, or take it away."""
     # Not the container's first process: pynixd builds in a mount namespace of its own.
@@ -809,5 +858,6 @@ async def test(vms: Machines) -> None:
     await _registered(central, await _builder(api, "worker"), cp)
     wrong += await _check_reserved(api, cp, central, settings)
     wrong += await _check_full_disks(vms, central, settings, worker)
+    wrong += await _check_central_restart(api, cp, central, settings)
     if wrong:
         raise MachineError("[cp] " + "\n".join(wrong))
