@@ -923,6 +923,9 @@ class BuilderManager:
     # ---- Dynamic features ----
 
     async def _sync_dynamic_features(self) -> None:
+        # A build waits for a declared platform with no end, and no Job comes when none may start.
+        if self.max_builders <= 0:
+            return
         scheduler = self.server.scheduler
         if scheduler is None:
             return

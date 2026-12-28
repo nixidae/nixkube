@@ -98,6 +98,9 @@ What changes for a person who runs nixkube.
   To keep builds off a busy builder, set `ranking.min_schedule_score = 0` in the settings
   of pynixd.
 - With `builder-max = 0`, central starts no probe pod on the nodes.
+- With `builder-max = 0`, which node builders set, a build fails when each open builder failed it, for example with
+  a full disk. Before, its client waited with no end. A build also fails when it comes before the first builder
+  registers: after an install, and for some seconds after the update to this version. Start it again then.
 - New: the annotation `nixkube.nixidae.org/delegate-cgroup` gives a container without
   privilege its own cgroup to write.
 - New: a container can [ask for store paths while it runs](guides/nri.md). It is

@@ -210,6 +210,26 @@ def test_no_node_is_probed_for_builders_that_may_not_start() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("max_builders", "systems"), [(0, set()), (1, {SYSTEM})])
+async def test_a_platform_is_declared_only_when_a_builder_may_start(
+    monkeypatch: pytest.MonkeyPatch, max_builders: int, systems: set[str]
+) -> None:
+    """A build waits with no end for a declared platform. nixidae/nixidae#2343."""
+    declared: dict[str, set[str]] = {}
+
+    async def features(_self: BuilderManager, wanted: set[str]) -> dict[str, set[str]]:
+        return {system: set() for system in wanted}
+
+    monkeypatch.setattr(BuilderManager, "_read_node_features", features)
+    m = manager(max_builders=max_builders)
+    m.server = cast("Server", SimpleNamespace(scheduler=SimpleNamespace(add_dynamic_features=declared.update)))
+
+    await m._sync_dynamic_features()
+
+    assert set(declared) == systems
+
+
+@pytest.mark.asyncio
 async def test_the_last_builder_is_replaced_first_and_retired_when_idle(monkeypatch: pytest.MonkeyPatch) -> None:
     m = manager(min_builders=1, max_builders=1, max_age=6 * HOUR)
     cluster = Cluster(monkeypatch, m)
