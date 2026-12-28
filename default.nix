@@ -725,6 +725,7 @@ let
       assert central.reverse_acceptor.node_drain_seconds == 600;
       assert
         central.provisioning.kubernetes.node_builds_annotation == "nixkube.nixidae.org/builds"
+        && central.provisioning.kubernetes.reserved_label == "nixkube.nixidae.org/reserved"
         && !(settings false).provisioning.kubernetes ? node_builds_annotation;
       assert lib.any (
         rule: lib.elem "nodes" rule.resources && lib.elem "patch" rule.verbs

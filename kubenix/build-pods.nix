@@ -106,6 +106,9 @@ let
     volumeMounts = mounts;
   };
 
+  # An operator sets it to "true" on a node: only builds that ask for the node run there.
+  reservedLabel = "nixkube.nixidae.org/reserved";
+
   # What every build pod's spec holds besides its containers. *userns*: the `nixkube/userns` label a node needs.
   podSpec = pkgs: userns: {
     terminationGracePeriodSeconds = 5;
@@ -120,6 +123,18 @@ let
     # A build pod needs the node DaemonSet on its node (the farm, the seccomp profile, the userns label), so it
     # goes where that goes. Without them an aarch64 pod on sg1 waits for ever: its only arm64 nodes are tainted.
     inherit (cfg.node) tolerations;
+    # A node without the label matches too.
+    affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms = [
+      {
+        matchExpressions = [
+          {
+            key = reservedLabel;
+            operator = "NotIn";
+            values = [ "true" ];
+          }
+        ];
+      }
+    ];
     # LeastAllocated scores the node with the most unrequested room highest, and a wave of builds created in one
     # second all see the same node: on sg1 every pod of a wave went to one node. A preference, so a full cluster
     # still takes a pod.
@@ -730,6 +745,7 @@ in
         # The pod's service account: no kubeconfig.
         provisioning.kubernetes = {
           inherit (cfg) namespace;
+          reserved_label = reservedLabel;
           templates = lib.concatMapAttrs (
             system: pkgs:
             {

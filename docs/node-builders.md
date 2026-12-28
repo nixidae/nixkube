@@ -107,6 +107,33 @@ When every node is cordoned, builds wait, and their clients read why. So a cordo
 cluster with one node stops all builds. A build that failed on every other builder does
 not wait for the one on a cordoned node: the client gets the errors at once.
 
+## Try a new node first
+
+Keep ordinary builds away from a new node until your test builds passed there. Set the label before
+the node gets its builder:
+
+```sh
+kubectl label node NODE nixkube.nixidae.org/reserved=true
+```
+
+The node's builder then gets only the builds that ask for the node. Every node builder offers the
+feature `node-NODE`, with the name of its own node:
+
+```nix
+runCommand "try-node" { requiredSystemFeatures = [ "node-NODE" ]; } "uname -a > $out"
+```
+
+When the test builds pass, remove the label. Ordinary builds start there at once:
+
+```sh
+kubectl label node NODE nixkube.nixidae.org/reserved-
+```
+
+- The label counts at once, also on a node that builds already. Builds that run there go on.
+- A build that only this node could take fails, and the error names the node.
+- No [build pod](build-pods.md) starts on the node either.
+- The feature also works with no label: use it to build something on one certain node.
+
 ## A volume for the store
 
 By default the store is on the node's disk. Give it a volume of its own:

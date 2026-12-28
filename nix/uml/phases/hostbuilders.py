@@ -45,6 +45,7 @@ NAME: Final = "nixkube-node-builder"
 SELECTOR: Final = "app.kubernetes.io/component=node-builder"
 NODE_SELECTOR: Final = "app.kubernetes.io/component=node"
 BUILDER_LABEL: Final = "nixkube/host-builder"
+RESERVED: Final = "nixkube.nixidae.org/reserved"
 NIX: Final = ("env", "NIX_REMOTE=unix:///run/pynixd/pynixd.sock")
 IDS: Final = 65536
 UPDATE_SECONDS: Final = 601
@@ -597,6 +598,50 @@ async def _check_collections(api: kr8s.asyncio.Api, cp: Machine, central: Pod, s
     return wrong
 
 
+async def _check_reserved(api: kr8s.asyncio.Api, cp: Machine, central: Pod, settings: Settings) -> list[str]:
+    """A node with the label gets only the builds that ask for it, and nothing waits for it. nixidae/nixidae#2366."""
+    wrong: list[str] = []
+    on = {name: (await _builder(api, name)).name for name in ("cp", "worker")}
+
+    async def reserve(name: str, *, reserved: bool) -> None:
+        node = await Node.get(name, api=api)
+        event = "node_reserved" if reserved else "node_not_reserved"
+
+        async def seen() -> int:
+            return sum(event in line and name in line for line in (await pod_logs(central, "pynixd")).splitlines())
+
+        before = await seen()
+        await node.patch({"metadata": {"labels": {RESERVED: "true" if reserved else None}}})
+
+        async def check() -> tuple[bool, str]:
+            return await seen() > before, event
+
+        await until(f"central reads the label of {name}", check, 30, cp)
+
+    async def goes(what: str, wants: str | None, asks: str | None = None) -> None:
+        """A build that asks for the node *asks* runs on *wants*, or fails when that is ``None``."""
+        requires = "" if asks is None else f'requiredSystemFeatures = [ "node-{asks}" ];'
+        with anyio.move_on_after(FAILS_SECONDS):
+            code, said = await _build(central, _expression(settings, "echo > $out", requires))
+            good = code != 0 and "reserved node" in said if wants is None else code == 0 and on[wants] in said
+            if not good:
+                wrong.append(f"{what}, a build that asks for {asks} ended with {code}: {said[-1000:]}")
+            return
+        wrong.append(f"{what}, a build that asks for {asks} still waits after {FAILS_SECONDS} s")
+
+    await goes("no node reserved", "worker", asks="worker")
+    await reserve("cp", reserved=True)
+    await goes("cp reserved", "worker")
+    await goes("cp reserved", "cp", asks="cp")
+    await reserve("worker", reserved=True)
+    await goes("both reserved", None)
+    await goes("both reserved", "worker", asks="worker")
+    await reserve("cp", reserved=False)
+    await goes("worker reserved", "cp")
+    await reserve("worker", reserved=False)
+    return wrong
+
+
 async def _full_disk(vm: Machine, *, full: bool) -> None:
     """Put a build directory of 4 MiB over that of the builder on *vm*, or take it away."""
     # Not the container's first process: pynixd builds in a mount namespace of its own.
@@ -663,6 +708,7 @@ async def test(vms: Machines) -> None:
         await worker.uncordon()
     await _check_ids(api, vms)
     await _registered(central, await _builder(api, "worker"), cp)
+    wrong += await _check_reserved(api, cp, central, settings)
     wrong += await _check_full_disks(vms, central, settings, worker)
     if wrong:
         raise MachineError("[cp] " + "\n".join(wrong))
