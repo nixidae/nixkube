@@ -116,6 +116,9 @@ the node gets its builder:
 kubectl label node NODE nixkube.nixidae.org/reserved=true
 ```
 
+A builder can register seconds after its node joins. To be sure, start the kubelet of the new node
+with `--node-labels=nixkube.nixidae.org/reserved=true`. The node then has the label from the start.
+
 The node's builder then gets only the builds that ask for the node. Every node builder offers the
 feature `node-NODE`, with the name of its own node:
 
