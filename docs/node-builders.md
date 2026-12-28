@@ -15,6 +15,9 @@ two, with measurements.
 
 Build pods stay on. A build that does not fit on a node's builder goes to one.
 
+Right after an install, a build can fail because no builder has registered yet. Start it
+again when `kubectl get pods --namespace nixkube` shows the builders as ready.
+
 ## What a node needs
 
 - **The label `nixkube/userns` with the value `true`.** nixkube sets it where a build
