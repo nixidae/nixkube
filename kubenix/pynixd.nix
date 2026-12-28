@@ -522,11 +522,40 @@ in
       config.nixkube.pynixd.settings
     ];
 
+    # `extraOptions` and not `settings`: there, `start-id` is the host's, which the node builders use. Before the shared
+    # lines, which are `mkBefore`: the last line wins, and that is the user's. 128 slots of 65536 ids is Nix's default.
+    nixkube.pynixd.builder.nixConfig.extraOptions =
+      let
+        inherit (cfg.pynixd.builder.nixConfig) settings;
+        int = value: if lib.isString value then lib.toInt value else value;
+      in
+      lib.mkOrder 400 (
+        ''
+          # Nix refuses even `auto-allocate-uids = false` without it.
+          extra-experimental-features = auto-allocate-uids
+        ''
+        +
+          lib.optionalString
+            (lib.elem settings.auto-allocate-uids [
+              true
+              "true"
+            ])
+            ''
+              start-id = ${
+                toString (int (settings.start-id or 872415232) + int (settings.id-count or (128 * 65536)))
+              }
+            ''
+      );
     nixkube.pynixd.builder.nixConfig.settings = {
       max-jobs = lib.mkDefault 5;
       warn-dirty = lib.mkDefault false;
       # The container masks its /proc, so a sandbox binds it and has no pid namespace of its own. A build user
-      # then ends what a build leaves running (pynixd's `site.pid_namespace`); fake-nss holds nixbld1..32.
+      # then ends what a build leaves running (pynixd's `site.pid_namespace`).
+      #
+      # Its uid must be no other program's: the host's Nix, and a node pod with `hostPID`, end every process of the uid
+      # that they give to a build, in each container of the node. fake-nss has nixbld1..32 with the uids that a host
+      # has too. nixidae/nixidae#2387.
+      auto-allocate-uids = lib.mkDefault true;
       build-users-group = lib.mkDefault "nixbld";
       build-dir = lib.mkDefault "/nix/var/nix/builds";
     };

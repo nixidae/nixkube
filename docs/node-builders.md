@@ -187,6 +187,10 @@ This is new, so try it first on a cluster that you can set up again.
   `start-id`, set the same value in `nixkube.pynixd.builder.nixConfig.settings`. With another value, the host and the
   builder could give two builds the same ids, so that node gets no node builder. The log of the node pod's container
   `host-check` says why. The node pod looks when it starts: after a change on the host, restart it.
+  The builder Jobs take the ids after these, because the host's Nix ends every process on the node that has the user id
+  of its next build, in a container too. If a host sets `id-count`, or a `start-id` of its own, choose a range for the
+  Jobs that no host uses: a line `start-id = …` in `nixkube.pynixd.builder.nixConfig.extraOptions`. On nodes that have
+  only 65536 user ids, such as rootless ones, set `nixkube.pynixd.builder.nixConfig.settings.auto-allocate-uids = false`.
 - **An update can change the tables of the store's database** in a way that an older pynixd cannot use. The node
   pod's pynixd makes such a change, never the builder. A new builder that comes first waits for it, is not ready,
   and logs `waiting_for_schema`. The old builder takes the builds until then. nixkube writes the settings of its own

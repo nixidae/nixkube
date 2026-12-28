@@ -842,6 +842,7 @@ let
         };
       # The node pod compares the value that the builder uses, wherever it is set.
       assert startIdOf { } == "872415232";
+      assert config.stores.local.nix_config.start_id == 872415232;
       assert startIdOf { pynixd.builder.nixConfig.settings.start-id = 1000000; } == "1000000";
       assert
         startIdOf {
@@ -895,6 +896,53 @@ let
         passAsFile = [ "config" ];
         nativeBuildInputs = [ pkgs.pynixd-nixkube.venv ];
       } "python3 ${./nix/check_builder_settings.py} $configPath > $out";
+
+    # Two programs that see each other's processes and give one uid to two builds end one of them (nixidae/nixidae#2387).
+    builderJobsHaveIdsOfTheirOwn =
+      let
+        # The last line wins in nix.conf.
+        conf =
+          settings:
+          lib.foldl'
+            (
+              seen: line:
+              let
+                words = lib.splitString " = " line;
+              in
+              if lib.length words == 2 then seen // { ${lib.head words} = lib.last words; } else seen
+            )
+            { }
+            (
+              lib.splitString "\n"
+                (kubenixInstance {
+                  module.nixkube = {
+                    pynixd.enable = true;
+                    pynixd.builder.nixConfig = { inherit settings; };
+                  };
+                }).config.kubernetes.resources.nixkube.ConfigMap.builder.data."nix.conf"
+            );
+      in
+      assert (conf { }).auto-allocate-uids == "true";
+      assert (conf { }).extra-experimental-features == "auto-allocate-uids";
+      # After the 128 slots of Nix's default `start-id`.
+      assert (conf { }).start-id == "880803840";
+      assert (conf { start-id = 1000000; }).start-id == "9388608";
+      assert (conf { start-id = "1000000"; }).start-id == "9388608";
+      assert !(conf { auto-allocate-uids = false; } ? start-id);
+      # A user's own line comes after nixkube's.
+      assert
+        lib.last (
+          lib.filter (lib.hasPrefix "start-id = ") (
+            lib.splitString "\n"
+              (kubenixInstance {
+                module.nixkube = {
+                  pynixd.enable = true;
+                  nixConfig.extraOptions = "start-id = 5";
+                };
+              }).config.kubernetes.resources.nixkube.ConfigMap.builder.data."nix.conf"
+          )
+        ) == "start-id = 5";
+      pkgs.runCommand "builder-jobs-have-ids-of-their-own" { } "echo ok > $out";
 
     pynixdTakesEverySetting = import ./nix/settings-check-tests.nix {
       inherit lib pkgs kubenixInstance;
@@ -2704,6 +2752,7 @@ let
         nixkubeNamesComposefsTools
         pynixdPodMonitorShape
         pynixdBindsEveryInterface
+        builderJobsHaveIdsOfTheirOwn
         pynixdTakesEverySetting
         haPairRoutesEveryPort
         haPairSpreadsOverNodes

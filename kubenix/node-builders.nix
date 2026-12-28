@@ -99,6 +99,8 @@ let
             min_free = own.hostStore.minFree * 1024 * 1024;
             # A build gets 65536 ids of its own. The locks are in the host's /nix/var/nix, so its Nix takes others.
             auto_allocate_uids = true;
+            # The nix.conf of the builder Jobs, which this pod has too, names a range that is not the host's.
+            start_id = nixSettings.start-id or 872415232;
             experimental_features = lib.unique (
               nixSettings.experimental-features or [ ]
               ++ [
