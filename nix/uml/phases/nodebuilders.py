@@ -3,7 +3,9 @@
 - its container has no privilege, and still bounds its builds: `memory.max` of their cgroup keeps the floor free, of the
   node's memory and of what the kubelet gives all pods, which is less
 - it has only the capabilities that it names, and leaves nothing of a build that fails with a directory it may not write
-- the file with the node's own settings, filled by it, takes nothing from the node, and the next builder starts with it
+- it writes no file of the node. The container beside it does, with no capability: it frees memory of the pods, and
+  holds the settings of the kernel that keep them out of swap
+- the file with the node's own settings, filled by that one, takes nothing from the node, and the next one starts with it
 - central's build starts there, and no build pod runs
 - a build reads neither the cluster's key nor the pod's API token, by their names or through a process of the pod
 - the placeholder pod asks the scheduler for what the builds hold, and gives it back
@@ -43,6 +45,9 @@ CENTRAL_NIX: Final = ("env", "NIX_REMOTE=unix:///run/pynixd/pynixd.sock")
 NAME: Final = "nixkube-node-builder"
 COMPONENT: Final = "node-builder"
 ROOM: Final = "node-builder-room"
+NODE_MEMORY: Final = "node-memory"
+NODE_MEMORY_PROGRAM: Final = "pynixd-nixkube-node-memory"
+RECLAIM: Final = "memory.reclaim"
 BUILD_PODS: Final = "pynixd.nixidae.org/build=true"
 FLOOR_MIB: Final = 1024
 SLACK_MIB: Final = 200
@@ -79,7 +84,8 @@ CAPABILITIES: Final = {
     "SETFCAP": 31,
 }
 """Their bits, from ``linux/capability.h``."""
-SAVED: Final = "/run/nixkube/node/swap-saved"
+NODE_FILES: Final = "/run/nixkube/node"
+SAVED: Final = f"{NODE_FILES}/swap-saved"
 SAVED_BYTES: Final = 64 * 1024
 FILL_MIB: Final = 8
 REPLACE_SECONDS: Final = 40
@@ -248,29 +254,56 @@ async def _check_capabilities(api: kr8s.asyncio.Api, settings: Settings, central
         raise MachineError(f"[cp] the builder could not take away what a failed build left:\n{left}")
 
 
-async def _check_saved_file(api: kr8s.asyncio.Api, cp: Machine, settings: Settings, central: Pod) -> None:
-    """Fill the file as a builder that is not itself any more could, and end that builder."""
+async def _check_node_memory(api: kr8s.asyncio.Api) -> None:
+    """Whoever writes the file chooses the amount, and may have every pod swapped out. nixidae/security#87."""
     pod = await _on_cp(api, COMPONENT)
-    fill = f"head -c {FILL_MIB}m /dev/zero > {SAVED}; wc -c < {SAVED}"
-    done = await pod.exec(["/bin/sh", "-c", fill], container="pynixd", check=False)
+    lines = (await _in(pod, "cat /proc/self/mountinfo")).splitlines()
+    if mounted := [line for line in lines if RECLAIM in line or f" {NODE_FILES}/" in line]:
+        raise MachineError(f"[cp] the builder may free memory of every pod, or write settings of the node:\n{mounted}")
+    done = await pod.exec(["/nix/var/result/bin/cat", "/proc/1/status", "/proc/1/mountinfo"], container=NODE_MEMORY)
+    said = done.stdout.decode()
+    held = re.findall(r"^Cap(?:Prm|Eff|Bnd):\s*(\w+)", said, re.MULTILINE)
+    written = [line for line in said.splitlines() if RECLAIM in line or f" {NODE_FILES}/" in line]
+    log = await pod_logs(pod, NODE_MEMORY)
+    print(f"[nixkube] the container that frees memory of all pods has the capabilities {held}: {log[-300:]}")
+    if any(int(one, 16) for one in held) or len(held) != 3 or len(written) != 4:
+        raise MachineError(f"[cp] {NODE_MEMORY} has other rights than four files:\n{said}")
+    if "machine_memory_on" not in log or "memory_floor_may_swap" in log:
+        raise MachineError(f"[cp] {NODE_MEMORY} frees nothing:\n{log[-3000:]}")
+    # The builder asks for the page cache of the pods whenever the node is short of the floor.
+    if "machine_memory_unheard" in (builder := await pod_logs(pod, "pynixd")):
+        raise MachineError(f"[cp] the builder does not reach {NODE_MEMORY}:\n{builder[-3000:]}")
+
+
+async def _check_saved_file(api: kr8s.asyncio.Api, cp: Machine, settings: Settings, central: Pod) -> None:
+    """Fill the file as a container that is not itself any more could, and end that container."""
+    pod = await _on_cp(api, COMPONENT)
+    tools = "/nix/var/result/bin"
+    fill = f"PATH={tools}; head -c {FILL_MIB}m /dev/zero > {SAVED}; wc -c < {SAVED}"
+    done = await pod.exec([f"{tools}/bash", "-c", fill], container=NODE_MEMORY, check=False)
     written = int(done.stdout.decode().split()[-1])
     if written > SAVED_BYTES:
-        raise MachineError(f"[cp] the builder wrote {written} bytes to memory of the node through {SAVED}")
-    before = (await _restarts(api))[pod.name][0]
-    # The container's first process: its end is the container's.
-    pid = min(process["pid"] for process in await cp.proc.find() if "pynixd-nixkube-builder" in process["cmdline"])
+        raise MachineError(f"[cp] {NODE_MEMORY} wrote {written} bytes to memory of the node through {SAVED}")
+
+    async def restarts() -> int:
+        await pod.refresh()
+        (status,) = (one for one in raw(pod)["status"]["initContainerStatuses"] if one["name"] == NODE_MEMORY)
+        return int(status["restartCount"])
+
+    before = await restarts()
+    (pid,) = [process["pid"] for process in await cp.proc.find() if NODE_MEMORY_PROGRAM in process["cmdline"]]
     await cp.proc.signal(pid, signal.SIGKILL)
 
     async def again() -> tuple[bool, str]:
-        return (await _restarts(api))[pod.name][0] > before, "its container did not restart"
+        log = await pod_logs(pod, NODE_MEMORY)
+        return await restarts() > before and "machine_memory_on" in log, f"{NODE_MEMORY} did not start again:\n{log}"
 
-    await until("the builder's container restarts", again, 60, cp)
-    await wait_rolled_out(await DaemonSet.get(NAME, namespace=NAMESPACE, api=api), cp)
+    await until(f"{NODE_MEMORY} starts again", again, 60, cp)
     code, said, _ = await _build(central, _expression(settings, "refilled", "echo > $out"))
-    log = await pod_logs(pod, "pynixd")
-    print(f"[nixkube] the builder wrote {written} bytes to its file; the next one took a build: exit {code}")
+    log = await pod_logs(pod, NODE_MEMORY)
+    print(f"[nixkube] {NODE_MEMORY} wrote {written} bytes to its file and started again; a build then: exit {code}")
     if code or "swap_hold_saved_unreadable" not in log:
-        raise MachineError(f"[cp] the next builder did not start with a damaged file:\n{said}\n{log[-3000:]}")
+        raise MachineError(f"[cp] {NODE_MEMORY} did not start with a damaged file:\n{said}\n{log[-3000:]}")
 
 
 async def _check_starts_here(api: kr8s.asyncio.Api, settings: Settings, central: Pod) -> None:
@@ -558,6 +591,7 @@ async def test(vms: Machines) -> None:
         _reserve(cp, central),
         _check_bounds(api, cp),
         _check_capabilities(api, settings, central),
+        _check_node_memory(api),
         _check_starts_here(api, settings, central),
         _check_sees_no_secret(api, settings, central),
         _check_request_follows(api, cp, settings, central),

@@ -41,8 +41,8 @@ again when `kubectl get pods --namespace nixkube` shows the builders as ready.
 
 The builder has no privilege and no volume from the host, unless it builds
 [into the store of the host](#the-store-of-the-host). nixkube's NRI plugin gives
-it [its own cgroup to write](annotations.md), so it can limit its builds, and four files of the node that keep
-your programs out of swap.
+it [its own cgroup to write](annotations.md), so it can limit its builds. A second container of its pod,
+`node-memory`, runs no build. It writes the files of the node that keep your programs out of swap.
 
 ## Memory
 
@@ -52,7 +52,7 @@ your programs out of swap.
   builds of the node, so that other pods keep this room. When builds take the rest,
   the kernel ends one build, and no other process. A build that ran alone first runs again there with fewer
   cores. Central tries the others again when a node has more room. A build that is too large for the node goes to a build pod.
-- **Builds do not push your programs to swap.** While builds run, the builder changes two settings of the node:
+- **Builds do not push your programs to swap.** While builds run, `node-memory` changes two settings of the node:
   `vm.swappiness` is 1, and the multi-generational LRU is off. It writes your values back 30 seconds after the last build.
   [What happens when memory is short](architecture/node-builder.md) has the details. To leave the settings alone, set
   `nixkube.nodeBuilders.settings.stores.local.pressure.swap_hold = null`.

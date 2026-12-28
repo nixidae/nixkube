@@ -21,6 +21,11 @@ from ..volume import is_mount, mount_tmpfs
 
 DELEGATE_ANNOTATION: Final = "nixkube.nixidae.org/delegate-cgroup"
 """The name of the pod's container that gets it. Read in nixkube's own namespace alone."""
+NODE_MEMORY_ANNOTATION: Final = "nixkube.nixidae.org/node-memory"
+"""The name of the pod's container that writes files of the node: it frees memory of all pods, and holds the settings of
+:data:`SWAP_HOLD` (`pynixd machine-memory`). It is not the one that builds: whoever writes :data:`PODS_RECLAIM` chooses
+the amount, and may have every pod swapped out. Read in nixkube's own namespace alone. The container writes as the node's
+uid 0, so its pod cannot have a user namespace."""
 
 CGROUP: Final = "/sys/fs/cgroup"
 ALL_PODS: Final = "/run/nixkube/kubepods"
@@ -28,8 +33,7 @@ ALL_PODS: Final = "/run/nixkube/kubepods"
 MEMORY_FILES: Final = ("memory.max", "memory.current", "memory.stat")
 RECLAIM: Final = f"{CGROUP}/memory.reclaim"
 PODS_RECLAIM: Final = f"{ALL_PODS}/memory.reclaim"
-"""Where the container asks the kernel to free memory of all pods. Whoever writes it can
-take page cache from every pod, and swap them out. The builds in the container do not see it.
+"""Where the container of :data:`NODE_MEMORY_ANNOTATION` asks the kernel to free memory of all pods.
 
 Not the node's own file: the kubelet can protect the memory of all pods together, and the kernel then takes from the node's
 services alone (nixidae/nixidae#2276)."""
@@ -38,20 +42,22 @@ SAVED_AT: Final = "/var/lib/kubelet/plugins/nixkube-swap-hold"
 reboot, as the settings do. Below the kubelet's directory, where a mount of this pod reaches the node."""
 SAVED_OPTIONS: Final = "size=64k,nr_inodes=8,mode=0700"
 SWAP_SAVED: Final = f"{SAVED_AT}/saved"
-"""What the settings were before a builder moved them. Each builder of the node locks this one inode."""
+"""What the settings were before one of these containers moved them. Each of the node locks this one inode."""
 SWAP_HOLD: Final = {
     "/run/nixkube/node/swappiness": "/proc/sys/vm/swappiness",
     "/run/nixkube/node/lru_gen": "/sys/kernel/mm/lru_gen/enabled",
     "/run/nixkube/node/swap-saved": SWAP_SAVED,
 }
-"""Where the container writes the node's own settings: pynixd's ``pressure.swap_hold``. The builder's next pod finds the
-saved ones there too."""
+"""Where that container writes the node's own settings. The one of the builder's next pod finds the saved ones there too."""
 
 _saved_lock = anyio.Lock()
 
 
-def delegates(annotations: Mapping[str, str], container: str, *, namespace: str, own_namespace: str) -> bool:
-    return namespace == own_namespace and annotations.get(DELEGATE_ANNOTATION) == container
+def names(
+    annotation: str, annotations: Mapping[str, str], container: str, *, namespace: str, own_namespace: str
+) -> bool:
+    """Whether *annotation* names *container*, in a pod that may use it."""
+    return namespace == own_namespace and annotations.get(annotation) == container
 
 
 def all_pods(cgroup_parent: str) -> str | None:
@@ -75,47 +81,49 @@ def _mount_saved() -> None:
         mount_tmpfs(at, SAVED_OPTIONS, MS_NOSUID | MS_NODEV | MS_NOEXEC)
 
 
-async def node_files(cgroup_parent: str) -> dict[str, str]:
-    """The files of the node that the container writes, by where it finds them. *cgroup_parent* is the cgroup of the
-    container's pod.
-
-    Without those that this kernel lacks (``memory.reclaim`` came with Linux 5.19): a mount of nothing fails the container.
-    """
+async def _settings() -> dict[str, str]:
+    """:data:`SWAP_HOLD` without what this kernel lacks: a mount of nothing fails the container."""
     async with _saved_lock:
         await in_mount_thread(_mount_saved)
         await anyio.Path(SWAP_SAVED).touch(mode=0o600)
-    files = {to: at for to, at in SWAP_HOLD.items() if at == SWAP_SAVED or await anyio.Path(at).exists()}
+    return {to: at for to, at in SWAP_HOLD.items() if at == SWAP_SAVED or await anyio.Path(at).exists()}
+
+
+def _bind(to: str, source: str, *, write: bool) -> nri_pb2.Mount:
+    options = ["bind", "rw" if write else "ro", "nosuid", "noexec", "nodev"]
+    return nri_pb2.Mount(destination=to, type="bind", source=source, options=options)
+
+
+def _all_pods_memory(cgroup_parent: str) -> list[nri_pb2.Mount]:
+    """The memory of all pods, to read: files of numbers, not the directory, which names every pod of the node."""
     pods = all_pods(cgroup_parent)
-    if pods is not None and await anyio.Path(RECLAIM).exists():
-        files[PODS_RECLAIM] = f"{CGROUP}/{pods}/memory.reclaim"
-    return files
+    if pods is None:
+        return []
+    return [_bind(f"{ALL_PODS}/{name}", f"{CGROUP}/{pods}/{name}", write=False) for name in MEMORY_FILES]
 
 
-def delegation_mounts(cgroup_parent: str, *, writable: Mapping[str, str]) -> list[nri_pb2.Mount]:
+async def node_memory_mounts(cgroup_parent: str) -> list[nri_pb2.Mount]:
+    """What the container of :data:`NODE_MEMORY_ANNOTATION` gets: the memory of all pods to read and to free, and the
+    settings to write.
+
+    *cgroup_parent* is the cgroup of its pod. Without :data:`PODS_RECLAIM` where no cgroup holds all pods, or where the
+    kernel has none (before Linux 5.19): the container says so, and stays.
+    """
+    mounts = _all_pods_memory(cgroup_parent)
+    if mounts and await anyio.Path(RECLAIM).exists():
+        mounts.append(_bind(PODS_RECLAIM, f"{CGROUP}/{all_pods(cgroup_parent)}/memory.reclaim", write=True))
+    return mounts + [_bind(to, source, write=True) for to, source in (await _settings()).items()]
+
+
+def delegation_mounts(cgroup_parent: str) -> list[nri_pb2.Mount]:
     """The runtime's own mount of the cgroup, taken away and made again writable, and the memory of all pods.
 
-    The kubelet limits the pods together, below the node's memory, and the container's namespace hides that limit. It
-    gets three files of numbers, not the directory, which names every pod of the node.
-
-    *writable* has a file of the node for each place where the container may write it: :func:`node_files`.
+    The kubelet limits the pods together, below the node's memory, and the container's namespace hides that limit.
+    It writes no file of the node.
     """
     options = ["rw", "nosuid", "noexec", "nodev", "relatime"]
-    mounts = [
+    return [
         nri_pb2.Mount(destination=f"-{CGROUP}"),
         nri_pb2.Mount(destination=CGROUP, type="cgroup", source="cgroup", options=options),
-    ]
-    pods = all_pods(cgroup_parent)
-    if pods is not None:
-        mounts += [
-            nri_pb2.Mount(
-                destination=f"{ALL_PODS}/{name}",
-                type="bind",
-                source=f"{CGROUP}/{pods}/{name}",
-                options=["bind", "ro", "nosuid", "noexec", "nodev"],
-            )
-            for name in MEMORY_FILES
-        ]
-    options = ["bind", "rw", "nosuid", "noexec", "nodev"]
-    return mounts + [
-        nri_pb2.Mount(destination=to, type="bind", source=source, options=options) for to, source in writable.items()
+        *_all_pods_memory(cgroup_parent),
     ]

@@ -13,32 +13,32 @@ from src.nri.cgroup import (
     CGROUP,
     DELEGATE_ANNOTATION,
     MEMORY_FILES,
+    NODE_MEMORY_ANNOTATION,
     PODS_RECLAIM,
-    RECLAIM,
-    SAVED_AT,
     SWAP_HOLD,
-    SWAP_SAVED,
     all_pods,
-    delegates,
     delegation_mounts,
-    node_files,
+    names,
+    node_memory_mounts,
 )
 
 
-def test_one_container_of_the_pod_gets_it() -> None:
-    annotations = {DELEGATE_ANNOTATION: "pynixd"}
-    assert delegates(annotations, "pynixd", namespace="nixkube", own_namespace="nixkube")
-    assert not delegates(annotations, "sidecar", namespace="nixkube", own_namespace="nixkube")
-    assert not delegates({}, "pynixd", namespace="nixkube", own_namespace="nixkube")
+@pytest.mark.parametrize("annotation", [DELEGATE_ANNOTATION, NODE_MEMORY_ANNOTATION])
+def test_one_container_of_the_pod_gets_it(annotation: str) -> None:
+    annotations = {annotation: "pynixd"}
+    assert names(annotation, annotations, "pynixd", namespace="nixkube", own_namespace="nixkube")
+    assert not names(annotation, annotations, "sidecar", namespace="nixkube", own_namespace="nixkube")
+    assert not names(annotation, {}, "pynixd", namespace="nixkube", own_namespace="nixkube")
 
 
-def test_a_pod_of_another_namespace_gets_none() -> None:
-    assert not delegates({DELEGATE_ANNOTATION: "app"}, "app", namespace="default", own_namespace="nixkube")
+@pytest.mark.parametrize("annotation", [DELEGATE_ANNOTATION, NODE_MEMORY_ANNOTATION])
+def test_a_pod_of_another_namespace_gets_none(annotation: str) -> None:
+    assert not names(annotation, {annotation: "app"}, "app", namespace="default", own_namespace="nixkube")
 
 
 def test_the_runtimes_mount_goes_first() -> None:
     """A second mount over the first would leave the read-only one below, and an unmount away."""
-    mounts = delegation_mounts("/other", writable={})
+    mounts = delegation_mounts("/other")
     assert [m.destination for m in mounts] == [f"-{CGROUP}", CGROUP]
 
 
@@ -56,15 +56,10 @@ def test_the_cgroup_of_all_pods(parent: str, expected: str | None) -> None:
 
 
 def test_the_container_reads_the_limit_of_all_pods() -> None:
-    mounts = delegation_mounts(
-        "/kubepods.slice/kubepods-pod1.slice", writable={PODS_RECLAIM: f"{CGROUP}/kubepods.slice/memory.reclaim"}
-    )
-    added = {m.destination: m for m in mounts}
+    added = {m.destination: m for m in delegation_mounts("/kubepods.slice/kubepods-pod1.slice")}
     limit = added[f"{ALL_PODS}/memory.max"]
     assert limit.source == f"{CGROUP}/kubepods.slice/memory.max"
     assert "ro" in limit.options
-    assert added[PODS_RECLAIM].source == f"{CGROUP}/kubepods.slice/memory.reclaim"
-    assert "rw" in added[PODS_RECLAIM].options
 
 
 @pytest.fixture
@@ -84,9 +79,9 @@ def mounts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, s
 @pytest.mark.parametrize("anyio_backend", ["asyncio"])
 async def test_each_file_that_it_mounts_is_there(tmp_path: Path, mounts: list[tuple[str, str]]) -> None:
     """A mount of nothing fails the container."""
-    files = await node_files("/system.slice")
-    assert str(tmp_path / "swap-hold/saved") in files.values()
-    assert all(Path(source).exists() for source in files.values())
+    sources = [mount.source for mount in await node_memory_mounts("/system.slice")]
+    assert str(tmp_path / "swap-hold/saved") in sources
+    assert all(Path(source).exists() for source in sources)
 
 
 @pytest.mark.anyio
@@ -94,32 +89,30 @@ async def test_each_file_that_it_mounts_is_there(tmp_path: Path, mounts: list[tu
 async def test_two_builders_share_one_file_with_a_limit(tmp_path: Path, mounts: list[tuple[str, str]]) -> None:
     """They lock it, so a second mount over the first would part them. nixidae/security#87."""
     async with anyio.create_task_group() as starting:
-        starting.start_soon(node_files, "/system.slice")
-        starting.start_soon(node_files, "/system.slice")
+        starting.start_soon(node_memory_mounts, "/system.slice")
+        starting.start_soon(node_memory_mounts, "/system.slice")
     ((at, options),) = mounts
     assert at == str(tmp_path / "swap-hold")
     assert "size=64k" in options.split(",")
 
 
-def test_no_file_of_the_node_is_below_sys() -> None:
-    """A build with many ids and the network sees the container's ``/sys`` with its submounts. nixidae/security#87."""
-    parent = "/kubepods.slice/kubepods-pod1.slice"
-    writable = {**SWAP_HOLD, PODS_RECLAIM: f"{CGROUP}/kubepods.slice/memory.reclaim"}
-    added = [mount for mount in delegation_mounts(parent, writable=writable) if mount.type == "bind"]
-    assert len(added) == len(writable) + len(MEMORY_FILES)
-    assert not [mount.destination for mount in added if mount.destination.startswith("/sys")]
-    assert SWAP_SAVED.startswith(f"{SAVED_AT}/")
+def test_the_container_that_builds_writes_no_file_of_the_node() -> None:
+    """And a build with many ids and the network sees the container's ``/sys`` with its submounts. nixidae/security#87."""
+    added = [mount for mount in delegation_mounts("/kubepods.slice/kubepods-pod1.slice") if mount.type == "bind"]
+    assert len(added) == len(MEMORY_FILES)
+    assert not [mount.destination for mount in added if mount.destination.startswith("/sys") or "rw" in mount.options]
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("anyio_backend", ["asyncio"])
-async def test_the_container_frees_memory_of_pods_alone(
+async def test_only_a_container_of_its_own_frees_memory_and_of_pods_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mounts: list[tuple[str, str]]
 ) -> None:
-    """From the node's own file the kernel takes page cache of its services (nixidae/nixidae#2276)."""
+    """Not the one that builds (nixidae/security#87). And from the node's own file the kernel takes page cache of its
+    services (nixidae/nixidae#2276)."""
     (tmp_path / "memory.reclaim").touch()
     monkeypatch.setattr("src.nri.cgroup.RECLAIM", str(tmp_path / "memory.reclaim"))
-    files = await node_files("/kubepods.slice/kubepods-pod1.slice")
-    assert files[PODS_RECLAIM] == f"{CGROUP}/kubepods.slice/memory.reclaim"
-    assert RECLAIM not in files.values()
-    assert PODS_RECLAIM not in await node_files("/system.slice")
+    written = [m for m in await node_memory_mounts("/kubepods.slice/kubepods-pod1.slice") if "rw" in m.options]
+    assert {m.destination for m in written} <= {PODS_RECLAIM, *SWAP_HOLD}
+    assert [m.source for m in written if m.destination == PODS_RECLAIM] == [f"{CGROUP}/kubepods.slice/memory.reclaim"]
+    assert PODS_RECLAIM not in [m.destination for m in await node_memory_mounts("/system.slice")]

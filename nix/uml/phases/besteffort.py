@@ -343,8 +343,9 @@ async def test(vms: Machines) -> None:
     if code:
         raise MachineError(f"[cp] the first build failed:\n{said}")
     await node.find_builds()
-    log = await pod_logs(builder, "pynixd")
-    if any(off in log for off in ("memory_floor_may_swap", "memory_floor_keeps_cache", "_yield_off", "swap_hold_off")):
+    log = await pod_logs(builder, "pynixd") + await pod_logs(builder, "node-memory")
+    off = ("memory_floor_may_swap", "memory_floor_keeps_cache", "machine_memory_unheard", "_yield_off", "swap_hold_off")
+    if any(one in log for one in off):
         raise MachineError(f"[cp] the builder cannot move a limit:\n{log[-4000:]}")
     failed = []
     for check in (_check_cpu, _check_memory, _check_disk, _check_full, _check_killed):

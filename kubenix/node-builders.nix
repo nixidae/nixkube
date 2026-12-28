@@ -56,6 +56,21 @@ let
   # Not at `/nix`, which is the host's. `var/result` there names a path of the host's store.
   env = "/nixkube";
   buildVolume = "/build";
+  # `pynixd machine-memory`, which keeps the node's other work out of swap. The builder may only ask it.
+  nodeMemory = "node-memory";
+  nodeMemoryDir = "/run/nixkube/node-memory";
+  nodeMemorySocket = "${nodeMemoryDir}/sock";
+  nodeMemoryVolumes = [
+    {
+      name = nodeMemory;
+      emptyDir.sizeLimit = "1Mi";
+    }
+    # Its program is not in the builder's store, which the builder writes.
+    (lib.recursiveUpdate store {
+      name = "node-memory-env";
+      csi.readOnly = true;
+    })
+  ];
   configDir = "/etc/builder-config";
 
   nixSettings = cfg.pynixd.builder.nixConfig.settings;
@@ -131,11 +146,8 @@ let
           memory_floor_mb = own.memoryFloor;
           # nixkube's NRI plugin mounts its files.
           others_cgroup = "/run/nixkube/kubepods";
-          swap_hold = {
-            swappiness = "/run/nixkube/node/swappiness";
-            lru_gen = "/run/nixkube/node/lru_gen";
-            saved = "/run/nixkube/node/swap-saved";
-          };
+          machine_memory_socket = nodeMemorySocket;
+          swap_hold = { };
           yield_cpu = true;
           # On a file system that others use, the limit makes them wait longer. The volume holds the store, or with
           # `hostStore` the build directories, and the limit is there.
@@ -282,6 +294,50 @@ let
       {
         name = "nix-store";
         mountPath = "/volume";
+      }
+    ];
+  };
+  # A sidecar: it starts before the builder, and stays until the last build of a drained one ends. It takes no CPU limit,
+  # as the node needs it most when it is busy.
+  nodeMemoryContainer = {
+    name = nodeMemory;
+    inherit (builder) image;
+    restartPolicy = "Always";
+    command = [
+      "/nix/var/result/bin/pynixd-nixkube-node-memory"
+      "--socket"
+      nodeMemorySocket
+      "--reclaim"
+      "/run/nixkube/kubepods/memory.reclaim"
+      "--floor-mb"
+      (toString own.memoryFloor)
+      "--swappiness"
+      "/run/nixkube/node/swappiness"
+      "--lru-gen"
+      "/run/nixkube/node/lru_gen"
+      "--swap-saved"
+      "/run/nixkube/node/swap-saved"
+    ];
+    securityContext = {
+      allowPrivilegeEscalation = false;
+      readOnlyRootFilesystem = true;
+      seccompProfile.type = "RuntimeDefault";
+      capabilities.drop = [ "ALL" ];
+    };
+    resources.requests = {
+      cpu = "5m";
+      memory = "48Mi";
+    };
+    volumeMounts = [
+      {
+        name = "node-memory-env";
+        mountPath = "/nix";
+        subPath = "nix";
+        readOnly = true;
+      }
+      {
+        name = nodeMemory;
+        mountPath = nodeMemoryDir;
       }
     ];
   };
@@ -575,31 +631,44 @@ in
                 template.metadata.annotations
                 // {
                   "nixkube.nixidae.org/delegate-cgroup" = container;
+                  "nixkube.nixidae.org/node-memory" = nodeMemory;
                 }
                 // podConfig.annotations settings;
             };
-            spec =
-              lib.recursiveUpdate spec {
-                serviceAccountName = name;
-                # The template's builders call no API. This one writes the memory request of the placeholder.
-                automountServiceAccountToken = true;
-                inherit (own) priorityClassName;
-                inherit (cfg.node) tolerations;
-                terminationGracePeriodSeconds = own.drainSeconds;
-                containers = overName container (
-                  template':
-                  let
-                    own' = if onHost then privileged template' else template';
-                  in
-                  lib.recursiveUpdate own' {
-                    env = own'.env ++ [
-                      (field "KUBE_POD_NAME" "metadata.name")
-                      (field "KUBE_NODE_NAME" "spec.nodeName")
-                    ];
-                    resources.requests.memory = "${toString own.baseMemory}Mi";
-                  }
-                ) spec.containers;
-                volumes = overName "builder-config" (volume: { inherit (volume) name; } // podConfig.volume) (
+            spec = lib.recursiveUpdate spec {
+              serviceAccountName = name;
+              # The template's builders call no API. This one writes the memory request of the placeholder.
+              automountServiceAccountToken = true;
+              inherit (own) priorityClassName;
+              inherit (cfg.node) tolerations;
+              terminationGracePeriodSeconds = own.drainSeconds;
+              containers = overName container (
+                template':
+                let
+                  own' = if onHost then privileged template' else template';
+                in
+                lib.recursiveUpdate own' {
+                  env = own'.env ++ [
+                    (field "KUBE_POD_NAME" "metadata.name")
+                    (field "KUBE_NODE_NAME" "spec.nodeName")
+                  ];
+                  resources.requests.memory = "${toString own.baseMemory}Mi";
+                  volumeMounts = own'.volumeMounts ++ [
+                    {
+                      name = nodeMemory;
+                      mountPath = nodeMemoryDir;
+                      readOnly = true;
+                    }
+                  ];
+                }
+              ) spec.containers;
+              initContainers = [
+                nodeMemoryContainer
+              ]
+              ++ lib.optional (own.volume.size != null && !onHost) fillStore;
+              volumes =
+                nodeMemoryVolumes
+                ++ overName "builder-config" (volume: { inherit (volume) name; } // podConfig.volume) (
                   if onHost then
                     hostVolumes spec.volumes
                   else if own.volume.size == null then
@@ -607,10 +676,7 @@ in
                   else
                     ownVolume spec.volumes
                 );
-              }
-              // lib.optionalAttrs (own.volume.size != null && !onHost) {
-                initContainers = [ fillStore ];
-              };
+            };
           };
         };
       };

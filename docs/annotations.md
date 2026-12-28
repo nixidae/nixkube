@@ -34,12 +34,16 @@ does not build the paths that the object names, as long as
 
 `nixkube.nixidae.org/delegate-cgroup` names one container of a pod in nixkube's
 own namespace. That container can make cgroups below its own, with no privilege. It
-also reads the memory limit and use of all pods of its node, in `/run/nixkube/kubepods`, and can
-write `memory.reclaim` there, which frees memory of the pods.
-It can write files of the whole node, in `/run/nixkube/node`: `vm.swappiness`, the switch of the
-multi-generational LRU, and one of at most 64 KiB that keeps the node's own values.
+also reads the memory limit and use of all pods of its node, in `/run/nixkube/kubepods`.
+It can write no file of the node.
 [The builder on every node](node-builders.md) uses it. Its pod mounts a `/nix` of its own, or
 [the one of the host](node-builders.md#the-store-of-the-host).
+
+`nixkube.nixidae.org/node-memory` names another container of such a pod. That container reads the
+same files, and can write `memory.reclaim` beside them, which frees memory of all pods. It can also
+write files of the whole node, in `/run/nixkube/node`: `vm.swappiness`, the switch of the
+multi-generational LRU, and one of at most 64 KiB that keeps the node's own values. It cannot be
+the container that `delegate-cgroup` names. The pod must not have a user namespace of its own.
 
 ## Attributes of a volume
 

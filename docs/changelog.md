@@ -17,12 +17,13 @@ What changes for a person who runs nixkube.
   `nixkube.checkPynixdSettings = false`. A command that builds nothing does not check, such as
   `ekn kubeapply --no-cache-push`.
 - **Node builders** (`nixkube.nodeBuilders`) leave more to your pods. Their builds get only the
-  processor time that the node leaves idle, and they make room in memory before other programs are swapped out. While builds run, the builder holds
+  processor time that the node leaves idle, and they make room in memory before other programs are swapped out. While builds run, its pod holds
   the node's `vm.swappiness` at 1 and the multi-generational LRU off. Give the store
   [a volume of its own](node-builders.md#a-volume-for-the-store) with `nixkube.nodeBuilders.volume`, and builds
   also give way on the disk, and cannot fill the node's disk.
   The builder's container has only the Linux capabilities that it needs, and what it saves about the
-  node cannot fill the node's memory.
+  node cannot fill the node's memory. What concerns the whole node is with a second small
+  container of its pod, `node-memory`, which runs no build.
 - **Node builders can build into the store of a NixOS host**, with `nixkube.nodeBuilders.hostStore.enable`. A node then
   holds each path once, and builds can use KVM. The builder is privileged for that, so read
   [what the host then trusts](architecture/trust.md#a-node-builder-on-the-hosts-store) first. It is off by default.

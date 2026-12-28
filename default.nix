@@ -654,6 +654,8 @@ let
         pod = name: on.nixkube.DaemonSet.${name}.spec.template.spec;
         builder = pod "nixkube-node-builder";
         room = pod "nixkube-node-builder-room";
+        nodeMemory = lib.head builder.initContainers;
+        builderAnnotations = on.nixkube.DaemonSet.nixkube-node-builder.spec.template.metadata.annotations;
         containers = spec: spec.containers ++ spec.initContainers or [ ];
         priority = name: on.none.PriorityClass.${name}.value;
         config = templateSettings on.nixkube.DaemonSet.nixkube-node-builder;
@@ -676,6 +678,19 @@ let
       );
       # A capability that it does not name is one that it does not have.
       assert (lib.head builder.containers).securityContext.capabilities.drop == [ "ALL" ];
+      # The container that frees memory of all pods is not the one that builds, and that one writes neither its socket's
+      # directory nor its program. It outlives the last build of a drained builder. nixidae/security#87.
+      assert
+        nodeMemory.restartPolicy == "Always"
+        && nodeMemory.securityContext.capabilities == { drop = [ "ALL" ]; }
+        && !(nodeMemory.resources ? limits);
+      assert
+        builderAnnotations."nixkube.nixidae.org/node-memory" == nodeMemory.name
+        && builderAnnotations."nixkube.nixidae.org/delegate-cgroup" == (lib.head builder.containers).name;
+      assert lib.any (
+        mount: mount.readOnly or false && lib.hasPrefix "${mount.mountPath}/" pressure.machine_memory_socket
+      ) (lib.head builder.containers).volumeMounts;
+      assert lib.all (mount: mount.name != "node-memory-env") (lib.head builder.containers).volumeMounts;
       assert !(lib.any (v: v ? hostPath) (builder.volumes ++ room.volumes));
       assert !(builder.hostPID or false) && !(builder.hostNetwork or false);
       # An ordinary pod (0) preempts the room first, then a build pod, then the builder with all of its builds.
@@ -686,7 +701,7 @@ let
       assert config.stores.local.pressure.memory_floor_mb == 2048;
       # Its builds take what the node's other work leaves. The disk only with a file system of its own.
       assert pressure.yield_cpu && pressure.others_cgroup == "/run/nixkube/kubepods";
-      assert pressure.swap_hold.swappiness == "/run/nixkube/node/swappiness";
+      assert pressure.swap_hold == { };
       assert pressure.yield_disk_ms == null && ownVolumeConfig.stores.local.pressure.yield_disk_ms == 2;
       assert
         (volume "nix-store").ephemeral.volumeClaimTemplate.spec.resources.requests.storage == "60Gi"
@@ -850,7 +865,8 @@ let
       assert
         (lib.findFirst (v: v.name == "build") { } withVolumePod.volumes)
         .ephemeral.volumeClaimTemplate.spec.resources.requests.storage == "20Gi"
-        && !(withVolumePod ? initContainers);
+        # Nothing fills a store there: it is the host's.
+        && map (c: c.name) withVolumePod.initContainers == [ "node-memory" ];
       assert refused {
         hostStore.enable = false;
       } "nodeBuilders.hostStore.enable needs nixkube.hostStore.enable";

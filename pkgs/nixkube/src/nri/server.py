@@ -98,7 +98,13 @@ from .bundle import (
     parse_values,
     substitute_container,
 )
-from .cgroup import delegates, delegation_mounts, node_files
+from .cgroup import (
+    DELEGATE_ANNOTATION,
+    NODE_MEMORY_ANNOTATION,
+    delegation_mounts,
+    names,
+    node_memory_mounts,
+)
 from .cleanup import garbage_collect_stale_volumes, schedule_garbage_collection
 from .mount import OciConfig, kernel_supports_ro, kernel_supports_rw, mount_in_container, rootfs_of
 from .pod_store import (
@@ -324,15 +330,29 @@ class NriPlugin(NriPluginBase):
         if any(m.destination == "/nix" for m in req.container.mounts):
             if sandboxed is not None:
                 raise GRPCError(Status.FAILED_PRECONDITION, "the build sandbox mounts a /nix of its own")
-            delegated = delegates(
-                req.pod.annotations, req.container.name, namespace=req.pod.namespace, own_namespace=NAMESPACE
+            delegated, node_memory = (
+                names(
+                    annotation,
+                    req.pod.annotations,
+                    req.container.name,
+                    namespace=req.pod.namespace,
+                    own_namespace=NAMESPACE,
+                )
+                for annotation in (DELEGATE_ANNOTATION, NODE_MEMORY_ANNOTATION)
             )
-            logger.debug("nix_already_mounted", cgroup_delegated=delegated)
+            logger.debug("nix_already_mounted", cgroup_delegated=delegated, node_memory=node_memory)
             NRI_CONTAINERS_SEEN.labels(result="already_mounted").inc()
             mounts = []
+            parent = req.pod.linux.cgroup_parent
+            if delegated and node_memory:
+                raise GRPCError(
+                    Status.FAILED_PRECONDITION,
+                    f"{NODE_MEMORY_ANNOTATION} names the container that builds: name another one",
+                )
             if delegated:
-                parent = req.pod.linux.cgroup_parent
-                mounts = delegation_mounts(parent, writable=await node_files(parent))
+                mounts = delegation_mounts(parent)
+            elif node_memory:
+                mounts = await node_memory_mounts(parent)
             resp = nri_pb2.CreateContainerResponse(adjust=nri_pb2.ContainerAdjustment(mounts=mounts))
             await stream.send_message(resp)
             return

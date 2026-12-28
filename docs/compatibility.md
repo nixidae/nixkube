@@ -180,7 +180,7 @@ under every such name, on the node's loopback. Options:
 | `subPath: nix` on a CSI volume that is not a farm | Required. A farm volume takes no `subPath`: the kubelet's bind drops its submounts. |
 | A kubelet in its own mount namespace (Talos) | Supported: the store is a plain hostPath. Measured on Talos 1.13.9. |
 | `hostUsers: false` | CSI uses a hardlink tree, or refuses on a host-store node. NRI works, composefs and rw included. `storeVolume` and the `store-volume` annotation refuse it. |
-| Build pods: PriorityClasses -2 and -1, `activeDeadlineSeconds`, owner references, `DisruptionTarget` conditions | Required. Native sidecars are not needed. |
+| Build pods: PriorityClasses -2 and -1, `activeDeadlineSeconds`, owner references, `DisruptionTarget` conditions | Required. |
 | The nixkube.nixidae.org/v1alpha1 CRD, Leases and `events.k8s.io/v1` | Required for the NixOS host rollout. |
 | `net.ipv6.bindv6only=0` | Fallback: the metrics listener binds IPv4. |
 

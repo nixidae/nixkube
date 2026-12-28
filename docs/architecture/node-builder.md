@@ -81,35 +81,39 @@ kernel does not take only page cache. To make room for a build, it can also swap
 that did nothing for a while. So the builder makes the room first. It keeps the floor
 really free, and asks the kernel to drop page cache for it and to swap nothing. The page
 cache of the builds goes first, then that of the builder itself, and that of other pods
-last. The builder asks nothing of the node's own services, such as containerd and the
-kubelet. This needs
-Linux 6.9. On an older kernel the builder says so in its log
+last. The node's own services, such as containerd and the kubelet, are not asked. This needs
+Linux 6.9. On an older kernel the log says so
 (`memory_floor_may_swap`), and the kernel chooses.
+
+**The builder itself cannot take memory from other pods.** The right to do so is also the right to
+swap every pod out. So a second container of the pod, `node-memory`, has it. The builder tells that
+container only that the node is short of memory. `node-memory` looks for itself, takes no more than
+what is missing from the floor, and swaps nothing. It runs no build and has no Linux capability.
 
 The builder makes this room while it has no build too, because a build pod may run beside it.
 So the node does not use the memory of the floor for page cache. With a larger floor, your
-pods read more from disk. When a pod reads back at once what it lost, the builder waits
-before it asks the pods again: one second first, then twice as long each time, up to a
+pods read more from disk. When a pod reads back at once what it lost, `node-memory` waits
+before it takes from the pods again: one second first, then twice as long each time, up to a
 minute.
 
 **The kernel swaps only as its last resort while builds run.** A build that writes large files
 needs memory in one piece. To get it, the kernel can swap out other programs, also when
-much memory is free. So the builder changes two settings of the node while a build runs:
+much memory is free. So `node-memory` changes two settings of the node while the builder says that a build runs:
 `vm.swappiness` to 1, and `/sys/kernel/mm/lru_gen/enabled` to 0. The kernel then takes
-page cache for as long as there is enough. The builder writes your values back 30 seconds
-after the last build.
+page cache for as long as there is enough. `node-memory` writes your values back 30 seconds
+after the last build. When the builder is killed, it does so too.
 
 - **They are settings of the whole node.** They count for your own programs too. A program
   that needs more memory than it can have still swaps, and is not ended.
-- **A builder that is killed cannot write your values back.** The next one does, from a file on
+- **A `node-memory` that is killed cannot write your values back.** The next one does, from a file on
   the node. When no other one starts, they stay until the node restarts, or until you set them.
-- **With `vm.swappiness` at 0 on your node, the builder changes neither.**
+- **With `vm.swappiness` at 0 on your node, it changes neither.**
 
 **The builder needs no privilege for this.** A container normally cannot make cgroups, or
 write settings of the node. The NRI plugin makes the container's own cgroup writable. It
-also gives the container four files of the node to write, which keep other programs out of
-swap. It does so only in nixkube's own namespace, for the container that an
-[annotation](../annotations.md) names.
+also gives `node-memory` four files of the node to write, which keep other programs out of
+swap. It does so only in nixkube's own namespace, for the containers that two
+[annotations](../annotations.md) name.
 
 On [the host's store](../node-builders.md#the-store-of-the-host) the container is privileged. Else it has seven
 Linux capabilities, which is less than a container runtime gives by
