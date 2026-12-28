@@ -3,7 +3,7 @@
 - the host finds the output of a build valid, with nothing copied
 - it offers `kvm` where the node has the device and not on the other node. A build that asks for it opens the device, and
   one that does not finds none
-- a `uid-range` build is root over 65536 ids, with a `/sys` and a cgroup of its own
+- a `uid-range` build is root over 65536 ids, with a `/sys` and a cgroup of its own, and sees no cgroup of the node
 - a build sees its own processes alone, and no file of the node or of the pod
 - no build leaves the sandbox: not by `__noChroot`, and not by a client's `sandbox` or `sandbox-paths`, through central or as
   root at the builder's own socket
@@ -11,6 +11,7 @@
 - while a build runs the host's collector leaves its input, and an update starts the next builder, which gives its builds
   other ids
 - a build that fails with directories closed to it leaves nothing, in the build directories or in the host's store
+- a node whose host has another `start-id` gets no builder, until the values agree
 - a builder that is killed leaves no process and no mount of its build, and the next one builds
 """
 
@@ -35,6 +36,8 @@ if TYPE_CHECKING:
 
 NAME: Final = "nixkube-node-builder"
 SELECTOR: Final = "app.kubernetes.io/component=node-builder"
+NODE_SELECTOR: Final = "app.kubernetes.io/component=node"
+BUILDER_LABEL: Final = "nixkube/host-builder"
 NIX: Final = ("env", "NIX_REMOTE=unix:///run/pynixd/pynixd.sock")
 IDS: Final = 65536
 UPDATE_SECONDS: Final = 601
@@ -54,8 +57,9 @@ REPORT: Final = (
     " foreign=$p; fi; done; say processes $foreign;"
     " set -- $(cat /proc/self/uid_map); say ids $3; say inside $1; say outside $2;"
     " test -d /sys/kernel && say sys yes || say sys no;"
-    " mkdir -p cg && mount -t cgroup2 none cg 2> /dev/null && mkdir cg/own 2> /dev/null && say cgroup own"
-    " || say cgroup none;"
+    " if ! { mkdir -p cg && mount -t cgroup2 none cg 2> /dev/null; }; then say cgroup none;"
+    " elif test -e cg/kubepods.slice || test -e cg/kubepods; then say cgroup node;"
+    " elif mkdir cg/own 2> /dev/null; then say cgroup own; else say cgroup closed; fi;"
     " touch f; chown 1000:1000 f 2> /dev/null && say chown yes || say chown no; rm f"
 )
 """The brackets keep the pattern from the command line of the script itself."""
@@ -284,6 +288,37 @@ async def _check_killed(api: kr8s.asyncio.Api, cp: Machine, central: Pod, settin
     return wrong
 
 
+async def _check_ids(api: kr8s.asyncio.Api, vms: Machines) -> None:
+    """Give worker's host another `start-id`, restart its node pod, and put the host back."""
+    cp, worker = vms.cp, vms.worker
+    conf, kept = "/etc/nix/nix.conf", "/etc/nix/nix.conf.kept"
+
+    async def restart_node_pod() -> None:
+        async for pod in api.get("pods", namespace=NAMESPACE, label_selector=NODE_SELECTOR):
+            if isinstance(pod, Pod) and raw(pod)["spec"].get("nodeName") == "worker":
+                await pod.delete()
+
+    async def serves(*, wanted: bool) -> None:
+        async def check() -> tuple[bool, str]:
+            label = raw(await Node.get("worker", api=api))["metadata"]["labels"].get(BUILDER_LABEL)
+            names = [pod.name for pod in await _builders(api, "worker")]
+            return (label == "true") is wanted and bool(names) is wanted, f"the label is {label}, the builders {names}"
+
+        await until(f"worker has {'a' if wanted else 'no'} node builder", check, 240, cp)
+
+    await serves(wanted=True)
+    # A NixOS host's file is a link into its store: a copy with one line more takes its place.
+    await worker.succeed(f"mv {conf} {kept} && cp -L {kept} {conf} && echo 'start-id = 1000000' >> {conf}")
+    try:
+        await restart_node_pod()
+        await serves(wanted=False)
+    finally:
+        await worker.succeed(f"rm {conf} && mv {kept} {conf}")
+    await restart_node_pod()
+    await serves(wanted=True)
+    print("[nixkube] worker had no node builder while its host had another start-id", flush=True)
+
+
 async def test(vms: Machines) -> None:
     cp, settings = vms.cp, vms.settings
     api = await cluster(vms)
@@ -306,5 +341,6 @@ async def test(vms: Machines) -> None:
         wrong += await _check_killed(api, cp, central, settings)
     finally:
         await worker.uncordon()
+    await _check_ids(api, vms)
     if wrong:
         raise MachineError("[cp] " + "\n".join(wrong))

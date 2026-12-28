@@ -154,8 +154,14 @@ let
       "restartPolicy"
     ]
     # In place of `nixkube/userns`: a privileged container needs no user namespace. `nixkube-host-check` in the node pod
-    # sets this label.
-    // lib.optionalAttrs onHost { nodeSelector."nixkube/host" = "nixos"; };
+    # sets these labels.
+    // lib.optionalAttrs onHost {
+      nodeSelector = {
+        "nixkube/host" = "nixos";
+        # Only where the host's Nix counts the ids of a build from the same `start-id`.
+        "nixkube/host-builder" = "true";
+      };
+    };
   # The rendered template holds plain lists, so a named list over one would replace it.
   overName = name: change: map (entry: if entry.name == name then change entry else entry);
   field = name: fieldPath: {
@@ -338,6 +344,14 @@ in
           which the kubelet evicts pods, 10 % of the disk by default, and below that at which the host's store is collected.
         '';
       };
+      startId = lib.mkOption {
+        type = lib.types.int;
+        internal = true;
+        readOnly = true;
+        # The last is Nix's default (`local-settings.hh`), 0x34000000.
+        default = settings.stores.local.nix_config.start_id or nixSettings.start-id or 872415232;
+        description = "The `start-id` these builders use, which `nixkube-host-check` compares with the host's.";
+      };
     };
     volume = {
       size = lib.mkOption {
@@ -392,6 +406,12 @@ in
               (cfg.buildPods.podSettings.stores.local or { })
             ];
           message = "nixkube.nodeBuilders.hostStore.enable refuses enforce_sandbox = false, for these builders, for central and for the build pods: a build outside the sandbox is root on the node, or gives the host's store a path with no signature.";
+        }
+        {
+          assertion =
+            !onHost
+            || (settings.stores.local.require_own_proc or false && settings.stores.local.gc_elsewhere or false);
+          message = "nixkube.nodeBuilders.hostStore.enable refuses require_own_proc = false and gc_elsewhere = false: a build could see the processes of the builder, which holds the cluster's key, or the builder could delete paths that the host uses.";
         }
       ];
     nixkube.pynixd.controller.settings = {

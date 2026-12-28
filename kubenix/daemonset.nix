@@ -120,6 +120,10 @@ in
           "nixkube-host-check"
           "--mode"
           store
+        ]
+        ++ lib.optionals (store == "host" && cfg.nodeBuilders.enable && cfg.nodeBuilders.hostStore.enable) [
+          "--builder-start-id"
+          (toString cfg.nodeBuilders.hostStore.startId)
         ];
         env = lib.mkNamedList {
           KUBE_NODE_NAME.valueFrom.fieldRef.fieldPath = "spec.nodeName";

@@ -147,13 +147,15 @@ set up again.
 - **The builder is privileged.** The sandbox is the only wall around a build, as on a machine with a Nix daemon. A build
   that escapes is root on the node, and on a control-plane node it reaches the whole cluster.
   [What nixkube trusts](architecture/trust.md#a-node-builder-on-the-hosts-store) says whom the host then trusts.
-- **It runs only on nodes whose host runs NixOS**, which have the label `nixkube/host=nixos`. The other nodes get no node
+- **It runs only on nodes whose host runs NixOS**, which have the label `nixkube/host=nixos`, and
+  `nixkube/host-builder=true` from the check of `start-id` below. The other nodes get no node
   builder. When you have such nodes, set `nixkube.buildPods.lastResort = false`.
 - **Builds can use KVM.** On a node whose `/dev/kvm` works, the builder offers `kvm`, and only a build that requires it
   gets the device. So a cluster can run NixOS VM tests. Turn it off with `nixkube.nodeBuilders.hostStore.kvm = false`.
 - **A build can ask for `uid-range`**, and is then root over 65536 user ids of its own. If the host's nix.conf sets
-  `start-id` or `id-count`, set the same values in `nixkube.pynixd.builder.nixConfig.settings`. With other values, the host
-  and the builder can give two builds the same ids.
+  `start-id`, set the same value in `nixkube.pynixd.builder.nixConfig.settings`. With another value, the host and the
+  builder could give two builds the same ids, so that node gets no node builder. The log of the node pod's container
+  `host-check` says why. The node pod looks when it starts: after a change on the host, restart it.
 - **The builder never collects garbage.** The host does, or the node pod with `nixkube.hostStore.gc.enable`. Paths that a
   build uses stay. A node with less than `nixkube.nodeBuilders.hostStore.minFree` MiB free gets no new build.
 - **Build directories are apart from the store**, on the node's disk by default. With `nixkube.nodeBuilders.volume`,

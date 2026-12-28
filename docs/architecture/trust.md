@@ -84,7 +84,9 @@ and writes the store of the node's host. Two things change:
   `nixkube.pynixd.authorizedKeys` still cannot add an unsigned path.
 
 pynixd refuses each build there that would run outside the sandbox, or that would see the processes of the container. The
-manifest does not build when you set `enforce_sandbox = false` for these builders, for central or for the build pods.
+manifest does not build when you set `enforce_sandbox = false` for these builders, for central or for the build pods, or
+`require_own_proc = false` or `gc_elsewhere = false` for these builders. A node whose host counts the user ids of builds
+from another `start-id` gets no such builder.
 
 ## The rights in Kubernetes
 

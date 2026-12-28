@@ -768,6 +768,27 @@ let
         refused =
           nixkube: text:
           lib.any (a: !a.assertion && lib.hasInfix text a.message) (instance nixkube).assertions;
+        # What the host check of the node pod on the host's store gets, or null.
+        startIdOf =
+          nixkube:
+          let
+            commands = lib.concatMap (
+              d: map (c: c.command or [ ]) (d.spec.template.spec.initContainers or [ ])
+            ) (lib.attrValues (resources nixkube));
+            check = lib.findFirst (
+              c:
+              lib.take 3 c == [
+                "nixkube-host-check"
+                "--mode"
+                "host"
+              ]
+            ) (throw "no host check") commands;
+          in
+          if lib.length check == 3 then
+            null
+          else
+            assert lib.elemAt check 3 == "--builder-start-id";
+            lib.elemAt check 4;
       in
       assert main.securityContext == { privileged = true; };
       assert
@@ -779,7 +800,21 @@ let
       assert lib.head main.command == "/nixkube/var/result/bin/tini" && (mountOf "/nixkube").readOnly;
       assert lib.all (m: m.mountPath == "/nix" || !lib.hasPrefix "/nix/" m.mountPath) main.volumeMounts;
       assert config.stores.local.nix_config.build_dir == (mountOf "/build").mountPath + "/nix";
-      assert builder.nodeSelector == { "nixkube/host" = "nixos"; };
+      assert
+        builder.nodeSelector == {
+          "nixkube/host" = "nixos";
+          "nixkube/host-builder" = "true";
+        };
+      # The node pod compares the value that the builder uses, wherever it is set.
+      assert startIdOf { } == "872415232";
+      assert startIdOf { pynixd.builder.nixConfig.settings.start-id = 1000000; } == "1000000";
+      assert
+        startIdOf {
+          pynixd.builder.nixConfig.settings.start-id = 1000000;
+          nodeBuilders.settings.stores.local.nix_config.start_id = 2000000;
+        } == "2000000";
+      assert startIdOf { nodeBuilders.enable = false; } == null;
+      assert startIdOf { nodeBuilders.hostStore.enable = false; } == null;
       assert on.nixkube-node-builder-room.spec.template.spec.nodeSelector == builder.nodeSelector;
       assert config.stores.local.pressure.yield_disk_ms == null;
       assert (templateSettings withVolume.nixkube-node-builder).stores.local.pressure.yield_disk_ms == 2;
@@ -802,6 +837,13 @@ let
       assert refused {
         buildPods.podSettings.stores.local.enforce_sandbox = false;
       } "refuses enforce_sandbox = false";
+      assert refused {
+        nodeBuilders.settings.stores.local.require_own_proc = false;
+      } "refuses require_own_proc = false";
+      assert refused {
+        nodeBuilders.settings.stores.local.gc_elsewhere = false;
+      } "refuses require_own_proc = false";
+      assert !(refused { } "refuses");
       pkgs.runCommand "node-builders-on-host-shape" {
         config = builtins.unsafeDiscardStringContext (builtins.toJSON config);
         passAsFile = [ "config" ];
