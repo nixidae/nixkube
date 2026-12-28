@@ -7,11 +7,15 @@ namespace of its own, so a writable mount shows it its own cgroup and what is be
 of its pod sit on cgroups that the namespace may not write (`nsdelegate`, which systemd mounts the host's with).
 """
 
+import fcntl
+import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 
 import anyio
+import anyio.to_thread
+import structlog
 
 from nri import nri_pb2
 
@@ -50,6 +54,13 @@ SWAP_HOLD: Final = {
 }
 """Where that container writes the node's own settings. The one of the builder's next pod finds the saved ones there too."""
 
+HELD: Final = {
+    "swappiness": (Path("/proc/sys/vm/swappiness"), 1, 200),
+    "lru_gen": (Path("/sys/kernel/mm/lru_gen/enabled"), 0, 7),
+}
+"""Each setting by its name in :data:`SWAP_SAVED`: its file, its value while builds run, and the highest one that the kernel
+takes. As in pynixd's ``builder/swap_hold.py``."""
+
 _saved_lock = anyio.Lock()
 
 
@@ -87,6 +98,42 @@ async def _settings() -> dict[str, str]:
         await in_mount_thread(_mount_saved)
         await anyio.Path(SWAP_SAVED).touch(mode=0o600)
     return {to: at for to, at in SWAP_HOLD.items() if at == SWAP_SAVED or await anyio.Path(at).exists()}
+
+
+def _give_back() -> dict[str, int]:
+    """What it wrote to the node, from :data:`SWAP_SAVED`."""
+    if not Path(SWAP_SAVED).exists():
+        return {}
+    with Path(SWAP_SAVED).open("r+b") as file:
+        fcntl.flock(file, fcntl.LOCK_EX)
+        if not (text := file.read(4096)):
+            return {}
+        try:
+            saved = json.loads(text)
+        except (ValueError, RecursionError):
+            saved = None
+        if not isinstance(saved, dict):
+            raise ValueError(f"{SWAP_SAVED} holds no settings: {text[:200]!r}")  # noqa: TRY004 -- the file's content
+        given = {}
+        for name, (path, held, most) in HELD.items():
+            value = saved.get(name)
+            # Another value than the held one is an administrator's.
+            if type(value) is int and 0 <= value <= most and path.exists() and int(path.read_text(), 0) == held:
+                path.write_text(str(value))
+                given[name] = value
+        file.truncate(0)
+    return given
+
+
+async def give_settings_back() -> None:
+    """Write back what a container of :data:`NODE_MEMORY_ANNOTATION` held and left: one that is killed cannot, and none may
+    follow it on the node.
+
+    It does not ask whether another one runs. One whose builds run finds the values changed at its next step, saves them
+    and holds them again. nixidae/nixidae#2369.
+    """
+    if given := await anyio.to_thread.run_sync(_give_back):
+        structlog.get_logger("nixkube.nri.cgroup").info("node_settings_given_back", settings=given)
 
 
 def _bind(to: str, source: str, *, write: bool) -> nri_pb2.Mount:

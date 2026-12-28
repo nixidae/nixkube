@@ -66,6 +66,7 @@ A container with NRI:
 | `nixkube.nri.mount` | The mounts in a container. |
 | `nixkube.nri.zmq` | The hook in the container that waits for its packages. |
 | `nixkube.nri.cleanup` | Old volumes that it removes. |
+| `nixkube.nri.cgroup` | The node's own memory settings, written back after a [node builder](node-builders.md) that was killed. |
 | `nixkube.nri.registry` | The image registry of the node, for [bundles](bundles.md). |
 | `nixkube.nri.storerequests` | Containers that ask for more store paths. |
 | `nixkube.nri.runner_label` | The label for nodes that can run runner build pods. |

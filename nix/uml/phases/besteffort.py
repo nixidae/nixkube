@@ -7,6 +7,7 @@ a volume of its own (../best-effort.nix).
 - a build that eats memory, first on the node builder and then in a build pod, has nothing swapped out, on a node with swap (without
   the limits this one swaps out only some MiB; pynixd's own test has the clear control)
 - the kernel swaps only as its last resort while a build writes files, and as the node says afterwards, also when the builder is killed
+- and as the node says when the whole builder is killed, and no other one follows on that node
 - a build that writes is held back while the service syncs on another partition of the same disk, and is not without it
 - a build that fills the volume ends, and the builder takes the next one
 
@@ -229,6 +230,43 @@ async def _check_killed(node: _Node) -> None:
     print("[nixkube] a builder that was killed with a build left the node its own settings")
 
 
+async def _check_killed_for_good(node: _Node) -> None:
+    """The node pod gives the node its values back, where no builder follows. nixidae/nixidae#2369."""
+    daemon_set = await DaemonSet.get(NAME, namespace=NAMESPACE, api=node.api)
+    manifest = json.loads(json.dumps(raw(daemon_set)))
+    held = ""
+    async with anyio.create_task_group() as building:
+        building.start_soon(node.build, "orphan", "sleep 20; echo > $out")
+        try:
+            await node.swaps(HELD, 30)
+        except MachineError as error:
+            held = str(error)
+        else:
+            await daemon_set.delete(propagation_policy="Orphan")
+            # Stopped, it cannot write them back at SIGTERM either.
+            pids = [p["pid"] for p in await node.cp.proc.find() if "pynixd-nixkube-node-memory" in p["cmdline"]]
+            for pid in pids:
+                await node.cp.proc.signal(pid, signal.SIGSTOP)
+            await node.builder.delete(grace_period=0)
+            if not pids:
+                held = "no process of node-memory runs"
+    if held:
+        raise MachineError(f"[cp] a builder with a build holds no setting: {held}")
+    try:
+        await node.swaps(NODES_OWN, 60)
+    finally:
+        del manifest["status"]
+        manifest["metadata"] = {
+            name: manifest["metadata"][name]
+            for name in ("name", "namespace", "labels", "annotations")
+            if name in manifest["metadata"]
+        }
+        again = DaemonSet(manifest, api=node.api)
+        await again.create()
+    print("[nixkube] a builder that was killed for good left the node its own settings")
+    await wait_rolled_out(again, node.cp)
+
+
 async def _limit(node: _Node) -> str:
     """`io.max` of the builds: a number of bytes, or `max` for none."""
     said = await node.cp.files.read_text(f"{node.builds}/io.max")
@@ -348,7 +386,7 @@ async def test(vms: Machines) -> None:
     if any(one in log for one in off):
         raise MachineError(f"[cp] the builder cannot move a limit:\n{log[-4000:]}")
     failed = []
-    for check in (_check_cpu, _check_memory, _check_disk, _check_full, _check_killed):
+    for check in (_check_cpu, _check_memory, _check_disk, _check_full, _check_killed, _check_killed_for_good):
         try:
             await check(node)
         except MachineError as error:

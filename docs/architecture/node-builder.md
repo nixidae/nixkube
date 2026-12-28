@@ -106,7 +106,8 @@ after the last build. When the builder is killed, it does so too.
 - **They are settings of the whole node.** They count for your own programs too. A program
   that needs more memory than it can have still swaps, and is not ended.
 - **A `node-memory` that is killed cannot write your values back.** The next one does, from a file on
-  the node. When no other one starts, they stay until the node restarts, or until you set them.
+  the node. When no other one starts, the node pod does, as soon as the container is removed. Do not remove
+  nixkube from a node while a build runs there: nothing is left to do it.
 - **With `vm.swappiness` at 0 on your node, it changes neither.**
 
 **The builder needs no privilege for this.** A container normally cannot make cgroups, or

@@ -102,6 +102,7 @@ from .cgroup import (
     DELEGATE_ANNOTATION,
     NODE_MEMORY_ANNOTATION,
     delegation_mounts,
+    give_settings_back,
     names,
     node_memory_mounts,
 )
@@ -666,6 +667,14 @@ class NriPlugin(NriPluginBase):
         # Cleanup stale hardlink farm volumes when container is removed
         if event.event == nri_pb2.Event.REMOVE_CONTAINER:
             self.store_requests.disarm(event.container.id)
+            if names(
+                NODE_MEMORY_ANNOTATION,
+                event.pod.annotations,
+                event.container.name,
+                namespace=event.pod.namespace,
+                own_namespace=NAMESPACE,
+            ):
+                detach(self.tasks, give_settings_back, name="node-settings")
             schedule_garbage_collection(
                 self.tasks,
                 self.cri_socket,
@@ -699,6 +708,7 @@ class NriPlugin(NriPluginBase):
         if req is not None and req.more:
             return
         self.sync_pods.clear()
+        detach(self.tasks, give_settings_back, name="node-settings")
         schedule_garbage_collection(self.tasks, self.cri_socket, building=self.zmq_server.pending_builds)
 
     def _rearm_store_requests(self, containers: Any) -> None:
