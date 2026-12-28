@@ -15,6 +15,8 @@
 - a builder that is killed leaves no process and no mount of its build, and the next one builds
 - the builds run below a unit of the node, and keep their limits over a daemon-reload. One without memory ends alone. With
   the unit stopped, they end, their client hears of it, and the builder does not start
+- the host's collector and the node pod's leave the input and the unfinished output of a build, take what is dead, and no
+  build beside them loses a path
 - a build that each open builder failed for a full disk ends at once, with the builder's error, also beside a cordoned one
 """
 
@@ -51,6 +53,8 @@ tells its build by it."""
 KILL_SECONDS: Final = 307
 BEHIND_SECONDS: Final = 611
 HUNGRY_SECONDS: Final = 613
+COLLECT_SECONDS: Final = 617
+BUILDS_BESIDE: Final = 12
 FAILS_SECONDS: Final = 90
 CGROUPS: Final = "/sys/fs/cgroup"
 UNIT: Final = "nixkube-builds.service"
@@ -60,6 +64,7 @@ SCHEMA: Final = "PynixdSchema"
 HIDDEN: Final = "/root/hidden-from-the-builder"
 """A root of the host outside its store, as `/run/current-system` and each `result` link are."""
 REPORT: Final = (
+    "type grep > /dev/null || { echo no grep, no report; exit 1; };"
     "say() { echo $1=$2; echo $1=$2 >> $out; };"
     " if (exec 3<>/dev/kvm) 2> /dev/null; then say kvm open; elif test -e /dev/kvm; then say kvm refused;"
     " else say kvm absent; fi;"
@@ -521,6 +526,77 @@ async def _builds(vm: Machine, pid: int) -> bool:
     return " /build " in await vm.files.read_text(f"/proc/{pid}/mountinfo")
 
 
+async def _node_pod(api: kr8s.asyncio.Api, node: str) -> Pod:
+    async for pod in api.get("pods", namespace=NAMESPACE, label_selector=NODE_SELECTOR):
+        if isinstance(pod, Pod) and raw(pod)["spec"].get("nodeName") == node:
+            return pod
+    raise MachineError(f"[{node}] no node pod")
+
+
+async def _check_collections(api: kr8s.asyncio.Api, cp: Machine, central: Pod, settings: Settings) -> list[str]:
+    """Collect the node's store while the builder writes there: with the host's Nix, and with the node pod's pynixd."""
+    wrong: list[str] = []
+    node = await _node_pod(api, "cp")
+
+    async def by_host() -> str:
+        return (await cp.succeed("nix-store --gc 2>&1", timeout=300)).stdout
+
+    async def by_pod() -> str:
+        done = await node.exec(["sh", "-c", "pynixd gc --execute --socket $PYNIXD_UNIX_PATH"], container="nix-node")
+        return done.stdout.decode()
+
+    collectors = {"the host's Nix": by_host, "the node pod's pynixd": by_pod}
+
+    async def built(script: str, text: str) -> str | None:
+        """What is wrong with a build of *script* whose input holds *text*."""
+        needs = f'input = builtins.toFile "held" "{text}";'
+        code, said = await _build(central, _expression(settings, script, needs))
+        return f"ended with {code}: {said[-1000:]}" if code or f"read {text}" not in said else None
+
+    held = f"mkdir $out; cat $input > $out/first; sleep {COLLECT_SECONDS}; cat $input > $out/second;"
+    held += " cmp $out/first $out/second && echo read $(cat $out/second)"
+
+    async def hold(ends: list[str | None]) -> None:
+        ends.append(await built(held, f"held {secrets.token_hex(6)}"))
+
+    for name, collect in collectors.items():
+        ends: list[str | None] = []
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(hold, ends)
+            await _running(cp, COLLECT_SECONDS)
+            await cp.files.write_text("/tmp/dead", secrets.token_hex(6))
+            dead = (await cp.succeed("nix-store --add /tmp/dead")).stdout.strip()
+            said = await collect()
+            print(f"[nixkube] {name} collects beside a build: {said[-300:]}", flush=True)
+            if await cp.files.exists(dead):
+                wrong.append(
+                    f"{name} kept {dead}, which nothing holds, so its collection proves nothing: {said[-500:]}"
+                )
+            for pid in await sleepers(cp, COLLECT_SECONDS):
+                await cp.proc.signal(pid, signal.SIGTERM)
+        wrong += [f"the build beside a collection of {name} {end}" for end in ends if end]
+
+    rounds = dict.fromkeys(collectors, 0)
+
+    async def again(name: str) -> None:
+        while True:
+            await collectors[name]()
+            rounds[name] += 1
+
+    async with anyio.create_task_group() as tg:
+        for name in collectors:
+            tg.start_soon(again, name)
+        for _ in range(BUILDS_BESIDE):
+            text = f"beside {secrets.token_hex(6)}"
+            if (end := await built("mkdir $out; cat $input > $out/text; echo read $(cat $out/text)", text)) is not None:
+                wrong.append(f"a build beside collections without a pause {end}")
+        tg.cancel_scope.cancel()
+    print(f"[nixkube] {BUILDS_BESIDE} builds beside collections: {rounds}", flush=True)
+    if not all(rounds.values()):
+        wrong.append(f"a collector did not end one collection beside the builds: {rounds}")
+    return wrong
+
+
 async def _full_disk(vm: Machine, *, full: bool) -> None:
     """Put a build directory of 4 MiB over that of the builder on *vm*, or take it away."""
     # Not the container's first process: pynixd builds in a mount namespace of its own.
@@ -582,6 +658,7 @@ async def test(vms: Machines) -> None:
         wrong += await _check_killed(api, cp, central, settings)
         await _check_schema(api, cp, central)
         wrong += await _check_behind(api, cp, central, settings)
+        wrong += await _check_collections(api, cp, central, settings)
     finally:
         await worker.uncordon()
     await _check_ids(api, vms)

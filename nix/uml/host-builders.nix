@@ -3,8 +3,20 @@
 # Node builders on the store of their host (phases/hostbuilders.py). nixidae/nixidae#2310.
 {
   nixkube = {
-    hostStore.enable = true;
-    node.storeServer = "pynixd-daemonless";
+    hostStore = {
+      enable = true;
+      gc.enable = true;
+    };
+    node = {
+      storeServer = "pynixd-daemonless";
+      # Any use of the disk is over this target, and age then protects no path: a pass takes all that is dead, as one on
+      # a full disk does. The test starts each pass.
+      pynixd.settings.stores.local = {
+        gc_allow_execute = true;
+        gc_max_age = 14 * 24 * 3600;
+        gc_target_usage = 0.00001;
+      };
+    };
     nodeBuilders = {
       enable = true;
       # The control plane's guest has about 1.9 GiB available. With less than 1 GiB of room, one build runs at a time,
