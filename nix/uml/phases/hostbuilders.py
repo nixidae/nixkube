@@ -520,15 +520,16 @@ async def _check_behind(api: kr8s.asyncio.Api, cp: Machine, central: Pod, settin
         await wait_rolled_out(await DaemonSet.get(NAME, namespace=NAMESPACE, api=api), cp)
 
         async def told() -> tuple[bool, str]:
-            return bool(ended), "its client waits"
+            return bool(ended or await sleepers(cp, BEHIND_SECONDS)), "its client waits, and no build runs"
 
-        # The builder says that the build was killed, or the cgroup goes first and the builder can start no other.
-        # Neither may leave the client waiting beside a cordoned node. nixidae/nixidae#2343.
-        await until("the client hears of the build under the stop of the unit", told, FAILS_SECONDS, cp)
+        # The builder says that the build was killed, or its connection ends first. Then the build waits for the
+        # builder and starts again on it. The client may not wait for nothing beside a cordoned node:
+        # nixidae/nixidae#2343.
+        await until("the build under the stop of the unit ends or runs again", told, FAILS_SECONDS, cp)
         for seconds in (BEHIND_SECONDS, HUNGRY_SECONDS):
             await _clients_leave(cp, seconds)
         tg.cancel_scope.cancel()
-    print(f"[nixkube] the build under the stop of the unit: {ended}", flush=True)
+    print(f"[nixkube] the build under the stop of the unit: {ended or 'started again'}", flush=True)
     wrong += _expect("after the unit came back", await _report(central, settings), PLAIN)
     await _holder_dies(api, cp)
     return wrong + _expect("after the unit's process died", await _report(central, settings), PLAIN)
