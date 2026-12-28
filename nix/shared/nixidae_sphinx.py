@@ -192,6 +192,7 @@ def setup(app: Sphinx) -> dict[str, object]:  # The metadata Sphinx reads: bools
     app.setup_extension("nixidae_api")
     app.setup_extension("nixidae_reference")
     app.setup_extension("nixidae_recording")
+    app.setup_extension("nixidae_sidebar")
     app.add_css_file("nixidae.css")
     app.add_js_file("nixidae.js")
     return {"parallel_read_safe": True, "parallel_write_safe": True}
