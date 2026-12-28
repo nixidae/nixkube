@@ -60,25 +60,33 @@ class Declaration:
 
 
 @dataclass(frozen=True, slots=True)
+class Value:
+    """A default or an example: Nix code, or prose from ``lib.literalMD``."""
+
+    text: str
+    markdown: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class NixOption:
     name: str
     type: str
     description: str
-    default: str | None
-    example: str | None
+    default: Value | None
+    example: Value | None
     declarations: tuple[Declaration, ...]
     read_only: bool
     visible: bool
     internal: bool
 
 
-def _literal(value: object) -> str | None:
-    """A default or example as Nix text. The module system renders most already."""
+def _value(value: object) -> Value | None:
+    """A default or example. The module system renders most as Nix text already."""
     if value is None:
         return None
     if isinstance(value, dict) and value.get("_type") in {"literalExpression", "literalMD"}:
-        return str(value["text"])
-    return json.dumps(value)
+        return Value(str(value["text"]), markdown=value["_type"] == "literalMD")
+    return Value(json.dumps(value))
 
 
 def _declaration(path: str, root: str, repo_path: str) -> Declaration:
@@ -101,8 +109,8 @@ def parse(document: dict[str, object]) -> list[NixOption]:  # The JSON the Nix f
             name=entry["name"],
             type=entry.get("type", ""),
             description=entry.get("description") or "",
-            default=_literal(entry.get("default")),
-            example=_literal(entry.get("example")),
+            default=_value(entry.get("default")),
+            example=_value(entry.get("example")),
             declarations=tuple(_declaration(str(d), root, repo_path) for d in entry.get("declarations", [])),
             read_only=bool(entry.get("readOnly")),
             visible=entry.get("visible", True) is True,
@@ -169,7 +177,30 @@ class NixOptionDirective(ObjectDescription[str]):
     def transform_content(self, content_node: addnodes.desc_content) -> None:
         option = self.known.get(self.arguments[0])
         if option is not None:
-            content_node += _fields(option)
+            content_node += self._fields(option)
+
+    def _shown(self, value: Value) -> list[Node]:
+        return self.parse_text_to_nodes(value.text) if value.markdown else [_code(value.text)]
+
+    def _fields(self, option: NixOption) -> nodes.field_list:
+        fields = nodes.field_list(classes=["nix-option-fields"])
+        kind = nodes.paragraph(text=option.type + (" (read only)" if option.read_only else ""))
+        fields += _field("Type", kind)
+        if option.default is not None:
+            fields += _field("Default", *self._shown(option.default))
+        if option.example is not None:
+            fields += _field("Example", *self._shown(option.example))
+        if option.declarations:
+            where = nodes.paragraph()
+            for index, declaration in enumerate(option.declarations):
+                if index:
+                    where += nodes.Text(", ")
+                if declaration.url:
+                    where += nodes.reference(declaration.label, declaration.label, refuri=declaration.url)
+                else:
+                    where += nodes.literal(declaration.label, declaration.label)
+            fields += _field("Declared in", where)
+        return fields
 
 
 def _hidden(option: NixOption) -> bool:
@@ -194,27 +225,6 @@ def _code(value: str) -> Node:
     paragraph = nodes.paragraph()
     paragraph += nodes.literal(value, value)
     return paragraph
-
-
-def _fields(option: NixOption) -> nodes.field_list:
-    fields = nodes.field_list(classes=["nix-option-fields"])
-    kind = nodes.paragraph(text=option.type + (" (read only)" if option.read_only else ""))
-    fields += _field("Type", kind)
-    if option.default is not None:
-        fields += _field("Default", _code(option.default))
-    if option.example is not None:
-        fields += _field("Example", _code(option.example))
-    if option.declarations:
-        where = nodes.paragraph()
-        for index, declaration in enumerate(option.declarations):
-            if index:
-                where += nodes.Text(", ")
-            if declaration.url:
-                where += nodes.reference(declaration.label, declaration.label, refuri=declaration.url)
-            else:
-                where += nodes.literal(declaration.label, declaration.label)
-        fields += _field("Declared in", where)
-    return fields
 
 
 class NixOptionsDirective(SphinxDirective):
