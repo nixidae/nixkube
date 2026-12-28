@@ -437,9 +437,11 @@ async def _holder_dies(api: kr8s.asyncio.Api, cp: Machine) -> None:
         await cp.proc.signal(int(pid), signal.SIGKILL)
 
     async def again() -> tuple[bool, str]:
-        if not await cp.files.exists(f"{CGROUPS}/builds.slice/{UNIT}"):
-            return False, "the unit has no cgroup"
-        found = await _pynixd_cgroups(cp)
+        # One call: systemd can remove the directory between a check and a read.
+        try:
+            found = await _pynixd_cgroups(cp)
+        except MachineError as error:
+            return False, str(error)
         return bool(found) and not found & was, f"cgroups of pynixd: {was} before, {found} now"
 
     await until("the builder has a new cgroup after the unit's process died", again, 240, cp)
