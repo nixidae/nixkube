@@ -23,12 +23,17 @@
 src: final: prev:
 let
   inherit (prev) lib;
-  dependencies = lib.makeScope final.newScope (
-    import "${src}/packaging/dependencies.nix" {
-      pkgs = final;
-      inherit (final) stdenv;
-    }
-  );
+  dependencies =
+    (lib.makeScope final.newScope (
+      import "${src}/packaging/dependencies.nix" {
+        pkgs = final;
+        inherit (final) stdenv;
+      }
+    )).overrideScope
+      # Master makes boost 1.93 from nixpkgs' generic.nix and adds a patch to
+      # the source. A nixpkgs that has 1.93 adds that patch itself, and a
+      # second time it does not apply.
+      (_: _: lib.optionalAttrs (final ? boost193) { inherit (final) boost193; });
   release = lib.fileContents "${src}/.version";
   components =
     (lib.makeScope dependencies.newScope (
