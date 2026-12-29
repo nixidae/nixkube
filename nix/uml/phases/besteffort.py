@@ -181,7 +181,10 @@ async def _check_memory(node: _Node) -> None:
     await node.cp.succeed(f"systemd-run --unit={UNIT}-idle /bin/sh -c '{idle}'")
     await node.cp.succeed(f"systemd-run --unit={UNIT} /bin/sh -c '{reads}'")
     await anyio.sleep(10)
-    before = await node.swapped_out()
+    idle_taken = await _taken_from_pods(node)
+    await anyio.sleep(5)
+    idle_taken = await _taken_from_pods(node) - idle_taken
+    before, taken = await node.swapped_out(), await _taken_from_pods(node)
     code, said = await node.build(
         "eats", "(head -c 3000m /dev/zero; sleep 60) | tail -c 3000m > /dev/null; echo > $out"
     )
@@ -198,18 +201,27 @@ async def _check_memory(node: _Node) -> None:
         else:
             held = ""
     await anyio.sleep(5)
-    swapped = await node.swapped_out() - before
+    swapped, taken = await node.swapped_out() - before, await _taken_from_pods(node) - taken
     for unit in (UNIT, f"{UNIT}-idle"):
         await node.cp.units.stop(unit, wait=120)
     await node.cp.succeed("swapoff -a")
     print(
         f"[nixkube] a build that eats ended with {code}, one on tmpfs with {tmpfs}; {swapped} MiB of other work swapped out"
     )
+    print(f"[nixkube] node-memory took {idle_taken} MiB from the pods in 5 s with no build, and {taken} MiB while they ran")
+    if idle_taken:
+        raise MachineError(f"[cp] pods lost {idle_taken} MiB of page cache with no build")
     if swapped:
         raise MachineError(f"[cp] builds had {swapped} MiB of other work swapped out:\n{said}")
     if held:
         raise MachineError(f"[cp] the kernel may swap while a build writes files: {held}")
     await node.swaps(NODES_OWN, 60)
+
+
+async def _taken_from_pods(node: _Node) -> int:
+    """What requests to free memory took from all pods, the builder among them, in MiB. nixidae/nixidae#2408."""
+    said = await node.cp.files.read_text("/sys/fs/cgroup/kubepods.slice/memory.stat")
+    return int(dict(line.split() for line in said.splitlines())["pgsteal_proactive"]) * 4096 >> 20
 
 
 async def _check_killed(node: _Node) -> None:

@@ -304,7 +304,7 @@ async def _check_node_memory(api: kr8s.asyncio.Api) -> None:
         raise MachineError(f"[cp] {NODE_MEMORY} has other rights than four files:\n{said}")
     if "machine_memory_on" not in log or "memory_floor_may_swap" in log:
         raise MachineError(f"[cp] {NODE_MEMORY} frees nothing:\n{log[-3000:]}")
-    # The builder asks for the page cache of the pods whenever the node is short of the floor.
+    # The builder says here that builds run, and that the node is short of the floor while they do.
     if "machine_memory_unheard" in (builder := await pod_logs(pod, "pynixd")):
         raise MachineError(f"[cp] the builder does not reach {NODE_MEMORY}:\n{builder[-3000:]}")
 

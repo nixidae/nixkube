@@ -90,11 +90,15 @@ swap every pod out. So a second container of the pod, `node-memory`, has it. The
 container only that the node is short of memory. `node-memory` looks for itself, takes no more than
 what is missing from the floor, and swaps nothing. It runs no build and has no Linux capability.
 
-The builder makes this room while it has no build too, because a build pod may run beside it.
-So the node does not use the memory of the floor for page cache. With a larger floor, your
-pods read more from disk. When a pod reads back at once what it lost, `node-memory` waits
-before it takes from the pods again: one second first, then twice as long each time, up to a
-minute.
+**Other pods lose page cache only for builds.** They give it up while a build of the builder runs, and for 30 seconds after
+the last one. Then a larger floor makes your pods read more from disk. A build in a build pod gets no such help: there the
+kernel makes room, as for any pod. Two rules limit what your pods lose:
+
+- *The builder first.* While the builder itself holds more than 768 MiB of page cache, it gives only its own.
+- *In use, or nothing left.* When pods read back what they lost, or have less than what is missing, `node-memory` waits
+  before it takes from them again: one second first, then twice as long each time, up to a minute. After each wait it takes at most 512 MiB, and watches for as long again whether
+  that comes back. So on a node where the floor can never be free, such as one where a driver holds most of the memory, your
+  pods can lose their page cache about once a minute while builds run.
 
 **The kernel swaps only as its last resort while builds run.** A build that writes large files
 needs memory in one piece. To get it, the kernel can swap out other programs, also when
