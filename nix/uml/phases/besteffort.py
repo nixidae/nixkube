@@ -208,7 +208,9 @@ async def _check_memory(node: _Node) -> None:
     print(
         f"[nixkube] a build that eats ended with {code}, one on tmpfs with {tmpfs}; {swapped} MiB of other work swapped out"
     )
-    print(f"[nixkube] node-memory took {idle_taken} MiB from the pods in 5 s with no build, and {taken} MiB while they ran")
+    print(
+        f"[nixkube] node-memory took {idle_taken} MiB from the pods in 5 s with no build, and {taken} MiB while they ran"
+    )
     if idle_taken:
         raise MachineError(f"[cp] pods lost {idle_taken} MiB of page cache with no build")
     if swapped:
