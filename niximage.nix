@@ -14,6 +14,8 @@
 rec {
   server = "ghcr.io";
   repo = "${server}/nixidae/nixkube";
+  # nixpkgs adds `+N` for its own patches, and an image tag holds no `+`.
+  nixTag = nix: lib.replaceStrings [ "+" ] [ "_" ] nix.version;
 
   images = lib.genAttrs [ "aarch64-linux" "x86_64-linux" ] (
     system:
@@ -92,7 +94,7 @@ rec {
     in
     n2c.buildImage {
       name = "${repo}/nix";
-      tag = "${nixkubeVersion}-${sysPkgs.nix.version}-${sysPkgs.stdenv.hostPlatform.system}";
+      tag = "${nixkubeVersion}-${nixTag sysPkgs.nix}-${sysPkgs.stdenv.hostPlatform.system}";
       arch = sysPkgs.go.GOARCH;
 
       layers = chain;
@@ -271,7 +273,7 @@ rec {
       ''
         regctl registry login -u="$REPO_USERNAME" -p="$REPO_TOKEN" ${server} >&2
         digest="$(regctl image digest ${bothRef})"
-        version=${repo}/nix:${nixkubeVersion}-${pkgs.nix.version}
+        version=${repo}/nix:${nixkubeVersion}-${nixTag pkgs.nix}
         if have="$(regctl image digest "$version" 2>/dev/null)"; then
           if [ "$have" != "$digest" ]; then
             echo "$version is $have, and this release is $digest." >&2
