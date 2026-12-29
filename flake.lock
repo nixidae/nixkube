@@ -3,11 +3,11 @@
     "nixidae": {
       "flake": false,
       "locked": {
-        "lastModified": 1798573885,
-        "narHash": "sha256-PAGvDeyclXGhvuoPwo1tB1uIARy7QqX7HcV1nz7iY60=",
+        "lastModified": 1798583174,
+        "narHash": "sha256-hPS2UkVOmqhpo4etSRUypJvQJ0CaMnrnC7x/BWEe38Y=",
         "owner": "nixidae",
         "repo": "nixidae",
-        "rev": "1781b7596d4cb3dc80b134bf38101ea7ade1e1aa",
+        "rev": "b96e6ad9a697729460586ddfab660c88f076f2a9",
         "type": "github"
       },
       "original": {
@@ -18,11 +18,11 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1791336361,
-        "narHash": "sha256-o9ZUW4SlEAvFPIyJWnqChhOT/VHpHg8TAvEgmqK1fSI=",
+        "lastModified": 1798438598,
+        "narHash": "sha256-qbAXRZVJl54Pgk4ol2w2Ka0a+jkJB8TfFTIQmeBt7Vc=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "7dd199b0e2993e37b4775ed66b1c291699608c9f",
+        "rev": "f4b8fa8a823ecf1d03837dc35ddc407cd65b441e",
         "type": "github"
       },
       "original": {
