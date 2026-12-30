@@ -3,11 +3,11 @@
     "nixidae": {
       "flake": false,
       "locked": {
-        "lastModified": 1798652099,
-        "narHash": "sha256-Q/DUDRyAtxKn5gcudgzjFiYjxKRbc60wypITwiJFf3E=",
+        "lastModified": 1798655365,
+        "narHash": "sha256-3f1Nn41ShXnUBkQ2U+hUIIRHObRxOJv2AeAIb031mPw=",
         "owner": "nixidae",
         "repo": "nixidae",
-        "rev": "b01bf22297e9d0f5b1ebf44c0168c26a33ef3254",
+        "rev": "322f8b7f66d4bb7401a9de30596c30d62d268163",
         "type": "github"
       },
       "original": {
