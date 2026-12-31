@@ -59,7 +59,7 @@ it [its own cgroup to write](annotations.md), so it can limit its builds. A seco
 - **Build pods come last.** With node builders on, a build pod gets only what no node builder can build
   (`nixkube.buildPods.lastResort`). A build waits for a busy node builder. In a pod it would take memory that your
   pods use but did not request. When your pods leave builds no memory on any node for 10 minutes, waiting builds get
-  pods. Set the option to `false` while only some nodes have a node builder.
+  pods. The same holds when nodes are short of disk, or when node builders send no figures. Set the option to `false` while only some nodes have a node builder.
 - **Build pods stay in their size.** With node builders on, the memory request of a build
   pod is also its limit (`nixkube.buildPods.limitMemory`). A build that reaches it starts
   again in a pod of twice the size. At `nixkube.buildPods.memoryBytes` it fails. Set that
