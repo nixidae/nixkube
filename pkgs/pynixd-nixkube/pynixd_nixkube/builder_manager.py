@@ -18,6 +18,7 @@ import structlog
 from kr8s.asyncio.objects import APIObject, Job, Node, Pod, PodTemplate, new_class
 from pynixd.build_queue import QueuedBuild
 from pynixd.config import SSHSubprocessStoreSpec
+from pynixd.exceptions import StoreUnreachable
 from pynixd.serde import StoreId
 from pynixd.store import SSHSubprocessStore, Store
 
@@ -298,6 +299,18 @@ def _builder_store(store_id: str, found: Store) -> SSHSubprocessStore:
     if not isinstance(found, SSHSubprocessStore):
         raise RuntimeError(f"builder store {store_id} is {type(found).__name__}, not SSHSubprocessStore")
     return found
+
+
+async def _until_probed(store: SSHSubprocessStore) -> None:
+    """Wait until *store* has said what it builds. It may refuse connections for a while after its pod starts."""
+    while True:
+        try:
+            await store.probe()
+        except StoreUnreachable as error:
+            log.debug("probe_not_answered_yet", store_id=store.store_id, error=str(error))
+            await anyio.sleep(1)
+        else:
+            return
 
 
 def _job_doc(job: Job) -> JobDoc:
@@ -866,7 +879,7 @@ class BuilderManager:
 
             try:
                 with anyio.fail_after(max(deadline - anyio.current_time(), 0.0)):
-                    await store._probe_event.wait()
+                    await _until_probed(store)
             except TimeoutError:
                 log.warning(
                     "probe_no_answer",

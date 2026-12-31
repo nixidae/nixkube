@@ -10,9 +10,12 @@ import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, cast
 
+import anyio
 import pytest
 from kr8s.asyncio.objects import Job
+from pynixd.exceptions import StoreUnreachable
 from pynixd.store import SSHSubprocessStore
+from pynixd.store.scheduled import ProbeState
 
 from pynixd_nixkube.builder_manager import (
     _BACKOFF_BASE_SECONDS,
@@ -292,10 +295,21 @@ def test_the_known_hosts_file_is_the_mounted_configmap() -> None:
 class _FakeStore(SSHSubprocessStore):
     """A real SSH store with a feature matrix a test can set."""
 
-    def __init__(self, features: dict[str, set[str]] | None = None) -> None:
+    def __init__(self, features: dict[str, set[str]] | None = None, refusals: int = 0) -> None:
         super().__init__(BuilderManager._builder_store_spec("builder-nixkube-builder-probe1", "10.0.0.1"))
         if features is not None:
             self.feature_matrix = features
+        self.answers = features is not None
+        self.refusals = refusals
+
+    async def answer_handshake(self) -> None:
+        if self.refusals:
+            self.refusals -= 1
+            raise StoreUnreachable("ConnectionRefusedError")
+        if not self.answers:
+            await anyio.sleep_forever()
+        # A builder's pynixd names what it builds in the handshake, so no probe build follows.
+        self.probe_attempt.end(ProbeState.PROBED)
 
 
 class _FakeServer:
@@ -389,28 +403,25 @@ async def test_a_probe_waits_the_builder_budget_then_gives_up(monkeypatch: pytes
 
 @pytest.mark.asyncio
 async def test_a_probe_that_registers_but_never_answers_lets_go(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The `_probe_event.wait()` that had no timeout.
-
-    A store that registered and never answered held this coroutine open, so
-    the `finally` never ran, the probe Job leaked pinned to a node, and
-    `_pending_probes` blocked every later probe of that node.
-    """
+    """With no limit, a store that never answers keeps the probe's Job on its node, and `_pending_probes` then blocks
+    every later probe of that node."""
     m = manager(startup_timeout=0.3)
     store = _FakeStore()
     monkeypatch.setattr(m, "server", _FakeServer({"builder-nixkube-builder-probe1": store}))
 
     _created, deleted = await _probe_run(m, monkeypatch)
 
-    assert not store._probe_event.is_set()
+    assert store.probe_attempt.state != ProbeState.PROBED
     assert "node-1" not in m._pending_probes
     assert deleted == ["job:nixkube-builder-probe1"]
 
 
 @pytest.mark.asyncio
-async def test_a_probe_that_answers_labels_the_node(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("refusals", [0, 1])
+async def test_a_probe_that_answers_labels_the_node(monkeypatch: pytest.MonkeyPatch, refusals: int) -> None:
+    """Also when the pod refuses the first connection: it runs before its sshd listens."""
     m = manager(startup_timeout=5.0)
-    store = _FakeStore(features={SYSTEM: {"big-parallel"}})
-    store._probe_event.set()
+    store = _FakeStore(features={SYSTEM: {"big-parallel"}}, refusals=refusals)
     monkeypatch.setattr(m, "server", _FakeServer({"builder-nixkube-builder-probe1": store}))
 
     labelled: list[tuple[str, str, dict[str, set[str]]]] = []
