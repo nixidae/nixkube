@@ -262,7 +262,12 @@ async def _clients_leave(cp: Machine, seconds: int) -> None:
     clients = [p for p in await cp.proc.find() if "nix-build" in p["cmdline"] and f"sleep {seconds};" in p["cmdline"]]
     print(f"[nixkube] clients that still wait for the build of {seconds} s: {len(clients)}", flush=True)
     for client in clients:
-        await cp.proc.signal(client["pid"], signal.SIGTERM)
+        try:
+            await cp.proc.signal(client["pid"], signal.SIGTERM)
+        except MachineError:
+            # It can end between the look and the signal.
+            if client["pid"] in {p["pid"] for p in await cp.proc.find()}:
+                raise
 
 
 async def _check_update(api: kr8s.asyncio.Api, cp: Machine, central: Pod, settings: Settings) -> list[str]:
