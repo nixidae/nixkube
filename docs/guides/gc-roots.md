@@ -34,6 +34,22 @@ pynixd keeps each path, and everything that the path needs, until you remove it
 from the list or delete the object. Always write the whole list. One program
 writes one object.
 
+A program that writes objects needs a role of its own. nixkube brings none: the
+ClusterRole `nixkube-gc-roots` is for pynixd, and only reads the objects and writes
+their status. Bind this one to the program's ServiceAccount:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gc-root-writer
+  namespace: runners
+rules:
+  - apiGroups: [nixkube.nixidae.org]
+    resources: [pynixdgcroots]
+    verbs: [get, list, watch, create, patch, delete]
+```
+
 To delete the root together with another object, set an `ownerReference`. The
 owner must be in the same namespace, or have none.
 
