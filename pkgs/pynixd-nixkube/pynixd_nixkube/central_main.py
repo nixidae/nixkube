@@ -9,10 +9,12 @@ from pynixd.instance import Server
 from pynixd.serde import StoreId
 from pynixd.serving import serving
 from pynixd.store import Store
+from pynixd.store.engine_store import EngineStore
 
 from .builder_manager import BuilderManager
 from .central_store import LOCAL, central_local_spec
 from .config import NixkubeCentralSettings
+from .gc_roots import GCRoots
 from .setup import configure_logging, install_nss
 
 log = structlog.get_logger(__name__)
@@ -34,10 +36,17 @@ async def _main() -> None:
     pynixd_settings.stores[str(LOCAL)] = central_local_spec(pynixd_settings)
     stores: dict[StoreId, Store] = pynixd_settings.to_stores()
 
+    local = stores[LOCAL]
+    if not isinstance(local, EngineStore):
+        raise TypeError(f"central manages its store, and {LOCAL} is a {type(local).__name__}")
+    # Before the server starts: a client that came first could collect what only an object names.
+    gc_roots = GCRoots(local.engine, [name for name in settings.gc_root_namespaces.split(",") if name])
+
     server = Server(stores=stores, settings=pynixd_settings)
 
     # `serving`, not a bare `async with server`: SIGTERM then closes the server, and a rollout ends builds cleanly.
     async with serving(server) as stop, contextlib.AsyncExitStack() as stack:
+        await stack.enter_async_context(gc_roots.running())
         # A stack, because the manager is conditional and its lifetime is a
         # block.
         if settings.kube_namespace:

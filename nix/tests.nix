@@ -124,6 +124,8 @@ in
     env = {
       FAKE_NSS = "${pkgs.pynixd-nixkube.fakeNss}";
       CA_CERTS = "${pkgs.dockerTools.caCertificates}";
+      # `test_gc_roots.py` opens a store: pynixd asks Nix for its version and its settings.
+      NIX_BIN = lib.getExe pkgs.nix;
     };
   };
 

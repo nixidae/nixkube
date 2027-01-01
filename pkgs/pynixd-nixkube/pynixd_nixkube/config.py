@@ -9,6 +9,8 @@ class NixkubeCentralSettings(BaseSettings):
     builder_min: int = 1
     idle_timeout: int = 300
     systems: str = "x86_64-linux"
+    # The namespaces whose PynixdGCRoot objects hold paths, with a comma between two.
+    gc_root_namespaces: str = ""
     # Seconds a builder may take to become Ready before the manager gives up
     # on it. A warm node reaches Ready in 20 to 30 seconds; this is 10 minutes
     # so a cold image pull on a slow node still clears it.

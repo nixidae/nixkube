@@ -157,6 +157,8 @@ in
     # every path a workload asks for is already in the sandbox, so there is
     # nothing for a builder to build and nowhere for it to pull an image from.
     pynixd.controller.settings.builder-min = 0;
+    # phases/gcroots.py
+    pynixd.gcRoots.namespaces = [ "gc-roots" ];
 
     # Keeps the Nix string context on the DaemonSet's store paths, so the node
     # environment is part of the manifest's closure. That is what carries it

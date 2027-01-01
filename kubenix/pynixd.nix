@@ -820,6 +820,9 @@ in
                       PYNIXD_SYSTEMS.value = lib.concatStringsSep "," (builtins.attrNames enabledSystems);
                       PYNIXD_CONFIG.value = "/etc/pynixd-config/config.json";
                     }
+                    // lib.optionalAttrs (cfg.pynixd.gcRoots.namespaces != [ ]) {
+                      PYNIXD_GC_ROOT_NAMESPACES.value = lib.concatStringsSep "," cfg.pynixd.gcRoots.namespaces;
+                    }
                     // lib.optionalAttrs ha {
                       # The lease holder writes this address into the Services' EndpointSlices.
                       PYNIXD_POD_IP.valueFrom.fieldRef.fieldPath = "status.podIP";

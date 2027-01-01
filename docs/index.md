@@ -23,6 +23,7 @@ guides/csi
 guides/nri
 bundles
 guides/nixos-rollout
+guides/gc-roots
 guides/troubleshooting
 build-pods
 node-builders

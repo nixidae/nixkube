@@ -19,6 +19,8 @@ dependencies = [
     "anyio",
     # `config.py` reads its settings through pydantic-settings.
     "pydantic-settings",
+    # Beside pynixd's own metrics, in the registry that its HTTP server answers from.
+    "prometheus-client",
 ]
 
 [project.optional-dependencies]

@@ -29,6 +29,7 @@
     ./build-pods.nix
     ./config.nix
     ./pynixd.nix
+    ./gc-roots.nix
     ./node-builders.nix
     ./nixos-host.nix
     ./nixos-rollout.nix

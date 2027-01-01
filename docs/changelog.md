@@ -4,6 +4,9 @@ What changes for a person who runs nixkube.
 
 ## Not released
 
+- **Objects can keep store paths** in the cluster's pynixd: a `PynixdGCRoot` names them, and no collection deletes
+  them or what they need. Name the namespaces that may do this with `nixkube.pynixd.gcRoots.namespaces`.
+  [Keep store paths with an object](guides/gc-roots.md) explains it.
 - **Build pods** take a waiting build when each node is short of disk for 10 minutes, or its node builder
   sends no figures. Before, only a node without memory counted. A node that has memory again and is only busy sends no more builds to pods.
 - **NixOSRollout** writes a node's new system to the disk before the node's profile and boot entry name it,

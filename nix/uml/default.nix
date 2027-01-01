@@ -486,6 +486,11 @@ vivarium.mkTest (
           script = ./phases/storerequests.py;
           after = [ "buildpods" ];
         };
+        # Central's GC roots from objects. It restarts central. nixidae/nixidae#1223.
+        gcroots = {
+          script = ./phases/gcroots.py;
+          after = [ "storerequests" ];
+        };
         # Whether an NRI plugin can make a container into Nix's sandbox.
         # Off `deploy`, so nixkube's own plugin is there as well.
         nriprobe = {
