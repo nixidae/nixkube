@@ -526,14 +526,15 @@ async def _check_behind(api: kr8s.asyncio.Api, cp: Machine, central: Pod, settin
         async def told() -> tuple[bool, str]:
             return bool(ended or await sleepers(cp, BEHIND_SECONDS)), "its client waits, and no build runs"
 
-        # The builder says that the build was killed, or its connection ends first. Then the build waits for the
-        # builder and starts again on it. The client may not wait for nothing beside a cordoned node:
-        # nixidae/nixidae#2343.
+        # The builder says that its service stopped. The other node is cordoned, so the client hears that, and waits for
+        # nothing: nixidae/nixidae#2343. Or the connection ends first, and the build waits for the builder.
         await until("the build under the stop of the unit ends or runs again", told, FAILS_SECONDS, cp)
+        print(f"[nixkube] the build under the stop of the unit: {ended or 'started again'}", flush=True)
+        if ended and "the service that holds the builds of this machine stopped" not in ended[0][1]:
+            wrong.append(f"the stop of the unit ended the build, and its client does not hear why: {ended}")
         for seconds in (BEHIND_SECONDS, HUNGRY_SECONDS):
             await _clients_leave(cp, seconds)
         tg.cancel_scope.cancel()
-    print(f"[nixkube] the build under the stop of the unit: {ended or 'started again'}", flush=True)
     wrong += _expect("after the unit came back", await _report(central, settings), PLAIN)
     await _holder_dies(api, cp)
     return wrong + _expect("after the unit's process died", await _report(central, settings), PLAIN)
