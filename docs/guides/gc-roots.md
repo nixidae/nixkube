@@ -63,6 +63,12 @@ the object first:
 3. Wait for `Rooted` with the `observedGeneration` of what you wrote.
 4. Use the path. Then take the `.drv` and the older paths out of the list.
 
+An object names at least one path. When the last one goes, delete the object.
+
+What an evaluation reads from pynixd has no root either, such as the source of
+nixpkgs. Name its path too while programs evaluate with it. Else a collection takes
+it, and the next evaluation fails.
+
 The path of a content-addressed derivation is known only after the build. Keep the
 connection to pynixd open until `Rooted` is `True`.
 
