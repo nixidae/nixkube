@@ -326,18 +326,32 @@ in
                         holds, so nothing inside the driver notices either.
 
                         failureThreshold x periodSeconds is 50s of real
-                        unreachability before a restart, and
-                        initialDelaySeconds keeps a slow start from counting.
+                        unreachability before a restart. It does not run until
+                        the startupProbe passes.
                       */
                       livenessProbe = {
                         httpGet = {
                           path = "/healthz";
                           port = 9808;
                         };
-                        initialDelaySeconds = 30;
                         periodSeconds = 10;
                         timeoutSeconds = 5;
                         failureThreshold = 5;
+                      };
+
+                      /*
+                        Five minutes for a start: a node that needs longer to
+                        load than the livenessProbe allows would be killed in
+                        every start, and never serve. nixidae/nixidae#2260.
+                      */
+                      startupProbe = {
+                        httpGet = {
+                          path = "/healthz";
+                          port = 9808;
+                        };
+                        periodSeconds = 2;
+                        timeoutSeconds = 5;
+                        failureThreshold = 150;
                       };
 
                       /*

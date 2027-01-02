@@ -1835,6 +1835,9 @@ let
       assert
         node.readinessProbe.failureThreshold * node.readinessProbe.periodSeconds
         < node.livenessProbe.failureThreshold * node.livenessProbe.periodSeconds;
+      # A slow start must not count as a dead driver.
+      assert node.startupProbe.httpGet == node.livenessProbe.httpGet;
+      assert node.startupProbe.failureThreshold * node.startupProbe.periodSeconds >= 300;
       pkgs.runCommand "node-driver-readiness" { } "echo ok > $out";
 
     # A probe that a busy pynixd cannot answer kills the push it is busy with.

@@ -863,7 +863,7 @@ async def check_store_outage(
 # A nodeEnv no substituter has, so `appstarter init` seeds the image's copy.
 UNFETCHABLE = "/nix/store/" + "0" * 32 + "-nixkube-node-env-unfetchable"
 
-# The livenessProbe's initialDelaySeconds + failureThreshold x periodSeconds in
+# 30 s for a start, the livenessProbe's failureThreshold x periodSeconds in
 # kubenix/daemonset.nix, and a period more: a restart would have come by then.
 LIVENESS_WINDOW = 30 + 5 * 10 + 10
 

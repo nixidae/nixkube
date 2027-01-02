@@ -51,7 +51,7 @@ let
       object;
 
   # The chaos phase waits for a restart after it deletes the CSI socket:
-  # 30 s initial delay plus 5 x 10 s by default. 3 x 2 s here.
+  # 5 x 10 s by default. 3 x 2 s here. The startupProbe stays: a slow guest needs its five minutes.
   fastProbes =
     object:
     let
